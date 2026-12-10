@@ -138,7 +138,7 @@ POST_SYSTEM_PROMPT = """请结合【标题 + 正文】整体判断小红书博�
 - "非保险"：明显与保险无关的内容（如上门喂猫兼职/求助、房产租售等）
 - "未明确"：涉及保险但未指明具体险种
 
-三、affluence_score（可选，整数）：判断【该博主本人】的消费潜力，只允许 20 / 40 / 60 / 80 四个档，证据不足填 -1。
+三、affluence_score（整数，必填）：判断【该博主本人】的消费潜力，只允许 20 / 40 / 60 / 80 四个档，证据不足填 -1。
 必须"宁可把有钱人判成普通人，也不能把普通人判成有钱人"：
 - 只能依据【博主主页近期作品标题】或本文正文里出现的具体事实，不能凭昵称、IP 属地或主观感觉。
 - IP 属地不是消费力证据；单独的地名一律不算。
@@ -241,7 +241,7 @@ POST_JSON_SCHEMA: Dict[str, Any] = {
         "affluence_evidence": {"type": "array", "items": {"type": "string"}},
         "affluence_reason": {"type": "string"},
     },
-    "required": ["author_goal", "category", "insurance_type"],
+    "required": ["author_goal", "category", "insurance_type", "affluence_score", "affluence_evidence", "affluence_reason"],
 }
 
 COMMENT_SYSTEM_PROMPT = """请极其严格地判断【第三方评论区】是否存在【真实的普通消费者/潜在客户本人发出的购买/询价需求】，并识别所属保险类型。先用25字以内简述评论内容（summary），再回答四个字段：
@@ -382,6 +382,7 @@ COMM_JSON_SCHEMA: Dict[str, Any] = {
         "has_real_customer_inquiry",
         "real_customer_indices",
         "insurance_type",
+        "real_customer_affluence",
     ],
 }
 
