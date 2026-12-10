@@ -400,6 +400,8 @@ class MonitorService:
         self._pending_unevaluated_count: int = 0
         self._pending_total_unpushed: int = 0
         self._ai_eval_attempted_ids: Set[str] = set()
+        # 已尝试过作者核查补位的作者 user_id，避免同一监控会话内反复重试
+        self._creator_backfill_attempted_uids: Set[str] = set()
 
     def wake_count_dispatcher(self) -> None:
         """Wake up the count-mode dispatch loop immediately when a crawl ends or task stops."""
@@ -1076,6 +1078,7 @@ class MonitorService:
             self._pending_unevaluated_count = 0
             self._pending_total_unpushed = 0
             self._ai_eval_attempted_ids.clear()
+            self._creator_backfill_attempted_uids.clear()
 
             extra_cfg_dict = {
                 "max_notes_count": max_notes_count,
@@ -1320,6 +1323,7 @@ class MonitorService:
             self._pending_unevaluated_count = 0
             self._pending_total_unpushed = 0
             self._ai_eval_attempted_ids.clear()
+            self._creator_backfill_attempted_uids.clear()
 
             await self._cancel_and_await_tasks()
 
@@ -1621,6 +1625,7 @@ class MonitorService:
         self._pending_unevaluated_count = 0
         self._pending_total_unpushed = 0
         self._ai_eval_attempted_ids.clear()
+        self._creator_backfill_attempted_uids.clear()
         self.sender_pool = None
         self._sender_pool_signature = None
         self._get_or_build_sender_pool()
@@ -1923,6 +1928,9 @@ class MonitorService:
 
                 if isinstance(round_res, dict) and round_res.get("outcome"):
                     await self._handle_crawler_round_outcome(round_res)
+
+                # 本轮抓完后补位：把本轮新增但仍为「未核查」的作者交给本地模型判定
+                await self._backfill_creator_verdicts()
 
                 rounds_done += 1
                 if max_rounds is not None and rounds_done >= max_rounds:
@@ -2443,6 +2451,94 @@ class MonitorService:
                 utils.logger.error(f"[MonitorService] Unexpected error in timer loop: {e}")
                 self.error_message = str(e)
                 await asyncio.sleep(10)
+
+    async def _backfill_creator_verdicts(self) -> None:
+        """轮次结束后为仍处于「未核查」的作者补跑一次作者核查。
+
+        作者核查与是否发信无关，不应被「攒满 N 条 / 最长等待」的发信批次闸门卡住。
+        补位时命中 xhs_creator 缓存或昵称规则几乎不耗模型调用，只有主页有保险信号
+        的作者才会走一次本地 Ollama 判定，因此放在每轮抓取结束后执行。
+        """
+        if not self.is_running or self.status in ("auth_expired", "cooling_down"):
+            return
+        if not bool(self.current_config.get("enable_insurance_sales_check", False)):
+            return
+
+        target_keywords = split_monitor_keywords(self.current_config.get("keywords", ""))
+        try:
+            async with get_session() as session:
+                if not session:
+                    return
+                where_clauses = [
+                    XhsNote.creator_is_insurance_sales == -1,
+                    XhsNote.add_ts >= self.monitor_start_ts - 5000,
+                ]
+                if target_keywords:
+                    where_clauses.append(XhsNote.source_keyword.in_(target_keywords))
+                res = await session.execute(
+                    select(XhsNote).where(*where_clauses).order_by(XhsNote.id.asc()).limit(80)
+                )
+                rows = res.scalars().all()
+        except Exception as e:
+            utils.logger.warning(f"[MonitorService] Query creator-pending notes failed: {e}")
+            return
+
+        pending: List[Dict[str, Any]] = []
+        seen_uids: Set[str] = set()
+        for n in rows:
+            uid = str(getattr(n, "user_id", "") or "").strip()
+            if not uid or uid in seen_uids or uid in self._creator_backfill_attempted_uids:
+                continue
+            seen_uids.add(uid)
+
+            def _int_val(attr: str, default: int) -> int:
+                raw = getattr(n, attr, None)
+                try:
+                    return default if raw is None else int(raw)
+                except (TypeError, ValueError):
+                    return default
+
+            pending.append({
+                "note_id": str(getattr(n, "note_id", "") or ""),
+                "user_id": uid,
+                "nickname": getattr(n, "nickname", "") or "",
+                "title": getattr(n, "title", "") or "",
+                "desc": getattr(n, "desc", "") or "",
+                "comments": getattr(n, "comments", "") or "",
+                # 原样带回既有 AI 结果，避免持久化时把已打好的帖子标签覆盖成 -1
+                "ai_is_marketing": _int_val("ai_is_marketing", -1),
+                "has_real_user_voice": _int_val("has_real_user_voice", -1),
+                "real_user_voice_location": getattr(n, "real_user_voice_location", "") or "",
+                "real_user_voice_times": getattr(n, "real_user_voice_times", "") or "",
+                "real_user_voice_comments": getattr(n, "real_user_voice_comments", "") or "",
+                "ai_tag_reason": getattr(n, "ai_tag_reason", "") or "",
+                "ai_model": getattr(n, "ai_model", "") or "",
+                "ai_tagged_ts": _int_val("ai_tagged_ts", 0),
+                "quality_tag": getattr(n, "quality_tag", "normal") or "normal",
+                "quality_reason": getattr(n, "quality_reason", "") or "",
+                "creator_is_insurance_sales": -1,
+                "creator_insurance_reason": "",
+                "insurance_type": getattr(n, "insurance_type", "") or "",
+            })
+
+        if not pending:
+            return
+
+        self._creator_backfill_attempted_uids.update(n["user_id"] for n in pending)
+        await crawler_manager.add_system_log(
+            f"🧾 [作者核查补位] 本轮结束后发现 {len(pending)} 条记录的作者仍为「未核查」，"
+            f"立即补跑作者判定（命中缓存/规则时零模型调用）...",
+            "info",
+        )
+        try:
+            await self._apply_ai_tagging_and_sort(
+                pending,
+                crawler_is_busy=False,
+                enable_post_tag=False,
+                enable_insurance_sales_check=True,
+            )
+        except Exception as e:
+            utils.logger.warning(f"[MonitorService] Creator verdict backfill failed: {e}")
 
     async def _persist_ai_tags_to_db(
         self,

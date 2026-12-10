@@ -1269,3 +1269,111 @@ async def clear_filter_records(task_id: Optional[int] = Query(None)):
         raise HTTPException(status_code=500, detail=f"Failed to clear filter records: {str(e)}")
 
 
+
+
+@router.post("/mark_creator_sales")
+async def mark_creator_sales(payload: Dict[str, Any] = Body(...)):
+    """人工标记 / 撤销「作者是保险销售」，用于对自动判定结果做后期修补（目前支持小红书）。
+
+    - action=mark：写 xhs_creator 人工结论，并把该作者名下所有笔记的「博主是否保险销售」置为是，
+      笔记数据属性同步归为「同行营销」，避免人工修补后仍被当成真实客户发声。
+    - action=unmark：置为否，并把因「人工标记 / 保险销售识别」被改成同行营销的笔记还原为普通内容。
+    """
+    platform = str(payload.get("platform") or "xhs").strip().lower()
+    user_id = str(payload.get("user_id") or "").strip()
+    nickname = str(payload.get("nickname") or "").strip()
+    action = str(payload.get("action") or "mark").strip().lower()
+
+    if action not in ("mark", "unmark"):
+        raise HTTPException(status_code=400, detail="action 仅支持 mark 或 unmark")
+    if not user_id:
+        raise HTTPException(status_code=400, detail="缺少作者 user_id，无法标记")
+    if platform != "xhs":
+        raise HTTPException(status_code=400, detail="目前仅支持对小红书作者进行人工标记")
+
+    def _apply() -> Dict[str, Any]:
+        import time
+
+        db_path = get_sqlite_db_path()
+        if not db_path.exists():
+            raise HTTPException(status_code=404, detail="数据库文件不存在")
+
+        now_ms = int(time.time() * 1000)
+        flag = 1 if action == "mark" else 0
+        reason = (
+            "人工标记：运营确认为保险销售（后期修补）"
+            if flag == 1
+            else "人工标记：运营确认为非保险销售（撤销自动判定）"
+        )
+
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            conn = _open_sqlite(db_path, row_factory=True)
+            cursor = conn.cursor()
+
+            cursor.execute(
+                "SELECT id, nickname FROM xhs_creator WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+                (user_id,),
+            )
+            existing = cursor.fetchone()
+            if existing:
+                cursor.execute(
+                    "UPDATE xhs_creator SET "
+                    "nickname = COALESCE(NULLIF(?, ''), nickname), "
+                    "is_insurance_sales = ?, insurance_sales_reason = ?, "
+                    "insurance_sales_source = 'manual', insurance_checked_ts = ?, last_modify_ts = ? "
+                    "WHERE id = ?",
+                    (nickname, flag, reason, now_ms, now_ms, existing["id"]),
+                )
+            else:
+                cursor.execute(
+                    "INSERT INTO xhs_creator "
+                    "(user_id, nickname, add_ts, last_modify_ts, is_insurance_sales, "
+                    "insurance_sales_reason, insurance_sales_source, insurance_checked_ts) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'manual', ?)",
+                    (user_id, nickname, now_ms, now_ms, flag, reason, now_ms),
+                )
+
+            if flag == 1:
+                cursor.execute(
+                    "UPDATE xhs_note SET creator_is_insurance_sales = 1, "
+                    "creator_insurance_reason = ?, quality_tag = 'peer_marketing', "
+                    "quality_reason = ?, last_modify_ts = ? WHERE user_id = ?",
+                    (reason, f"[人工标记] {reason}", now_ms, user_id),
+                )
+                updated_notes = cursor.rowcount
+            else:
+                cursor.execute(
+                    "UPDATE xhs_note SET creator_is_insurance_sales = 0, "
+                    "creator_insurance_reason = ?, last_modify_ts = ? WHERE user_id = ?",
+                    (reason, now_ms, user_id),
+                )
+                updated_notes = cursor.rowcount
+                cursor.execute(
+                    "UPDATE xhs_note SET quality_tag = 'normal', quality_reason = '' "
+                    "WHERE user_id = ? AND quality_tag = 'peer_marketing' "
+                    "AND (quality_reason LIKE '[人工标记]%' OR quality_reason LIKE '[保险销售识别]%')",
+                    (user_id,),
+                )
+
+            conn.commit()
+
+            cursor.execute("SELECT COUNT(*) AS cnt FROM xhs_note WHERE user_id = ?", (user_id,))
+            affected = int(cursor.fetchone()["cnt"] or 0)
+            return {
+                "success": True,
+                "action": action,
+                "user_id": user_id,
+                "nickname": nickname or (existing["nickname"] if existing else ""),
+                "affected_notes": affected,
+                "updated_notes": updated_notes,
+                "msg": ("已标记该博主为保险销售" if flag == 1 else "已撤销该博主的保险销售标记")
+                       + f"（该作者名下共 {affected} 条笔记）",
+            }
+        except sqlite3.Error as e:
+            raise HTTPException(status_code=500, detail=f"标记失败: {e}")
+        finally:
+            if conn is not None:
+                conn.close()
+
+    return await asyncio.to_thread(_apply)

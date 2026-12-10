@@ -884,20 +884,41 @@ async def test_crawler_insurance_profile_skips_hard_ads_and_uses_list_api():
     try:
         config.ENABLE_INSURANCE_SALES_CHECK = True
 
-        # 1. 硬广帖直接跳过主页抓包
+        # 1. 硬广帖在补抓预算内也会抓主页（避免作者长期停留在“未核查”）
         ad_note = {
             "note_id": "ad_1",
             "title": "全网最细重疾险横向对比",
             "desc": "私信我出单",
             "user": {"user_id": "u_ad", "nickname": "小王"},
         }
+        budget_before = crawler._creator_backfill_remaining
         with patch("media_platform.xhs.core.xhs_store.get_cached_creator_insurance_profile", new_callable=AsyncMock, return_value=None), \
              patch("media_platform.xhs.core.xhs_store.save_creator_insurance_profile", new_callable=AsyncMock) as mock_save, \
              patch("asyncio.sleep", new_callable=AsyncMock):
             await crawler._enrich_note_creator_insurance_profile(ad_note)
+        assert crawler.xhs_client.get_creator_info.called
+        assert crawler.xhs_client.get_notes_by_creator.called
+        assert mock_save.called
+        assert crawler._creator_backfill_remaining == budget_before - 1
+
+        # 1b. 补抓预算用尽后，硬广帖回到“跳过主页请求以降低风控”
+        crawler.xhs_client.get_creator_info.reset_mock()
+        crawler.xhs_client.get_notes_by_creator.reset_mock()
+        crawler._creator_backfill_remaining = 0
+        ad_note_exhausted = {
+            "note_id": "ad_2",
+            "title": "全网最细重疾险横向对比",
+            "desc": "私信我出单",
+            "user": {"user_id": "u_ad_exhausted", "nickname": "小王二号"},
+        }
+        with patch("media_platform.xhs.core.xhs_store.get_cached_creator_insurance_profile", new_callable=AsyncMock, return_value=None), \
+             patch("media_platform.xhs.core.xhs_store.save_creator_insurance_profile", new_callable=AsyncMock) as mock_save_exhausted, \
+             patch("asyncio.sleep", new_callable=AsyncMock):
+            await crawler._enrich_note_creator_insurance_profile(ad_note_exhausted)
         assert not crawler.xhs_client.get_creator_info.called
         assert not crawler.xhs_client.get_notes_by_creator.called
-        assert not mock_save.called
+        assert not mock_save_exhausted.called
+        crawler._creator_backfill_remaining = budget_before
 
         # 2. 非硬广未知博主调用 get_creator_info + get_notes_by_creator (page_size=20)
         normal_note = {

@@ -74,6 +74,10 @@ class XiaoHongShuCrawler(AbstractCrawler):
         self.browser_context = None
         self.ip_proxy_pool = None  # Proxy IP pool for automatic proxy refresh
         self._note_date_cache: Dict[str, str] = {}
+        # 本轮剩余可补抓的「规则已判营销」笔记作者主页预算（0 表示本轮不再补抓）
+        self._creator_backfill_remaining = int(
+            getattr(config, "CREATOR_BACKFILL_MAX_PER_ROUND", 30) or 0
+        )
 
     async def start(self) -> None:
         playwright_proxy_format, httpx_proxy_format = None, None
@@ -910,6 +914,16 @@ class XiaoHongShuCrawler(AbstractCrawler):
         if cached:
             c_flag = cached.get("is_insurance_sales", -1)
             c_ts = int(cached.get("insurance_checked_ts", 0) or 0)
+            # 人工标记（运营在查询页后期修补）永久生效，规则与模型都不再覆盖
+            if str(cached.get("insurance_sales_source") or "") == "manual" and c_flag in (0, 1):
+                note_detail["creator_is_insurance_sales"] = int(c_flag)
+                note_detail["creator_insurance_reason"] = (
+                    cached.get("insurance_sales_reason") or "人工标记（运营后期修补）"
+                )
+                utils.logger.info(
+                    f"🖐️ [保险销售排查] 命中人工标记 {nickname or user_id}: is_sales={c_flag}"
+                )
+                return
             if is_creator_insurance_cache_valid(c_flag, c_ts, now_ms=now_ms):
                 c_reason = cached.get("insurance_sales_reason") or "命中博主历史缓存"
                 note_detail["creator_is_insurance_sales"] = int(c_flag)
@@ -958,10 +972,16 @@ class XiaoHongShuCrawler(AbstractCrawler):
             utils.logger.debug(f"[保险销售排查] classify_note_quality skipped for {note_id}: {e}")
             q_tag = "normal"
         if q_tag == "peer_marketing":
+            if self._creator_backfill_remaining <= 0:
+                utils.logger.info(
+                    f"⏭️ [保险销售排查] 笔记 {note_id} 规则已判为营销/硬广，本轮作者主页补抓预算已用尽，跳过博主 {nickname or user_id} 主页请求以降低风控。"
+                )
+                return
+            self._creator_backfill_remaining -= 1
             utils.logger.info(
-                f"⏭️ [保险销售排查] 笔记 {note_id} 规则已判为营销/硬广，跳过博主 {nickname or user_id} 主页请求以降低风控。"
+                f"🕵️ [保险销售排查] 笔记 {note_id} 规则判为营销/硬广，但仍消耗补抓预算核查博主 {nickname or user_id} 主页"
+                f"（本轮剩余 {self._creator_backfill_remaining} 个名额），避免该记录长期停留在“未核查”。"
             )
-            return
 
         # 4. Lightweight homepage profile + single list API call (~20 recent titles)
         post_user = ((post_item or {}).get("note_card") or {}).get("user") or {}

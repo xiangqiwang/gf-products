@@ -602,12 +602,28 @@ document.addEventListener('DOMContentLoaded', () => {
     const insuranceSalesFormat = (val, row) => {
         const flag = (val === null || val === undefined || val === '') ? -1 : Number(val);
         const insReason = row.creator_insurance_reason ? escapeHtml(String(row.creator_insurance_reason)) : '';
+        const platformEl = document.getElementById('q_platform');
+        const platform = String(
+            row.platform_type || (platformEl ? platformEl.value : '') || 'xhs'
+        ).toLowerCase();
+        const canMark = !!row.user_id && platform === 'xhs';
+        const uidAttr = escapeHtml(String(row.user_id || ''));
+        const nickAttr = escapeHtml(String(row.nickname || ''));
+        const markBtn = (action, label, title, bg, border, fg) => canMark
+            ? `<button type="button" class="creator-mark-btn" data-uid="${uidAttr}" data-nickname="${nickAttr}"`
+              + ` data-platform="${platform}" data-action="${action}" title="${title}"`
+              + ` style="margin-left:6px;padding:2px 6px;border-radius:8px;border:1px solid ${border};`
+              + `background:${bg};color:${fg};font-size:0.72rem;font-weight:600;cursor:pointer;white-space:nowrap;">${label}</button>`
+            : '';
         if (flag === 1) {
-            return `<span class="badge" style="background:#fee2e2;color:#b91c1c;padding:3px 8px;border-radius:12px;font-size:0.78rem;font-weight:700;white-space:nowrap;cursor:help;display:inline-block;" title="${insReason}">🚨 是</span>`;
+            return `<span class="badge" style="background:#fee2e2;color:#b91c1c;padding:3px 8px;border-radius:12px;font-size:0.78rem;font-weight:700;white-space:nowrap;cursor:help;display:inline-block;" title="${insReason}">🚨 是</span>`
+                + markBtn('unmark', '撤销标记', '撤销“作者是保险销售”标记（人工修补）', '#fff', '#fecaca', '#b91c1c');
         } else if (flag === 0) {
-            return `<span class="badge" style="background:#f0fdf4;color:#15803d;padding:3px 8px;border-radius:12px;font-size:0.78rem;font-weight:500;white-space:nowrap;cursor:help;display:inline-block;" title="${insReason}">🟢 否</span>`;
+            return `<span class="badge" style="background:#f0fdf4;color:#15803d;padding:3px 8px;border-radius:12px;font-size:0.78rem;font-weight:500;white-space:nowrap;cursor:help;display:inline-block;" title="${insReason}">🟢 否</span>`
+                + markBtn('mark', '标为销售', '人工标记该作者为保险销售（后期修补）', '#fff7ed', '#fdba74', '#c2410c');
         }
-        return `<span style="color:#94a3b8;font-size:0.78rem;" title="${insReason}">未核查</span>`;
+        return `<span style="color:#94a3b8;font-size:0.78rem;" title="${insReason}">未核查</span>`
+            + markBtn('mark', '标为销售', '人工标记该作者为保险销售（后期修补）', '#fff7ed', '#fdba74', '#c2410c');
     };
 
     const INSURANCE_TYPE_STYLE_MAP = {
@@ -976,6 +992,48 @@ document.addEventListener('DOMContentLoaded', () => {
             tableBody.innerHTML = `<tr><td colspan="15" class="text-center log-level-error">网络错误: ${error.message}</td></tr>`;
         }
     }
+
+    // 人工标记 / 撤销「作者是保险销售」（查询页后期修补入口）
+    document.addEventListener('click', async (e) => {
+        const btn = e.target && e.target.closest ? e.target.closest('.creator-mark-btn') : null;
+        if (!btn) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const uid = btn.getAttribute('data-uid') || '';
+        const nickname = btn.getAttribute('data-nickname') || '';
+        const platform = btn.getAttribute('data-platform') || 'xhs';
+        const action = btn.getAttribute('data-action') || 'mark';
+        if (!uid) {
+            alert('该记录缺少作者 ID，无法标记');
+            return;
+        }
+        const who = nickname || uid;
+        const confirmMsg = action === 'mark'
+            ? `确认将「${who}」标记为保险销售？\n该作者名下所有笔记会同步改为同行营销。`
+            : `确认撤销「${who}」的保险销售标记？\n该作者名下由其导致的同行营销标记会还原为普通内容。`;
+        if (!confirm(confirmMsg)) return;
+
+        const oldText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '处理中...';
+        try {
+            const resp = await fetch(window.location.origin + '/api/data/mark_creator_sales', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ platform, user_id: uid, nickname, action })
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || data.success === false) {
+                throw new Error(data.detail || data.msg || '标记失败');
+            }
+            alert(data.msg || '操作成功');
+            await performSearch(currentQueryPage);
+        } catch (err) {
+            alert('操作失败: ' + err.message);
+            btn.disabled = false;
+            btn.textContent = oldText;
+        }
+    });
 
     queryForm.addEventListener('submit', (e) => {
         e.preventDefault();

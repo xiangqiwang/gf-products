@@ -423,6 +423,13 @@ OBVIOUS_INSURANCE_SALES_KEYWORDS = (
     "众安尊享",
     "直属代理",
     "直屬代理",
+    # 口语化“讲保险”类命名与简介（“讲险”匹配不到“讲保险”，需补“讲保”）
+    "讲保",
+    "保险测评",
+    "保险评测",
+    "保险知识",
+    "投保攻略",
+    "保险攻略",
 )
 
 OBVIOUS_COMMENTER_ONLY_NICK_KEYWORDS = (
@@ -567,9 +574,13 @@ INSURANCE_SIGNAL_KEYWORDS = (
 INSURANCE_CREATOR_SYSTEM_PROMPT = """请根据小红书博主的“昵称 + 主页简介 + 近期作品标题列表”，判断该博主是否为【保险销售人员/保险代理人/保险经纪/保险商业引流号】：
 1. 返回 is_insurance_sales=true（保险销售人员）：
    - 昵称或简介明示保险从业、经纪人、顾问、保单规划/整理、团队招募或保险机构；
-   - 或近期作品列表中有多篇聚焦保险科普测评、险种对比（重疾险/医疗险/年金险/增额终身寿/学平险）、保费测算、理赔案例引流、投保方案推荐，即便昵称看似普通宝妈/生活号，本质是高频输出保险内容获客。
+   - 或近期作品列表中有多篇聚焦保险科普测评、险种对比（重疾险/医疗险/年金险/增额终身寿/学平险）、保费测算、理赔案例引流、投保方案推荐，即便昵称看似普通宝妈/生活号，本质是高频输出保险内容获客；
+   - 或作品列表数量少但高度集中：即使主页仅有 3~10 篇作品，只要这些作品全部或绝大多数（≥70%）是保险产品推荐、保险测评、投保攻略、保单方案、增员招募等内容，同样判 true。
 2. 返回 is_insurance_sales=false（非保险销售/普通个人用户）：
-   - 近期作品以日常生活、育儿、工作、宠物、美食旅游等非保险内容为主，仅有 0~2 篇站在消费者本人立场提问、抱怨或维权自己买的保单。"""
+   - 近期作品以日常生活、育儿、工作、宠物、美食旅游等非保险内容为主，仅有 0~2 篇站在消费者本人立场提问、抱怨或维权自己买的保单。
+3. 判定要点：
+   - 不要因为作品数量少、简介为空、昵称正常就判 false，关键看作品题材是否集中在保险获客上。
+   - 区分“作者本人是销售”（持续输出保险内容/产品推荐/引流）与“普通用户偶尔提到保险”（咨询、吐槽、理赔求助）。"""
 
 INSURANCE_CREATOR_FEW_SHOTS: List[Dict[str, str]] = [
     {
@@ -2318,6 +2329,7 @@ async def tag_notes_batch_serially(
                 # Phase 1: Deduplicated creator insurance-sales classification
                 if enable_insurance_sales_check:
                     creator_cache: Dict[str, Dict[str, Any]] = {}
+                    pending_uids: Dict[str, Dict[str, Any]] = {}
                     for note in notes:
                         if aborted_by_guard:
                             break
@@ -2351,6 +2363,20 @@ async def tag_notes_batch_serially(
                                 "reason": pre_reason,
                                 "source": "cache",
                                 "checked_ts": now_ms,
+                                "nickname": nickname,
+                            }
+                            continue
+                        # 1a-2. 人工标记（运营后期修补）永久生效，不受缓存 TTL 影响
+                        if (
+                            db_prof
+                            and str(db_prof.get("insurance_sales_source") or "") == "manual"
+                            and db_prof.get("is_insurance_sales") in (0, 1)
+                        ):
+                            creator_cache[uid] = {
+                                "is_insurance_sales": int(db_prof["is_insurance_sales"]),
+                                "reason": db_prof.get("insurance_sales_reason") or "人工标记（运营后期修补）",
+                                "source": "cache",
+                                "checked_ts": int(db_prof.get("insurance_checked_ts") or now_ms),
                                 "nickname": nickname,
                             }
                             continue
@@ -2446,13 +2472,25 @@ async def tag_notes_batch_serially(
                                 aborted_by_guard = True
                                 break
                             await asyncio.sleep(0.05)
+                        else:
+                            # 主页简介与作品标题都没抓到：不再静默留 -1（UI 会长期显示“未核查”），
+                            # 记录待补抓原因，由监控侧下一轮补抓作者主页后交给本地模型判定。
+                            pending_uids[uid] = {
+                                "user_id": uid,
+                                "nickname": nickname,
+                                "reason": "主页简介与作品列表均未采集，待补抓后由本地模型判定",
+                            }
 
                     summary["creator_results"] = creator_cache
+                    summary["creator_pending"] = list(pending_uids.values())
                     for note in notes:
                         uid = str(note.get("user_id") or "").strip()
                         if uid and uid in creator_cache:
                             note["creator_is_insurance_sales"] = creator_cache[uid]["is_insurance_sales"]
                             note["creator_insurance_reason"] = creator_cache[uid]["reason"]
+                        elif uid and uid in pending_uids:
+                            note["creator_is_insurance_sales"] = -1
+                            note["creator_insurance_reason"] = pending_uids[uid]["reason"]
                         if note.get("creator_is_insurance_sales") == 1:
                             summary["insurance_sales_count"] += 1
 
