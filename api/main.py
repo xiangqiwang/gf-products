@@ -23,12 +23,13 @@ Or: python -m api.main
 """
 import asyncio
 import os
+import re
 import subprocess
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from .routers import crawler_router, data_router, websocket_router, topic_router, monitor_router
 
@@ -150,14 +151,26 @@ async def serve_frontend():
     """Return frontend page"""
     index_path = os.path.join(WEBUI_DIR, "index.html")
     if os.path.exists(index_path):
-        return FileResponse(
-            index_path,
-            headers={
-                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
-                "Pragma": "no-cache",
-                "Expires": "0",
-            },
-        )
+        no_cache_headers = {
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        }
+        try:
+            # 用静态资源 mtime 作为版本号，避免浏览器缓存旧版 app.js 导致新功能“看不见”
+            html = open(index_path, encoding="utf-8").read()
+
+            def _bust(match: "re.Match") -> str:
+                asset_name = match.group(2)
+                asset_path = os.path.join(WEBUI_DIR, asset_name)
+                version = int(os.path.getmtime(asset_path)) if os.path.exists(asset_path) else 0
+                return f"{match.group(1)}?v={version}"
+
+            html = re.sub(r"(/static/(app\.js|style\.css))(?:\?v=[^\"']*)?", _bust, html)
+            return Response(content=html, media_type="text/html", headers=no_cache_headers)
+        except Exception:
+            pass
+        return FileResponse(index_path, headers=no_cache_headers)
     return {
         "message": "MediaCrawler WebUI API",
         "version": "1.0.0",

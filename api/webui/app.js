@@ -1155,6 +1155,67 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // 批量人工标记：把已勾选记录的作者统一标记为保险销售（后期修补）
+    const btnMarkCreators = document.getElementById('btn-mark-creators');
+    if (btnMarkCreators) {
+        btnMarkCreators.addEventListener('click', async () => {
+            const items = Array.from(selectedItems.values());
+            if (!items.length) {
+                alert('请先勾选要标记的记录（目前支持小红书作者）');
+                return;
+            }
+            const authors = new Map();
+            let skipped = 0;
+            items.forEach((it) => {
+                const plat = String(it.platform_type || '').toLowerCase();
+                const uid = String(it.user_id || '').trim();
+                if ((plat && plat !== 'xhs') || !uid) {
+                    skipped += 1;
+                    return;
+                }
+                if (!authors.has(uid)) authors.set(uid, it.nickname || '');
+            });
+            if (!authors.size) {
+                alert('所选记录里没有可标记的小红书作者');
+                return;
+            }
+            const names = Array.from(authors.values()).slice(0, 5).join('、');
+            const more = authors.size > 5 ? ' 等' : '';
+            if (!confirm(`确认将以下 ${authors.size} 位作者标记为保险销售？\n${names}${more}\n\n其名下笔记会同步归为同行营销。`)) {
+                return;
+            }
+
+            const originalText = btnMarkCreators.innerHTML;
+            btnMarkCreators.disabled = true;
+            btnMarkCreators.textContent = '⌛ 标记中...';
+            let ok = 0;
+            let fail = 0;
+            try {
+                for (const [uid, nick] of authors) {
+                    try {
+                        const resp = await fetch('/api/data/mark_creator_sales', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ platform: 'xhs', user_id: uid, nickname: nick, action: 'mark' })
+                        });
+                        const res = await resp.json().catch(() => ({}));
+                        if (resp.ok && res.success !== false) ok += 1;
+                        else fail += 1;
+                    } catch (e) {
+                        fail += 1;
+                    }
+                }
+                alert(`标记完成：成功 ${ok} 位作者${fail ? `，失败 ${fail} 位` : ''}${skipped ? `，跳过 ${skipped} 条非小红书/无作者记录` : ''}`);
+                selectedItems.clear();
+                updateSelectionCountUI();
+                await performSearch(currentQueryPage);
+            } finally {
+                btnMarkCreators.disabled = false;
+                btnMarkCreators.innerHTML = originalText;
+            }
+        });
+    }
+
     const btnDeleteSelected = document.getElementById('btn-delete-selected');
     if (btnDeleteSelected) {
         btnDeleteSelected.addEventListener('click', async () => {
