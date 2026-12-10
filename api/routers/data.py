@@ -32,6 +32,8 @@ router = APIRouter(prefix="/data", tags=["data"])
 # Data directory
 DATA_DIR = Path(__file__).parent.parent.parent / "data"
 _MIGRATED_SQLITE_PATHS: set[str] = set()
+# 「清除数据」时永久保留的表：作者保险销售判定 + 消费潜力缓存（清空后仍可复用，避免重复判定）
+PRESERVED_TABLES: set[str] = {"xhs_creator"}
 
 
 def get_sqlite_db_path() -> Path:
@@ -644,22 +646,73 @@ async def sqlite_query(
 
 @router.post("/clear_database")
 async def clear_database():
-    """Clear all data by dropping and recreating tables"""
-    from database.db_session import create_tables, delete_all_tables
-    from ..services.crawler_manager import crawler_manager
-    
-    try:
-        await crawler_manager.add_system_log("Attempting to clear database and re-initialize tables...", "warning")
-        
-        # 1. Drop all tables (safe even if file is 'locked' by current process pool)
-        await delete_all_tables()
-        _MIGRATED_SQLITE_PATHS.clear()
+    """清空已采集的数据，但永久保留作者画像表（xhs_creator）
 
-        # 2. Re-initialize tables
+    - 不删库文件、不删表结构，只 DELETE 数据，避免误操作导致作者判定结果丢失；
+    - xhs_creator（作者是否保险销售 + 消费潜力缓存）永久保留；
+    - 同时重置自增序列，保证清理后 ID 从 1 开始。
+    """
+    from database.db_session import create_tables
+    from ..services.crawler_manager import crawler_manager
+
+    def _clear_keep_creators() -> Dict[str, Any]:
+        db_path = get_sqlite_db_path()
+        if not db_path.exists():
+            return {"deleted": {}, "kept": {}}
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            conn = _open_sqlite(db_path)
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )
+            tables = [row[0] for row in cursor.fetchall()]
+            deleted: Dict[str, int] = {}
+            kept: Dict[str, int] = {}
+            for table in tables:
+                if table in PRESERVED_TABLES:
+                    cursor.execute(f"SELECT COUNT(*) FROM {table}")
+                    kept[table] = int(cursor.fetchone()[0] or 0)
+                    continue
+                cursor.execute(f"DELETE FROM {table}")
+                if cursor.rowcount and cursor.rowcount > 0:
+                    deleted[table] = int(cursor.rowcount)
+                try:
+                    cursor.execute("DELETE FROM sqlite_sequence WHERE name = ?", (table,))
+                except sqlite3.OperationalError:
+                    pass
+            conn.commit()
+            try:
+                cursor.execute("VACUUM")
+            except sqlite3.OperationalError:
+                pass
+            return {"deleted": deleted, "kept": kept}
+        finally:
+            if conn is not None:
+                conn.close()
+
+    try:
+        await crawler_manager.add_system_log(
+            "Clearing collected data (author profile table xhs_creator is preserved)...", "warning"
+        )
+        result = await asyncio.to_thread(_clear_keep_creators)
+        _MIGRATED_SQLITE_PATHS.clear()
         await create_tables()
-        
-        await crawler_manager.add_system_log("Database cleared and re-initialized successfully.", "success")
-        return {"message": "Database cleared and re-initialized successfully"}
+
+        deleted_tables = result.get("deleted") or {}
+        deleted_total = sum(deleted_tables.values())
+        kept_creators = int((result.get("kept") or {}).get("xhs_creator", 0))
+        msg = (
+            f"已清空 {len(deleted_tables)} 张表共 {deleted_total} 条数据，"
+            f"作者画像（{kept_creators} 条）已保留"
+        )
+        await crawler_manager.add_system_log(msg, "success")
+        return {
+            "message": msg,
+            "deleted_total": deleted_total,
+            "deleted_tables": deleted_tables,
+            "kept_creators": kept_creators,
+        }
     except Exception as e:
         import traceback
         err_msg = f"Failed to clear database: {str(e)}"

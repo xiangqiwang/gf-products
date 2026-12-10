@@ -192,7 +192,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnClearDb = document.getElementById('btn-clear-db');
     if (btnClearDb) {
         btnClearDb.addEventListener('click', async () => {
-            if (!confirm('确定要清除数据库吗？这将永久删除所有已采集的数据。')) {
+            if (!confirm('确定要清空数据吗？\n\n将删除已采集的笔记与评论数据；\n作者保险销售画像（含消费潜力缓存）会永久保留。')) {
                 return;
             }
             
@@ -210,7 +210,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             updateSelectionCountUI();
                         }
                     }
-                    alert('数据库已成功清空并重新初始化。');
+                    alert((data && data.message) ? data.message : '数据已清空（作者画像已保留）。');
                     // Refresh data table if currently in query view
                     if (document.getElementById('query').classList.contains('active')) {
                         document.getElementById('table-body').innerHTML = '<tr><td colspan="4" class="text-center">数据库已清空</td></tr>';
