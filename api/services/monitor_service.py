@@ -27,7 +27,7 @@ from sqlalchemy import select, update
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 from database.db_session import get_session
-from database.models import MonitorTask, MonitorRecord, XhsNote, XhsCreator
+from database.models import MonitorTask, MonitorRecord, XhsNote, XhsCreator, XhsNoteComment
 from api.schemas.crawler import (
     CrawlerStartRequest,
     PlatformEnum,
@@ -639,6 +639,8 @@ class MonitorService:
             "creator_is_insurance_sales": -1 if raw_ins_sales is None else int(raw_ins_sales),
             "creator_insurance_reason": getattr(n, "creator_insurance_reason", "") or "",
             "insurance_type": getattr(n, "insurance_type", "") or "",
+            "affluence_score": -1 if getattr(n, "affluence_score", None) is None else int(n.affluence_score),
+            "affluence_reason": getattr(n, "affluence_reason", "") or "",
             "note_url": getattr(n, "note_url", "") or f"https://www.xiaohongshu.com/explore/{n.note_id}",
         }
 
@@ -2519,6 +2521,8 @@ class MonitorService:
                 "creator_is_insurance_sales": -1,
                 "creator_insurance_reason": "",
                 "insurance_type": getattr(n, "insurance_type", "") or "",
+                "affluence_score": _int_val("affluence_score", -1),
+                "affluence_reason": getattr(n, "affluence_reason", "") or "",
             })
 
         if not pending:
@@ -2578,6 +2582,8 @@ class MonitorService:
                             creator_is_insurance_sales=int(n.get("creator_is_insurance_sales", -1)),
                             creator_insurance_reason=str(n.get("creator_insurance_reason", "") or ""),
                             insurance_type=str(n.get("insurance_type", "") or ""),
+                            affluence_score=int(n.get("affluence_score", -1) or -1),
+                            affluence_reason=str(n.get("affluence_reason", "") or ""),
                         )
                     )
                 for uid, c_info in creator_map.items():
@@ -2596,6 +2602,62 @@ class MonitorService:
                             insurance_checked_ts=int(c_info.get("checked_ts", 0) or 0),
                         )
                     )
+
+                # 作者消费潜力缓存：同一作者下次不再重复评分（0 模型调用）
+                for n in notes:
+                    a_score = int(n.get("affluence_score", -1) or -1)
+                    a_uid = str(n.get("user_id") or "").strip()
+                    if not a_uid or a_score < 0 or str(n.get("affluence_source") or "") == "cache":
+                        continue
+                    now_ts = int(time.time() * 1000)
+                    upd_res = await session.execute(
+                        update(XhsCreator)
+                        .where(XhsCreator.user_id == a_uid)
+                        .values(
+                            affluence_score=a_score,
+                            affluence_reason=str(n.get("affluence_reason", "") or ""),
+                            affluence_source=str(n.get("affluence_source") or "ai_homepage"),
+                            affluence_checked_ts=int(n.get("ai_tagged_ts", 0) or 0),
+                        )
+                    )
+                    if (getattr(upd_res, "rowcount", 0) or 0) == 0:
+                        # 作者还没有主页画像行（例如未开启作者核查）：补一条最小记录，保证后续复用同一分数
+                        session.add(
+                            XhsCreator(
+                                user_id=a_uid,
+                                nickname=str(n.get("nickname", "") or ""),
+                                add_ts=now_ts,
+                                last_modify_ts=now_ts,
+                                affluence_score=a_score,
+                                affluence_reason=str(n.get("affluence_reason", "") or ""),
+                                affluence_source=str(n.get("affluence_source") or "ai_homepage"),
+                                affluence_checked_ts=int(n.get("ai_tagged_ts", 0) or 0),
+                            )
+                        )
+
+                # 评论者消费潜力：只写真买家那几条评论（按 note_id + user_id 精确定位）
+                for n in notes:
+                    nid = str(n.get("note_id") or "")
+                    if not nid:
+                        continue
+                    for c_aff in (n.get("comment_affluence") or []):
+                        if not isinstance(c_aff, dict):
+                            continue
+                        c_score = int(c_aff.get("score", -1) or -1)
+                        c_uid = str(c_aff.get("user_id") or "").strip()
+                        if c_score < 0 or not c_uid:
+                            continue
+                        await session.execute(
+                            update(XhsNoteComment)
+                            .where(
+                                XhsNoteComment.note_id == nid,
+                                XhsNoteComment.user_id == c_uid,
+                            )
+                            .values(
+                                affluence_score=c_score,
+                                affluence_reason=str(c_aff.get("reason", "") or ""),
+                            )
+                        )
                 await session.commit()
         except Exception as db_err:
             utils.logger.warning(f"[MonitorService] Persist AI tags to DB failed: {db_err}")

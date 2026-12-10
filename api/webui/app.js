@@ -571,6 +571,62 @@ document.addEventListener('DOMContentLoaded', () => {
         return `${y}-${m}-${d} ${h}:${min}:${s}`;
     };
 
+    // 消费潜力：分数渐变（保守口径，-1 表示证据不足/未评估，不显示 0）
+    const affluenceColor = (score) => {
+        const s = Number(score);
+        if (!isFinite(s) || s < 0) return null;
+        if (s >= 80) return { bg: '#fee2e2', fg: '#b91c1c', label: '高' };
+        if (s >= 60) return { bg: '#ffedd5', fg: '#c2410c', label: '较高' };
+        if (s >= 40) return { bg: '#fef9c3', fg: '#a16207', label: '中' };
+        return { bg: '#f1f5f9', fg: '#475569', label: '低' };
+    };
+
+    const affluenceFormat = (val, row) => {
+        const s = Number(val);
+        const style = affluenceColor(s);
+        const reason = row && row.affluence_reason ? escapeHtml(String(row.affluence_reason)) : '';
+        if (!style) {
+            return `<span style="color:#94a3b8;font-size:0.78rem;cursor:help;" title="${reason || '证据不足，未评分'}">—</span>`;
+        }
+        return `<span class="badge" style="background:${style.bg};color:${style.fg};padding:3px 8px;border-radius:12px;font-size:0.78rem;font-weight:700;white-space:nowrap;cursor:help;display:inline-block;" title="${reason}">${s} · ${style.label}</span>`;
+    };
+
+    const affluenceReasonFormat = (val) => {
+        const t = String(val || '').trim();
+        if (!t) return '<span style="color:#cbd5e1;">-</span>';
+        const short = t.length > 24 ? `${t.slice(0, 24)}…` : t;
+        return `<span style="font-size:0.76rem;color:#334155;cursor:help;" title="${escapeHtml(t)}">${escapeHtml(short)}</span>`;
+    };
+
+    // 评论内容：优先用结构化的评论明细渲染，并给每位真买家标出消费潜力
+    const commentsCellFormat = (val, row) => {
+        const detail = row && Array.isArray(row.comments_detail) ? row.comments_detail : [];
+        if (!detail.length) {
+            return val ? escapeHtml(String(val)).replace(/\n/g, '<br>') : '-';
+        }
+        const shown = detail.slice(0, 10).map((c, idx) => {
+            const style = affluenceColor(c.affluence_score);
+            const badge = style
+                ? `<span title="${escapeHtml(String(c.affluence_reason || ''))}" style="margin-left:4px;background:${style.bg};color:${style.fg};padding:0 6px;border-radius:8px;font-size:0.7rem;font-weight:700;">${Number(c.affluence_score)}</span>`
+                : '';
+            let cts = Number(c.create_time) || 0;
+            if (cts > 0 && cts < 100000000000) cts *= 1000;
+            const topGap = idx > 0 ? 'margin-top:6px;padding-top:6px;border-top:1px dashed #cbd5e1;' : '';
+            return `<div style="${topGap}line-height:1.4;">`
+                + `<div style="font-size:0.74rem;color:#0369a1;margin-bottom:2px;">`
+                + `<strong style="color:#0f172a;">👤 ${escapeHtml(String(c.nickname || '匿名用户'))}</strong> `
+                + `<span style="background:#f1f5f9;color:#475569;padding:0 5px;border-radius:3px;">📍${escapeHtml(String(c.ip_location || '未知'))}</span> `
+                + `<span style="color:#94a3b8;">${cts ? escapeHtml(formatTs(cts)) : ''}</span>${badge}`
+                + `</div>`
+                + `<div style="font-size:0.78rem;color:#1e293b;word-break:break-word;">${escapeHtml(String(c.content || ''))}</div>`
+                + `</div>`;
+        }).join('');
+        const more = detail.length > 10
+            ? `<div style="margin-top:4px;color:#94a3b8;font-size:0.72rem;">仅显示最新 10 条</div>`
+            : '';
+        return shown + more;
+    };
+
     const qualityFormat = (val, row) => {
         const reason = row.quality_reason ? escapeHtml(String(row.quality_reason)) : '';
         if (val === 'real_user') {
@@ -705,7 +761,7 @@ document.addEventListener('DOMContentLoaded', () => {
             { key: '_idx', label: '序号' },
             { key: 'source_keyword', label: '关键词' },
             { key: 'title', label: '内容' },
-            { key: 'comments', label: '评论内容', format: (val) => val ? val.replace(/\n/g, '<br>') : '-' },
+            { key: 'comments', label: '评论内容', format: commentsCellFormat },
             { key: 'nickname', label: '作者' },
             { key: 'display_gender', label: '性别' },
             { key: 'display_fans', label: '粉丝量' },
@@ -719,6 +775,8 @@ document.addEventListener('DOMContentLoaded', () => {
             { key: 'real_user_voice_times', label: '真实客户发声时间', format: realVoiceTimesFormat },
             { key: 'real_user_voice_comments', label: '真实客户评论内容', format: realVoiceCommentsFormat },
             { key: 'creator_is_insurance_sales', label: '博主是否保险销售', format: insuranceSalesFormat },
+            { key: 'affluence_score', label: '消费潜力', format: affluenceFormat },
+            { key: 'affluence_reason', label: '判断原因', format: affluenceReasonFormat },
             { key: 'note_url', label: '链接', isUrl: true },
             { key: 'display_export_time', label: '上次导出时间' }
         ],
@@ -727,7 +785,7 @@ document.addEventListener('DOMContentLoaded', () => {
             { key: '_idx', label: '序号' },
             { key: 'source_keyword', label: '关键词' },
             { key: 'title', label: '内容' },
-            { key: 'comments', label: '评论内容', format: (val) => val ? val.replace(/\n/g, '<br>') : '-' },
+            { key: 'comments', label: '评论内容', format: commentsCellFormat },
             { key: 'nickname', label: '作者' },
             { key: 'display_gender', label: '性别' },
             { key: 'display_fans', label: '粉丝量' },
@@ -749,7 +807,7 @@ document.addEventListener('DOMContentLoaded', () => {
             { key: '_idx', label: '序号' },
             { key: 'source_keyword', label: '关键词' },
             { key: 'content', label: '内容', format: (val) => (val||'').substring(0, 30) + '...' },
-            { key: 'comments', label: '评论内容', format: (val) => val ? val.replace(/\n/g, '<br>') : '-' },
+            { key: 'comments', label: '评论内容', format: commentsCellFormat },
             { key: 'nickname', label: '作者' },
             { key: 'display_gender', label: '性别' },
             { key: 'display_fans', label: '粉丝数' },
@@ -763,6 +821,8 @@ document.addEventListener('DOMContentLoaded', () => {
             { key: 'real_user_voice_times', label: '真实客户发声时间', format: realVoiceTimesFormat },
             { key: 'real_user_voice_comments', label: '真实客户评论内容', format: realVoiceCommentsFormat },
             { key: 'creator_is_insurance_sales', label: '博主是否保险销售', format: insuranceSalesFormat },
+            { key: 'affluence_score', label: '消费潜力', format: affluenceFormat },
+            { key: 'affluence_reason', label: '判断原因', format: affluenceReasonFormat },
             { key: 'note_url', label: '链接', isUrl: true },
             { key: 'display_export_time', label: '上次导出时间' }
         ],
@@ -775,7 +835,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }},
             { key: 'source_keyword', label: '关键词' },
             { key: 'title', label: '内容/标题', format: (val, row) => (val || row.content || row.desc || '').substring(0, 20) + '...' },
-            { key: 'comments', label: '评论内容', format: (val) => val ? val.replace(/\n/g, '<br>') : '-' },
+            { key: 'comments', label: '评论内容', format: commentsCellFormat },
             { key: 'nickname', label: '作者' },
             { key: 'display_gender', label: '性别' },
             { key: 'display_fans', label: '粉丝量' },
@@ -789,6 +849,8 @@ document.addEventListener('DOMContentLoaded', () => {
             { key: 'real_user_voice_times', label: '真实客户发声时间', format: realVoiceTimesFormat },
             { key: 'real_user_voice_comments', label: '真实客户评论内容', format: realVoiceCommentsFormat },
             { key: 'creator_is_insurance_sales', label: '博主是否保险销售', format: insuranceSalesFormat },
+            { key: 'affluence_score', label: '消费潜力', format: affluenceFormat },
+            { key: 'affluence_reason', label: '判断原因', format: affluenceReasonFormat },
             { key: 'note_url', label: '链接', isUrl: true },
             { key: 'display_export_time', label: '上次导出时间' }
         ]

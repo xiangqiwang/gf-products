@@ -136,7 +136,17 @@ POST_SYSTEM_PROMPT = """请结合【标题 + 正文】整体判断小红书博�
 - "宠物险"：宠物医疗险、宠物保险、猫狗保险、爱宠保障卡
 - "财产险"：家财险、房屋/租房保险、火灾盗抢财产险、企财险、货运险、雇主/公众责任险（不含车险）
 - "非保险"：明显与保险无关的内容（如上门喂猫兼职/求助、房产租售等）
-- "未明确"：涉及保险但未指明具体险种"""
+- "未明确"：涉及保险但未指明具体险种
+
+三、affluence_score（可选，整数）：判断【该博主本人】的消费潜力，只允许 20 / 40 / 60 / 80 四个档，证据不足填 -1。
+必须"宁可把有钱人判成普通人，也不能把普通人判成有钱人"：
+- 只能依据【博主主页近期作品标题】或本文正文里出现的具体事实，不能凭昵称、IP 属地或主观感觉。
+- IP 属地不是消费力证据；单独的地名一律不算。
+- 至少 2 条独立强证据（多套房产/别墅/装修/高端车/频繁出境游/奢侈品/国际学校/头等舱等）才可给 80；只有 1 条强证据最高 40。
+- 出现 拼团/二手/闲置/学生党/求便宜/合租/省钱/预算有限 等反向信号时最高 20。
+- 若主页作品与正文都没有任何消费线索，必须填 -1，不要为凑数给分。
+四、affluence_evidence（字符串数组）：逐条引用标题或正文原文（每条不少于 8 个字），禁止编造；无证据填 []。
+五、affluence_reason（30 字内）：一句话说明依据，不得使用"穷人/富人"这类标签词。"""
 
 POST_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
     {
@@ -227,6 +237,9 @@ POST_JSON_SCHEMA: Dict[str, Any] = {
         "author_goal": {"type": "string"},
         "category": {"type": "string", "enum": ["消费者求服务或提问", "供方接单或营销推广", "纯观点讨论"]},
         "insurance_type": {"type": "string", "enum": INSURANCE_TYPE_ENUM_CHOICES},
+        "affluence_score": {"type": "integer", "minimum": -1, "maximum": 100},
+        "affluence_evidence": {"type": "array", "items": {"type": "string"}},
+        "affluence_reason": {"type": "string"},
     },
     "required": ["author_goal", "category", "insurance_type"],
 }
@@ -238,7 +251,14 @@ COMMENT_SYSTEM_PROMPT = """请极其严格地判断【第三方评论区】是�
    - 必须看到明确购买/咨询意向（如“我也想买/同求推荐/多少钱一年/我也有结节能买吗/过年什么价格/求链接/拼一个”）才填 true！
    - 凡是“帮发帖人推荐产品、声称可以报价、反问楼主人数/情况、**仅感叹已花多少钱/抱怨保费太贵（如‘花了快4千天塌了’）但没问买哪款或求报价**”的评论，一律填 false！
 3. real_customer_indices (整数数组)：仅列出确实在“自己求购/本人询价”的真实客户编号（如 [2, 3]）；其余答疑、推荐、报价抢单、销售、纯吐槽感叹、晒单与水评全排除；无真实买家必须填 []。
-4. insurance_type (枚举)：优先根据真实客户评论（或无真实客户时结合原帖话题）判断所属保险类型（健康险/意外险/医疗险/寿险/投资保险/宠物险/财产险/车险/非保险/未明确），不要被不相关的推销广告带偏。"""
+4. insurance_type (枚举)：优先根据真实客户评论（或无真实客户时结合原帖话题）判断所属保险类型（健康险/意外险/医疗险/寿险/投资保险/宠物险/财产险/车险/非保险/未明确），不要被不相关的推销广告带偏。
+5. real_customer_affluence (数组)：只对 real_customer_indices 里的真实客户逐个评估消费潜力，输出
+   {"index": 评论编号, "score": 20/40/60/80 或 -1, "evidence": ["评论原文片段"], "reason": "20字内依据"}。
+   规则（宁可把有钱人判成普通人，也不能把普通人判成有钱人）：
+   - 严禁把 IP 属地当消费力证据；只有评论者本人自述的事实（如"我家别墅刚装完""我开的保时捷"）才算证据。
+   - 若该评论者行末附带了"主页:xxx"信息，可把主页作品标题作为证据；没有主页信息时最高只能给 40。
+   - 评论里出现 拼团/二手/闲置/学生党/求便宜/省钱 等反向信号时最高 20。
+   - 没有任何消费线索就填 score=-1，不要为了凑数给分；销售、抢单、答疑类评论一律不要输出。"""
 
 COMM_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
     {
@@ -342,6 +362,19 @@ COMM_JSON_SCHEMA: Dict[str, Any] = {
             "items": {"type": "integer"},
         },
         "insurance_type": {"type": "string", "enum": INSURANCE_TYPE_ENUM_CHOICES},
+        "real_customer_affluence": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "index": {"type": "integer"},
+                    "score": {"type": "integer", "minimum": -1, "maximum": 100},
+                    "evidence": {"type": "array", "items": {"type": "string"}},
+                    "reason": {"type": "string"},
+                },
+                "required": ["index", "score"],
+            },
+        },
     },
     "required": [
         "summary",
@@ -354,6 +387,75 @@ COMM_JSON_SCHEMA: Dict[str, Any] = {
 
 INSURANCE_CACHE_TTL_SALES_MS = 30 * 24 * 3600 * 1000
 INSURANCE_CACHE_TTL_NON_SALES_MS = 7 * 24 * 3600 * 1000
+
+# 消费潜力：保守评分（宁可把有钱人判成普通人，也不把普通人判成有钱人）
+AFFLUENCE_CACHE_TTL_MS = 90 * 24 * 3600 * 1000
+AFFLUENCE_SCORE_ANCHORS: Tuple[int, ...] = (0, 20, 40, 60, 80, 100)
+# 出现任一反向信号，分数强制压到 20 以下
+AFFLUENCE_REVERSE_KEYWORDS: Tuple[str, ...] = (
+    "拼团", "拼单", "二手", "闲置", "学生党", "求便宜", "便宜点", "打折",
+    "合租", "租房", "省钱", "预算有限", "包邮", "平替", "分期付款", "9.9",
+)
+# 评论者没有主页素材时，分数上限
+AFFLUENCE_COMMENT_ONLY_CAP = 40
+
+
+def _is_ip_like_evidence(text: str) -> bool:
+    """判断一条“证据”是否只是 IP 属地这类地名（不能作为消费力依据）。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return True
+    cleaned = re.sub(r"^ip\s*[:：]\s*", "", raw, flags=re.IGNORECASE).strip()
+    cleaned = cleaned.strip("【】[]()（） 　")
+    return bool(re.fullmatch(r"[\u4e00-\u9fa5]{2,4}", cleaned))
+
+
+def apply_affluence_policy(
+    raw_score: Any,
+    evidence: Optional[List[Any]] = None,
+    has_homepage: bool = True,
+    is_comment: bool = False,
+) -> Tuple[Optional[int], str]:
+    """把模型给的分数收敛为保守结果。返回 (分数or None, 被降级的原因)。
+
+    规则（宁漏不误）：
+    1. 无证据 / 证据过短（只有“北京”这种 IP 短语）→ 不评分；
+    2. 分数向下归一到锚点（0/20/40/60/80/100），避免 73 这种伪精度；
+    3. ≥80 必须至少 2 条独立证据，否则压到 40；
+    4. 出现反向消费信号 → 最高 20；
+    5. 评论者且无主页素材 → 最高 40。
+    """
+    if raw_score in (None, "", "-"):
+        return None, ""
+    try:
+        score = int(raw_score)
+    except (TypeError, ValueError):
+        return None, "评分格式异常"
+    if score < 0:
+        return None, ""
+    score = max(0, min(100, score))
+    anchors = [a for a in AFFLUENCE_SCORE_ANCHORS if a <= score]
+    score = max(anchors) if anchors else 0
+
+    items = [str(e).strip() for e in (evidence or []) if str(e).strip()]
+    items = [e for e in items if not _is_ip_like_evidence(e)]
+    if not items:
+        return None, "仅有IP等弱信息不足以判断"
+
+    reason = ""
+    if score >= 80 and len(items) < 2:
+        score = 40
+        reason = "仅 1 条证据，已按保守策略降为中"
+    joined = " ".join(items)
+    if any(kw in joined for kw in AFFLUENCE_REVERSE_KEYWORDS):
+        if score > 20:
+            score = 20
+            reason = "命中反向消费信号（如拼团/二手/省钱），已压到最低"
+    if is_comment and not has_homepage and score > AFFLUENCE_COMMENT_ONLY_CAP:
+        score = AFFLUENCE_COMMENT_ONLY_CAP
+        reason = "评论者未采集主页，按保守策略封顶"
+    return score, reason
+
 
 OBVIOUS_INSURANCE_SALES_KEYWORDS = (
     "保险经纪",
@@ -1742,8 +1844,59 @@ def _lookup_db_creator_profile(db_path: Optional[Path], user_id: str) -> Dict[st
             "insurance_checked_ts": int(row[5] or 0),
             "recent_note_titles": _parse_titles_payload(row[6]),
         }
+        # 消费潜力是后加字段，旧库可能尚未迁移，单独容错读取
+        try:
+            cur.execute(
+                "SELECT affluence_score, affluence_reason, affluence_checked_ts "
+                "FROM xhs_creator WHERE user_id = ? LIMIT 1",
+                (str(user_id),),
+            )
+            aff_row = cur.fetchone()
+            if aff_row:
+                profile["affluence_score"] = -1 if aff_row[0] is None else int(aff_row[0])
+                profile["affluence_reason"] = aff_row[1] or ""
+                profile["affluence_checked_ts"] = int(aff_row[2] or 0)
+        except sqlite3.OperationalError:
+            pass
+        return profile
     except Exception as e:
         utils.logger.warning(f"[LocalAITagger] _lookup_db_creator_profile failed ({user_id}): {e}")
+        return {}
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _lookup_creator_titles_map(
+    db_path: Optional[Path],
+    user_ids: List[str],
+    limit_titles: int = 3,
+) -> Dict[str, List[str]]:
+    """批量复用 xhs_creator 里的主页作品标题（评论者可能也是被抓过的帖主），0 网络请求。"""
+    uids = [str(u).strip() for u in (user_ids or []) if str(u or "").strip()]
+    if not db_path or not uids or not Path(db_path).exists():
+        return {}
+    uniq = list(dict.fromkeys(uids))
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        conn = _open_sync_sqlite(Path(db_path))
+        cur = conn.cursor()
+        placeholders = ",".join(["?"] * len(uniq))
+        cur.execute(
+            f"SELECT user_id, recent_note_titles FROM xhs_creator WHERE user_id IN ({placeholders})",
+            uniq,
+        )
+        out: Dict[str, List[str]] = {}
+        for uid, titles_raw in cur.fetchall():
+            titles = _parse_titles_payload(titles_raw)
+            if titles:
+                out[str(uid)] = titles[:limit_titles]
+        return out
+    except Exception as e:
+        utils.logger.debug(f"[LocalAITagger] _lookup_creator_titles_map failed: {e}")
         return {}
     finally:
         if conn:
@@ -1939,6 +2092,7 @@ class LocalOllamaTagger:
         user_prompt: str,
         schema: Dict[str, Any],
         few_shot_messages: Optional[List[Dict[str, str]]] = None,
+        max_predict: int = 256,
     ) -> Dict[str, Any]:
         messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
         if few_shot_messages:
@@ -1955,7 +2109,7 @@ class LocalOllamaTagger:
             "options": {
                 "temperature": 0,
                 "num_ctx": ctx_size,
-                "num_predict": 256,
+                "num_predict": max_predict,
             },
             "messages": messages,
         }
@@ -1990,7 +2144,18 @@ class LocalOllamaTagger:
         except (TypeError, ValueError):
             is_sales_author = False
 
+        # 作者主页素材（本地库已有，0 网络请求复用）+ 消费潜力缓存
+        author_profile: Dict[str, Any] = {}
+        if db_path and str(note.get("user_id") or "").strip():
+            author_profile = await asyncio.to_thread(
+                _lookup_db_creator_profile, db_path, str(note.get("user_id") or "")
+            )
+        author_titles: List[str] = author_profile.get("recent_note_titles") or []
+
         post_llm_ins_raw = ""
+        post_res: Dict[str, Any] = {}
+        comm_res: Dict[str, Any] = {}
+        creator_titles_map: Dict[str, List[str]] = {}
         if is_sales_author:
             ins_reason = (note.get("creator_insurance_reason") or "识别为保险销售人员").strip()
             post_is_marketing = True
@@ -1998,12 +2163,17 @@ class LocalOllamaTagger:
             post_reason = f"博主为保险销售（{ins_reason}），主帖视为商业引流"
         else:
             post_prompt = f"博主昵称：{nickname}\n标题：{title}\n正文：{desc or '无正文'}"
+            if author_titles:
+                shown_titles = author_titles[:10]
+                titles_block = "\n".join(f"{i}. {t}" for i, t in enumerate(shown_titles, 1))
+                post_prompt += f"\n博主主页近期作品({len(shown_titles)}篇)：\n{titles_block}"
             post_res = await self._chat_json(
                 client,
                 POST_SYSTEM_PROMPT,
                 post_prompt,
                 POST_JSON_SCHEMA,
                 few_shot_messages=POST_FEW_SHOT_MESSAGES,
+                max_predict=448,
             )
             post_llm_ins_raw = str(post_res.get("insurance_type") or "").strip()
 
@@ -2016,6 +2186,38 @@ class LocalOllamaTagger:
                 post_is_marketing = bool(post_res.get("post_is_marketing", False))
                 post_has_real_voice = bool(post_res.get("post_has_real_voice", False))
                 post_reason = str(post_res.get("reason") or "").strip()
+
+        # 作者消费潜力：只对「真实想买保险」的作者评分，销售/纯观点不给分
+        author_affluence_score: Optional[int] = None
+        author_affluence_reason = ""
+        author_affluence_source = ""
+        if post_has_real_voice:
+            cached_score = author_profile.get("affluence_score", -1)
+            cached_ts = int(author_profile.get("affluence_checked_ts") or 0)
+            now_for_cache = int(time.time() * 1000)
+            if (
+                cached_score in AFFLUENCE_SCORE_ANCHORS
+                and cached_ts > 0
+                and (now_for_cache - cached_ts) < AFFLUENCE_CACHE_TTL_MS
+            ):
+                author_affluence_score = int(cached_score)
+                author_affluence_reason = author_profile.get("affluence_reason") or "命中作者消费潜力缓存"
+                author_affluence_source = "cache"
+            else:
+                raw_score = post_res.get("affluence_score") if post_res else None
+                raw_evidence = (post_res.get("affluence_evidence") or []) if post_res else []
+                raw_reason = str(post_res.get("affluence_reason") or "").strip() if post_res else ""
+                clamped, policy_note = apply_affluence_policy(
+                    raw_score, raw_evidence, has_homepage=bool(author_titles), is_comment=False
+                )
+                author_affluence_score = clamped
+                if clamped is None:
+                    author_affluence_reason = policy_note or ""
+                else:
+                    author_affluence_reason = raw_reason or "主页/正文出现消费线索"
+                    if policy_note:
+                        author_affluence_reason = f"{author_affluence_reason}（{policy_note}）"
+                    author_affluence_source = "ai_homepage" if author_titles else "ai_post_only"
 
         third_party_entries = await asyncio.to_thread(
             _extract_third_party_comment_entries,
@@ -2056,10 +2258,18 @@ class LocalOllamaTagger:
                 comment_reason = f"已拦截 {filtered_sales_cnt} 条销售/同行/引流评论，无真实客户"
             else:
                 prompt_candidates = candidate_entries[:12]
-                prompt_comm_lines = [
-                    f"{e['idx']}. {e['nickname']}: {' '.join(str(e['content']).split())[:95]}"
-                    for e in prompt_candidates
-                ]
+                creator_titles_map = await asyncio.to_thread(
+                    _lookup_creator_titles_map,
+                    db_path,
+                    [str(e.get("user_id") or "") for e in prompt_candidates],
+                    3,
+                )
+                prompt_comm_lines = []
+                for e in prompt_candidates:
+                    extra_titles = creator_titles_map.get(str(e.get("user_id") or "")) or []
+                    home_hint = f"（主页:{'、'.join(extra_titles)}）" if extra_titles else ""
+                    body = " ".join(str(e["content"]).split())[:95]
+                    prompt_comm_lines.append(f"{e['idx']}. {e['nickname']}{home_hint}: {body}")
                 comm_text_for_llm = "\n".join(prompt_comm_lines)
                 role_label = "供方接单或招工帖" if post_is_marketing else ("消费者求助帖" if post_has_real_voice else "纯观点讨论帖")
                 comm_prompt = f"原帖性质：{role_label}\n原帖标题：{title[:60]}\n评论内容：\n{comm_text_for_llm}"
@@ -2069,6 +2279,7 @@ class LocalOllamaTagger:
                     comm_prompt,
                     COMM_JSON_SCHEMA,
                     few_shot_messages=COMM_FEW_SHOT_MESSAGES,
+                    max_predict=512,
                 )
                 comm_llm_ins_raw = str(comm_res.get("insurance_type") or "").strip()
                 if "has_real_customer_inquiry" in comm_res:
@@ -2098,6 +2309,34 @@ class LocalOllamaTagger:
                             comment_has_real_voice = False
                     else:
                         matched_customer_entries = list(prompt_candidates)
+
+        # 评论者消费潜力：只给真买家评分；无主页素材的按保守策略封顶
+        if matched_customer_entries and comm_res:
+            entry_by_idx_all = {e["idx"]: e for e in matched_customer_entries}
+            for aff_row in comm_res.get("real_customer_affluence") or []:
+                if not isinstance(aff_row, dict):
+                    continue
+                try:
+                    aff_idx = int(aff_row.get("index"))
+                except (TypeError, ValueError):
+                    continue
+                entry = entry_by_idx_all.get(aff_idx)
+                if not entry:
+                    continue
+                has_home = bool(creator_titles_map.get(str(entry.get("user_id") or "")))
+                evidence = aff_row.get("evidence") or []
+                if not evidence and aff_row.get("reason"):
+                    evidence = [aff_row.get("reason")]
+                clamped, policy_note = apply_affluence_policy(
+                    aff_row.get("score"), evidence, has_homepage=has_home, is_comment=True
+                )
+                if clamped is None:
+                    continue
+                reason_txt = str(aff_row.get("reason") or "").strip()
+                if policy_note:
+                    reason_txt = f"{reason_txt}（{policy_note}）" if reason_txt else policy_note
+                entry["affluence_score"] = clamped
+                entry["affluence_reason"] = reason_txt
 
         has_voice = post_has_real_voice or comment_has_real_voice
         if post_has_real_voice and comment_has_real_voice:
@@ -2161,6 +2400,19 @@ class LocalOllamaTagger:
             "ai_tagged_ts": now_ms,
             "quality_tag": new_q_tag,
             "quality_reason": f"[AI校验] {combined_reason}",
+            "affluence_score": -1 if author_affluence_score is None else int(author_affluence_score),
+            "affluence_reason": author_affluence_reason,
+            "affluence_source": author_affluence_source,
+            "comment_affluence": [
+                {
+                    "user_id": str(e.get("user_id") or ""),
+                    "nickname": e.get("nickname") or "",
+                    "score": int(e["affluence_score"]),
+                    "reason": e.get("affluence_reason") or "",
+                }
+                for e in matched_customer_entries
+                if e.get("affluence_score") is not None
+            ],
         }
 
     async def classify_creator_insurance_sales(

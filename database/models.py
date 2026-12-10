@@ -288,6 +288,10 @@ class XhsCreator(Base):
     insurance_sales_source = Column(String(32), default='', comment='判定来源: rule_profile, rule_homepage_clean, ai_homepage')
     insurance_checked_ts = Column(BigInteger, default=0, comment='保险销售核查时间戳')
     recent_note_titles = Column(Text, default='', comment='最近作品标题JSON')
+    affluence_score = Column(Integer, default=-1, comment='消费潜力分数: -1未评估, 0-100(宁漏不误的保守评分)')
+    affluence_reason = Column(Text, default='', comment='消费潜力判定依据')
+    affluence_source = Column(String(32), default='', comment='消费潜力判定来源: ai_homepage, ai_comment_only')
+    affluence_checked_ts = Column(BigInteger, default=0, comment='消费潜力评估时间戳')
 
 class XhsNote(Base):
     __tablename__ = 'xhs_note'
@@ -329,6 +333,8 @@ class XhsNote(Base):
     creator_is_insurance_sales = Column(Integer, default=-1, comment='博主是否保险销售: -1未核查, 0否, 1是')
     creator_insurance_reason = Column(Text, default='', comment='博主保险销售判定依据')
     insurance_type = Column(String(64), default='', comment='AI识别保险类型: 健康险, 意外险, 医疗险, 寿险, 投资保险, 宠物险, 财产险, 车险')
+    affluence_score = Column(Integer, default=-1, comment='作者消费潜力分数: -1未评估, 0-100(宁漏不误的保守评分)')
+    affluence_reason = Column(Text, default='', comment='作者消费潜力判定依据')
     is_pushed = Column(Integer, default=0, index=True, comment='是否已邮件推送')
 
 class XhsNoteMetaCache(Base):
@@ -357,6 +363,8 @@ class XhsNoteComment(Base):
     pictures = Column(Text, comment='图片')
     parent_comment_id = Column(String(255), comment='父评论ID')
     like_count = Column(Text, comment='点赞数')
+    affluence_score = Column(Integer, default=-1, comment='评论者消费潜力分数: -1未评估, 0-100(宁漏不误的保守评分)')
+    affluence_reason = Column(Text, default='', comment='评论者消费潜力判定依据')
 
 class TiebaNote(Base):
     __tablename__ = 'tieba_note'

@@ -295,6 +295,8 @@ def _ensure_sqlite_query_schema(conn: sqlite3.Connection, cursor: sqlite3.Cursor
             ("creator_is_insurance_sales", "INTEGER DEFAULT -1"),
             ("creator_insurance_reason", "TEXT DEFAULT ''"),
             ("insurance_type", "VARCHAR(64) DEFAULT ''"),
+            ("affluence_score", "INTEGER DEFAULT -1"),
+            ("affluence_reason", "TEXT DEFAULT ''"),
         ):
             if col_name not in columns:
                 try:
@@ -302,6 +304,40 @@ def _ensure_sqlite_query_schema(conn: sqlite3.Connection, cursor: sqlite3.Cursor
                     conn.commit()
                 except Exception as ex:
                     print(f"Error migrating {col_name}: {ex}")
+
+    # xhs_note_comment / xhs_creator 也需要同步扩列（消费潜力）
+    for table_name, extra_cols in (
+        (
+            "xhs_note_comment",
+            (
+                ("affluence_score", "INTEGER DEFAULT -1"),
+                ("affluence_reason", "TEXT DEFAULT ''"),
+            ),
+        ),
+        (
+            "xhs_creator",
+            (
+                ("affluence_score", "INTEGER DEFAULT -1"),
+                ("affluence_reason", "TEXT DEFAULT ''"),
+                ("affluence_source", "VARCHAR(32) DEFAULT ''"),
+                ("affluence_checked_ts", "BIGINT DEFAULT 0"),
+            ),
+        ),
+    ):
+        try:
+            cursor.execute(f"PRAGMA table_info({table_name})")
+            existing = [row[1] for row in cursor.fetchall()]
+        except Exception:
+            continue
+        if not existing:
+            continue
+        for col_name, col_def in extra_cols:
+            if col_name not in existing:
+                try:
+                    cursor.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}")
+                    conn.commit()
+                except Exception as ex:
+                    print(f"Error migrating {table_name}.{col_name}: {ex}")
     _MIGRATED_SQLITE_PATHS.add(db_key)
 
 
@@ -432,9 +468,9 @@ async def sqlite_query(
                     g_col, f_col, i_col = "NULL", "NULL", "NULL"
                     creator_join = ""
 
-                ai_fallback_cols = "-1 as ai_is_marketing, -1 as has_real_user_voice, '' as real_user_voice_location, '' as real_user_voice_times, '' as real_user_voice_comments, '' as ai_tag_reason, '' as ai_model, 0 as ai_tagged_ts, -1 as creator_is_insurance_sales, '' as creator_insurance_reason, '' as insurance_type"
+                ai_fallback_cols = "-1 as ai_is_marketing, -1 as has_real_user_voice, '' as real_user_voice_location, '' as real_user_voice_times, '' as real_user_voice_comments, '' as ai_tag_reason, '' as ai_model, 0 as ai_tagged_ts, -1 as creator_is_insurance_sales, '' as creator_insurance_reason, '' as insurance_type, -1 as affluence_score, '' as affluence_reason"
                 if p == "xhs":
-                    std = "CAST(m.note_id AS TEXT) as note_id, m.user_id, m.nickname, m.avatar, m.title, m.desc, '' as content, m.time as create_time, m.liked_count, m.comment_count as comments_count, m.share_count as shared_count, m.note_url, m.ip_location, m.comments as comments, m.source_keyword as source_keyword, COALESCE(m.quality_tag, 'normal') as quality_tag, COALESCE(m.quality_reason, '') as quality_reason, COALESCE(m.ai_is_marketing, -1) as ai_is_marketing, COALESCE(m.has_real_user_voice, -1) as has_real_user_voice, COALESCE(m.real_user_voice_location, '') as real_user_voice_location, COALESCE(m.real_user_voice_times, '') as real_user_voice_times, COALESCE(m.real_user_voice_comments, '') as real_user_voice_comments, COALESCE(m.ai_tag_reason, '') as ai_tag_reason, COALESCE(m.ai_model, '') as ai_model, COALESCE(m.ai_tagged_ts, 0) as ai_tagged_ts, COALESCE(m.creator_is_insurance_sales, -1) as creator_is_insurance_sales, COALESCE(m.creator_insurance_reason, '') as creator_insurance_reason, COALESCE(m.insurance_type, '') as insurance_type"
+                    std = "CAST(m.note_id AS TEXT) as note_id, m.user_id, m.nickname, m.avatar, m.title, m.desc, '' as content, m.time as create_time, m.liked_count, m.comment_count as comments_count, m.share_count as shared_count, m.note_url, m.ip_location, m.comments as comments, m.source_keyword as source_keyword, COALESCE(m.quality_tag, 'normal') as quality_tag, COALESCE(m.quality_reason, '') as quality_reason, COALESCE(m.ai_is_marketing, -1) as ai_is_marketing, COALESCE(m.has_real_user_voice, -1) as has_real_user_voice, COALESCE(m.real_user_voice_location, '') as real_user_voice_location, COALESCE(m.real_user_voice_times, '') as real_user_voice_times, COALESCE(m.real_user_voice_comments, '') as real_user_voice_comments, COALESCE(m.ai_tag_reason, '') as ai_tag_reason, COALESCE(m.ai_model, '') as ai_model, COALESCE(m.ai_tagged_ts, 0) as ai_tagged_ts, COALESCE(m.creator_is_insurance_sales, -1) as creator_is_insurance_sales, COALESCE(m.creator_insurance_reason, '') as creator_insurance_reason, COALESCE(m.insurance_type, '') as insurance_type, COALESCE(m.affluence_score, -1) as affluence_score, COALESCE(m.affluence_reason, '') as affluence_reason"
                 elif p == "wb":
                     std = f"CAST(m.note_id AS TEXT) as note_id, m.user_id, m.nickname, m.avatar, '' as title, '' as desc, m.content, m.create_time * 1000 as create_time, m.liked_count, m.comments_count, m.shared_count, m.note_url, m.ip_location, '' as comments, m.source_keyword as source_keyword, 'normal' as quality_tag, '' as quality_reason, {ai_fallback_cols}"
                 elif p == "dy":
@@ -471,6 +507,8 @@ async def sqlite_query(
                 sql_order_col = "COALESCE(combined.create_time, 0)"
             elif order_by_clean in ("liked_count", "like"):
                 sql_order_col = "CAST(COALESCE(combined.liked_count, '0') AS INTEGER)"
+            elif order_by_clean in ("affluence", "affluence_score", "consumption"):
+                sql_order_col = "COALESCE(combined.affluence_score, -1)"
             else:
                 sql_order_col = "COALESCE(combined.last_modify_ts, 0)"
 
@@ -514,6 +552,39 @@ async def sqlite_query(
                 rows = [dict(r) for r in cursor.fetchall()]
 
             all_results = []
+            # 评论区明细（含每位真买家的消费潜力）：一次批量查询，避免逐行查询
+            comments_map: Dict[str, list] = {}
+            xhs_note_ids = [
+                str(r.get("note_id") or "")
+                for r in rows
+                if str(r.get("platform_type") or "") == "xhs" and r.get("note_id")
+            ]
+            if xhs_note_ids:
+                try:
+                    ph = ",".join(["?"] * len(xhs_note_ids))
+                    cursor.execute(
+                        f"SELECT note_id, user_id, nickname, content, create_time, ip_location, "
+                        f"affluence_score, affluence_reason FROM xhs_note_comment "
+                        f"WHERE note_id IN ({ph}) "
+                        f"ORDER BY COALESCE(create_time, 0) DESC, id DESC",
+                        xhs_note_ids,
+                    )
+                    for cr in cursor.fetchall():
+                        nid = str(cr[0] or "")
+                        c_score = cr[6]
+                        comments_map.setdefault(nid, []).append({
+                            "user_id": str(cr[1] or ""),
+                            "nickname": cr[2] or "匿名用户",
+                            "content": cr[3] or "",
+                            "create_time": cr[4],
+                            "ip_location": cr[5] or "",
+                            "affluence_score": -1 if c_score is None else int(c_score),
+                            "affluence_reason": cr[7] or "",
+                        })
+                except sqlite3.OperationalError as cm_err:
+                    print(f"[sqlite_query] comments detail skipped: {cm_err}")
+                    comments_map = {}
+
             for item in rows:
                 gender = str(item.get('c_gender') or '0')
                 if gender in ('1', 'm'):
@@ -539,6 +610,7 @@ async def sqlite_query(
                     item['real_user_voice_times'] = resolve_note_voice_times_display(item)
                 resolved_vc = resolve_note_voice_comments_list(item, db_path=db_path)
                 item['real_user_voice_comments'] = resolved_vc
+                item['comments_detail'] = comments_map.get(str(item.get('note_id') or ''), [])
 
                 task_ts = item.get('last_modify_ts') or item.get('add_ts')
                 task_time_str = '-'

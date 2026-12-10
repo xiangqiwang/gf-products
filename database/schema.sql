@@ -271,6 +271,7 @@ CREATE TABLE xhs_creator (
 	interaction TEXT, 
 	tag_list TEXT, is_insurance_sales INTEGER DEFAULT -1, insurance_sales_reason TEXT DEFAULT '', 
 	insurance_sales_source VARCHAR(32) DEFAULT '', insurance_checked_ts BIGINT DEFAULT 0, recent_note_titles TEXT DEFAULT '', 
+	affluence_score INTEGER DEFAULT -1, affluence_reason TEXT DEFAULT '', affluence_source VARCHAR(32) DEFAULT '', affluence_checked_ts BIGINT DEFAULT 0,
 	PRIMARY KEY (id)
 );
 
@@ -303,6 +304,7 @@ CREATE TABLE xhs_note (
 	ai_is_marketing INTEGER DEFAULT -1, has_real_user_voice INTEGER DEFAULT -1, 
 	real_user_voice_location VARCHAR(32) DEFAULT '', real_user_voice_times TEXT DEFAULT '', real_user_voice_comments TEXT DEFAULT '', ai_tag_reason TEXT DEFAULT '', 
 	ai_model VARCHAR(64) DEFAULT '', ai_tagged_ts BIGINT DEFAULT 0, creator_is_insurance_sales INTEGER DEFAULT -1, creator_insurance_reason TEXT DEFAULT '', insurance_type VARCHAR(64) DEFAULT '', is_pushed INTEGER DEFAULT 0,
+	affluence_score INTEGER DEFAULT -1, affluence_reason TEXT DEFAULT '',
 	PRIMARY KEY (id)
 );
 
@@ -322,6 +324,7 @@ CREATE TABLE xhs_note_comment (
 	pictures TEXT, 
 	parent_comment_id VARCHAR(255), 
 	like_count TEXT, 
+	affluence_score INTEGER DEFAULT -1, affluence_reason TEXT DEFAULT '',
 	PRIMARY KEY (id)
 );
 
