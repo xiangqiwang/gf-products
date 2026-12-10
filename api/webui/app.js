@@ -595,7 +595,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const t = String(val || '').trim();
         if (!t) return '<span style="color:#cbd5e1;">-</span>';
         const short = t.length > 24 ? `${t.slice(0, 24)}…` : t;
-        return `<span style="font-size:0.76rem;color:#334155;cursor:help;" title="${escapeHtml(t)}">${escapeHtml(short)}</span>`;
+        return `<div style="min-width:130px;max-width:220px;white-space:normal;word-break:break-word;font-size:0.76rem;color:#334155;cursor:help;" title="${escapeHtml(t)}">${escapeHtml(short)}</div>`;
     };
 
     // 评论内容：优先用结构化的评论明细渲染，并给每位真买家标出消费潜力

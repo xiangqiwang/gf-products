@@ -401,6 +401,22 @@ AFFLUENCE_REVERSE_KEYWORDS: Tuple[str, ...] = (
 AFFLUENCE_COMMENT_ONLY_CAP = 40
 
 
+def _clean_affluence_reason(text: Any, max_len: int = 60) -> str:
+    """清洗模型给出的理由：去掉偶发的思考过程/JSON 残留，并限长。"""
+    raw = str(text or "")
+    if not raw.strip():
+        return ""
+    for marker in ("<think", "分析：", "}]", '{"', "```"):
+        idx = raw.find(marker)
+        if idx > 0:
+            raw = raw[:idx]
+    raw = re.sub(r"^[\[\]{},\s:]+", "", raw.strip())
+    raw = re.sub(r"\s+", " ", raw).strip()
+    if not raw:
+        return ""
+    return raw[:max_len] + ("…" if len(raw) > max_len else "")
+
+
 def _is_ip_like_evidence(text: str) -> bool:
     """判断一条“证据”是否只是 IP 属地这类地名（不能作为消费力依据）。"""
     raw = str(text or "").strip()
@@ -2218,6 +2234,7 @@ class LocalOllamaTagger:
                     author_affluence_reason = raw_reason or "主页/正文出现消费线索"
                     if policy_note:
                         author_affluence_reason = f"{author_affluence_reason}（{policy_note}）"
+                    author_affluence_reason = _clean_affluence_reason(author_affluence_reason)
                     author_affluence_source = "ai_homepage" if author_titles else "ai_post_only"
 
         third_party_entries = await asyncio.to_thread(
@@ -2337,7 +2354,8 @@ class LocalOllamaTagger:
                 if policy_note:
                     reason_txt = f"{reason_txt}（{policy_note}）" if reason_txt else policy_note
                 entry["affluence_score"] = clamped
-                entry["affluence_reason"] = reason_txt
+                cleaned_reason = _clean_affluence_reason(reason_txt, max_len=40)
+                entry["affluence_reason"] = cleaned_reason or "模型未给出可读依据（仅分数）"
 
         has_voice = post_has_real_voice or comment_has_real_voice
         if post_has_real_voice and comment_has_real_voice:
