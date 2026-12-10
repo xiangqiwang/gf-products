@@ -25,12 +25,12 @@ import asyncio
 import os
 import subprocess
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
-from .routers import crawler_router, data_router, websocket_router
+from .routers import crawler_router, data_router, websocket_router, topic_router, monitor_router
 
 app = FastAPI(
     title="MediaCrawler WebUI API",
@@ -59,18 +59,90 @@ app.add_middleware(
 app.include_router(crawler_router, prefix="/api")
 app.include_router(data_router, prefix="/api")
 app.include_router(websocket_router, prefix="/api")
+app.include_router(topic_router, prefix="/api")
+app.include_router(monitor_router, prefix="/api")
 
 
 @app.on_event("startup")
 async def startup_event():
-    """Ensure database tables are created on startup"""
+    """Ensure database tables are created and clean up stale running states on startup"""
+    if not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("DISABLE_FILE_LOGGING") != "1":
+        try:
+            from .services.crawler_manager import crawler_manager
+            from tools.run_logger import setup_run_logging
+
+            log_sess = setup_run_logging(
+                prefix="server",
+                extra_sink_getter=crawler_manager.get_monitor_log_file,
+            )
+            print(f"📁 [本地日志] 服务端终端日志已同步写入: {log_sess.log_file} (快捷入口: logs/latest_server.log)")
+        except Exception as log_e:
+            print(f"⚠️ Failed to initialize persistent server log: {log_e}")
+
     try:
-        from database.db_session import create_tables
-        # Pass 'sqlite' or let it use config
+        from sqlalchemy import update
+        from database.db_session import create_tables, get_session
+        from database.models import MonitorTask, CollectionLog, TopicTask, TopicSubTask
+
         await create_tables()
         print("✅ Database tables initialized.")
+
+        # Reset stale subprocess CollectionLog / TopicTask rows left running after abrupt restart
+        async with get_session() as session:
+            if session:
+                await session.execute(
+                    update(CollectionLog)
+                    .where(CollectionLog.status == "running")
+                    .values(status="stopped")
+                )
+                await session.execute(
+                    update(TopicTask)
+                    .where(TopicTask.status == "running")
+                    .values(status="stopped")
+                )
+                await session.execute(
+                    update(TopicSubTask)
+                    .where(TopicSubTask.status == "running")
+                    .values(status="stopped")
+                )
+                await session.commit()
+
+        # In real server runs (not pytest), seamlessly resume the latest unstopped MonitorTask;
+        # under pytest, avoid auto-spawning background crawlers/timers during TestClient startup.
+        if not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("DISABLE_AUTO_RESUME") != "1":
+            from .services.monitor_service import monitor_service
+
+            await monitor_service.resume_interrupted_task_on_startup(allow_auto_start=True)
     except Exception as e:
         print(f"❌ Error initializing database: {e}")
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    """Checkpoint any active monitor task cleanly and tear down file logging on shutdown."""
+    try:
+        from .services.monitor_service import monitor_service
+
+        await monitor_service.prepare_for_server_shutdown()
+    except Exception:
+        pass
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            from tools.run_logger import teardown_run_logging
+
+            teardown_run_logging()
+        except Exception:
+            pass
+
+
+@app.middleware("http")
+async def disable_webui_cache_middleware(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
 
 
 @app.get("/")
@@ -78,7 +150,14 @@ async def serve_frontend():
     """Return frontend page"""
     index_path = os.path.join(WEBUI_DIR, "index.html")
     if os.path.exists(index_path):
-        return FileResponse(index_path)
+        return FileResponse(
+            index_path,
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            },
+        )
     return {
         "message": "MediaCrawler WebUI API",
         "version": "1.0.0",
@@ -129,6 +208,11 @@ async def check_environment():
                 "error": error_msg[:500]
             }
     except asyncio.TimeoutError:
+        try:
+            process.kill()
+            await process.wait()
+        except Exception:
+            pass
         return {
             "success": False,
             "message": "Environment check timeout",

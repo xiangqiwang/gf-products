@@ -63,6 +63,39 @@ class AbstractCrawler(ABC):
         # Default implementation: fallback to standard mode
         return await self.launch_browser(playwright.chromium, playwright_proxy, user_agent, headless)
 
+    async def get_or_create_page(self, browser_context: BrowserContext):
+        """
+        Get or create a dedicated crawler page.
+        NEVER touch, navigate, or close WebUI pages (127.0.0.1 / localhost / 8080 / 8000).
+        Reuse existing non-WebUI crawler tab if present, otherwise create a new dedicated page.
+        """
+        if not browser_context:
+            return None
+
+        pages = browser_context.pages or []
+
+        crawler_pages = []
+        for p in pages:
+            try:
+                url = (p.url or "").lower()
+                if not ("127.0.0.1" in url or "localhost" in url or "8080" in url or "8000" in url):
+                    crawler_pages.append(p)
+            except Exception:
+                pass
+
+        if crawler_pages:
+            page = crawler_pages[0]
+            # Close extra crawler pages if more than 1
+            for extra in crawler_pages[1:]:
+                try:
+                    await extra.close()
+                except Exception:
+                    pass
+        else:
+            page = await browser_context.new_page()
+
+        return page
+
 
 class AbstractLogin(ABC):
 
@@ -97,6 +130,9 @@ class AbstractStore(ABC):
     # only xhs is supported, so @abstractmethod is commented
     @abstractmethod
     async def store_creator(self, creator: Dict):
+        pass
+
+    async def update_note_comments_only(self, note_id: str, comments_text: str):
         pass
 
 

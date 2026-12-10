@@ -101,7 +101,7 @@ class ZhihuCrawler(AbstractCrawler):
                 # stealth.min.js is a js script to prevent the website from detecting the crawler.
                 await self.browser_context.add_init_script(path="libs/stealth.min.js")
 
-            self.context_page = await self.browser_context.new_page()
+            self.context_page = await self.get_or_create_page(self.browser_context)
             await self.context_page.goto(self.index_url, wait_until="domcontentloaded")
 
             # Create a client to interact with the zhihu website.
@@ -166,10 +166,17 @@ class ZhihuCrawler(AbstractCrawler):
         start_page = config.START_PAGE
         valid_count = 0
         consecutive_skip_pages = 0
-        max_search_pages = 50
+        import math
+        target_count = config.CRAWLER_MAX_NOTES_COUNT or 20
+        max_search_pages = max(50, math.ceil(target_count / 20) * 3)
 
-        for keyword in config.KEYWORDS.split(","):
-            source_keyword_var.set(keyword)
+        for raw_keyword in config.KEYWORDS.split(","):
+            raw_keyword = raw_keyword.strip()
+            if not raw_keyword:
+                continue
+
+            keyword = raw_keyword
+            source_keyword_var.set(raw_keyword)
             utils.logger.info(f"[ZhihuCrawler.search] Current search keyword: {keyword}")
             page = start_page
             
@@ -206,6 +213,12 @@ class ZhihuCrawler(AbstractCrawler):
                                 utils.logger.info(f"[ZhihuCrawler.search] Content date {post_date_str} is later than END_DATE {config.END_DATE}. Skipping.")
                                 continue
                         
+                        from tools.data_filter import should_skip_item
+                        skip, reason = should_skip_item(content, platform="zhihu")
+                        if skip:
+                            utils.logger.info(f"[ZhihuCrawler.search] {reason}. Skipping content {content.content_id}.")
+                            continue
+
                         await zhihu_store.update_zhihu_content(content)
                         page_content_list.append(content)
                         

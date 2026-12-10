@@ -153,14 +153,21 @@ class ExcelStoreBase(AbstractStore):
             row_num: Row number for headers (default: 1)
         """
         header_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
-        header_font = Font(bold=True, color="FFFFFF", size=11)
+        header_font = Font(name="Microsoft YaHei", bold=True, color="FFFFFF", size=11)
         header_alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         border = Border(
-            left=Side(style='thin'),
-            right=Side(style='thin'),
-            top=Side(style='thin'),
-            bottom=Side(style='thin')
+            left=Side(style='thin', color='D9DDE3'),
+            right=Side(style='thin', color='D9DDE3'),
+            top=Side(style='thin', color='D9DDE3'),
+            bottom=Side(style='thin', color='D9DDE3')
         )
+
+        sheet.row_dimensions[row_num].height = 28
+        sheet.freeze_panes = "A2"
+        try:
+            sheet.views.sheetView[0].showGridLines = True
+        except Exception:
+            pass
 
         for cell in sheet[row_num]:
             cell.fill = header_fill
@@ -170,24 +177,42 @@ class ExcelStoreBase(AbstractStore):
 
     def _auto_adjust_column_width(self, sheet):
         """
-        Auto-adjust column widths based on content
-
-        Args:
-            sheet: Worksheet object
+        Auto-adjust column widths based on content, with generous spacing for text columns
         """
+        preset_widths = {
+            "title": 42, "标题": 42,
+            "desc": 45, "简述": 45,
+            "content": 55, "正文": 55,
+            "comments": 60, "评论内容": 60,
+            "source_keyword": 18, "关键词": 18,
+            "note_url": 28, "网页链接": 28,
+            "note_id": 25, "内容ID": 25,
+            "user_id": 25, "作者ID": 25,
+            "create_time": 20, "发布时间": 20,
+            "last_modify_ts": 20, "任务执行时间": 20,
+        }
+
         for column in sheet.columns:
-            max_length = 0
+            header_val = str(column[0].value or '').strip()
             column_letter = get_column_letter(column[0].column)
 
+            if header_val in preset_widths:
+                sheet.column_dimensions[column_letter].width = preset_widths[header_val]
+                continue
+
+            max_length = 0
             for cell in column:
                 try:
                     if cell.value:
-                        max_length = max(max_length, len(str(cell.value)))
+                        val_str = str(cell.value)
+                        byte_len = len(val_str.encode('utf-8'))
+                        str_len = len(val_str)
+                        display_len = int((byte_len - str_len) / 2 + str_len)
+                        max_length = max(max_length, display_len)
                 except (TypeError, AttributeError):
                     pass
 
-            # Set width with min/max constraints
-            adjusted_width = min(max(max_length + 2, 10), 50)
+            adjusted_width = min(max(max_length + 3, 10), 40)
             sheet.column_dimensions[column_letter].width = adjusted_width
 
     def _write_headers(self, sheet, headers: List[str]):
@@ -213,6 +238,19 @@ class ExcelStoreBase(AbstractStore):
             headers: List of header names (defines column order)
         """
         row_num = sheet.max_row + 1
+        is_even = (row_num % 2 == 0)
+        row_fill = PatternFill(start_color="F9FAFC", end_color="F9FAFC", fill_type="solid") if is_even else PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+        font_data = Font(name="Microsoft YaHei", size=10)
+        border = Border(
+            left=Side(style='thin', color='D9DDE3'),
+            right=Side(style='thin', color='D9DDE3'),
+            top=Side(style='thin', color='D9DDE3'),
+            bottom=Side(style='thin', color='D9DDE3')
+        )
+
+        center_headers = {"id", "序号", "platform", "平台", "gender", "性别", "ip_location", "ip", "fans", "粉丝数",
+                          "create_time", "发布时间", "last_modify_ts", "add_ts", "任务执行时间", "liked_count", "like_count",
+                          "comments_count", "comment_count", "shared_count", "share_count", "quality_tag", "数据属性"}
 
         for col_num, header in enumerate(headers, 1):
             value = data.get(header, "")
@@ -224,15 +262,15 @@ class ExcelStoreBase(AbstractStore):
                 value = ""
 
             cell = sheet.cell(row=row_num, column=col_num, value=value)
+            cell.font = font_data
+            cell.fill = row_fill
+            cell.border = border
 
-            # Apply basic formatting
-            cell.alignment = Alignment(vertical="top", wrap_text=True)
-            cell.border = Border(
-                left=Side(style='thin'),
-                right=Side(style='thin'),
-                top=Side(style='thin'),
-                bottom=Side(style='thin')
-            )
+            # Top-left or top-center alignment
+            if str(header).lower() in center_headers:
+                cell.alignment = Alignment(horizontal="center", vertical="top", wrap_text=True)
+            else:
+                cell.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
 
     async def store_content(self, content_item: Dict):
         """

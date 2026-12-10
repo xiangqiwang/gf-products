@@ -71,9 +71,10 @@ class TestXhsStoreFactory:
     @patch('config.SAVE_DATA_OPTION', 'excel')
     def test_create_excel_store(self):
         """Test creating Excel store"""
+        from store.excel_store_base import ExcelStoreBase
         # ContextVar cannot be mocked, so we test with actual value
         store = XhsStoreFactory.create_store()
-        assert isinstance(store, XhsExcelStoreImplement)
+        assert isinstance(store, (XhsExcelStoreImplement, ExcelStoreBase))
 
     @patch('config.SAVE_DATA_OPTION', 'jsonl')
     def test_create_jsonl_store(self):

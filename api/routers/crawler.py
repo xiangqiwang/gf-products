@@ -61,3 +61,68 @@ async def get_logs(limit: int = 100):
     """Get recent logs"""
     logs = crawler_manager.logs[-limit:] if limit > 0 else crawler_manager.logs
     return {"logs": [log.model_dump() for log in logs]}
+
+
+@router.post("/clear_login_state")
+async def clear_login_state(platform: str = "xhs"):
+    """Clear login state, cookies, and cached user data directory for specified platform (default xhs)"""
+    import os
+    import shutil
+    from config import base_config as config
+    from tools import utils
+
+    if not platform:
+        platform = "xhs"
+
+    cleared_info = []
+
+    # 1. If cdp_browser_manager has active browser_context, clear browser context cookies
+    try:
+        from tools.cdp_browser import cdp_browser_manager
+        if cdp_browser_manager and cdp_browser_manager.browser_context:
+            await cdp_browser_manager.browser_context.clear_cookies()
+            cleared_info.append("Live CDP browser cookies cleared")
+    except Exception as e:
+        utils.logger.warning(f"[clear_login_state] Failed to clear CDP cookies: {e}")
+
+    # 2. Delete user data directory cache files for the platform
+    user_data_dir = config.USER_DATA_DIR % platform if "%s" in config.USER_DATA_DIR else f"{platform}_user_data_dir"
+    dirs_to_check = [
+        user_data_dir,
+        f"{platform}_user_data_dir",
+        f"browser_data/{platform}_user_data_dir"
+    ]
+    for ud_dir in dirs_to_check:
+        if os.path.exists(ud_dir):
+            try:
+                shutil.rmtree(ud_dir, ignore_errors=True)
+                cleared_info.append(f"Directory {ud_dir} deleted")
+            except Exception as e:
+                utils.logger.warning(f"[clear_login_state] Failed to delete user data dir {ud_dir}: {e}")
+
+    # 3. Clear cookie files in data directory or workspace
+    cookie_files = [
+        f"data/{platform}_cookies.json",
+        f"data/{platform}_cookies.txt",
+        f"{platform}_cookies.json",
+        f"{platform}_cookies.txt"
+    ]
+    for cf in cookie_files:
+        if os.path.exists(cf):
+            try:
+                os.remove(cf)
+                cleared_info.append(f"Cookie file {cf} removed")
+            except Exception:
+                pass
+
+    # 4. Reset in-memory config cookies
+    if hasattr(config, "COOKIES"):
+        config.COOKIES = ""
+        cleared_info.append("In-memory config.COOKIES reset")
+
+    return {
+        "status": "ok",
+        "platform": platform,
+        "message": f"小红书 (XHS) 登录态与 Cookie 缓存已成功重置！",
+        "details": cleared_info
+    }

@@ -227,10 +227,13 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
         uri = "/aweme/v1/web/comment/list/"
         params = {"aweme_id": aweme_id, "cursor": cursor, "count": 20, "item_type": 0}
         keywords = request_keyword_var.get()
-        referer_url = "https://www.douyin.com/search/" + keywords + '?aid=3a3cec5a-9e27-4040-b6aa-ef548c2c1138&publish_time=0&sort_type=0&source=search_history&type=general'
+        if keywords:
+            referer_url = "https://www.douyin.com/search/" + urllib.parse.quote(keywords) + '?aid=3a3cec5a-9e27-4040-b6aa-ef548c2c1138&publish_time=0&sort_type=0&source=search_history&type=general'
+        else:
+            referer_url = f"https://www.douyin.com/video/{aweme_id}"
         headers = copy.copy(self.headers)
-        headers["Referer"] = urllib.parse.quote(referer_url, safe=':/')
-        return await self.get(uri, params)
+        headers["Referer"] = referer_url
+        return await self.get(uri, params, headers=headers)
 
     async def get_sub_comments(self, aweme_id: str, comment_id: str, cursor: int = 0):
         """
@@ -245,10 +248,13 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
             "item_id": aweme_id,
         }
         keywords = request_keyword_var.get()
-        referer_url = "https://www.douyin.com/search/" + keywords + '?aid=3a3cec5a-9e27-4040-b6aa-ef548c2c1138&publish_time=0&sort_type=0&source=search_history&type=general'
+        if keywords:
+            referer_url = "https://www.douyin.com/search/" + urllib.parse.quote(keywords) + '?aid=3a3cec5a-9e27-4040-b6aa-ef548c2c1138&publish_time=0&sort_type=0&source=search_history&type=general'
+        else:
+            referer_url = f"https://www.douyin.com/video/{aweme_id}"
         headers = copy.copy(self.headers)
-        headers["Referer"] = urllib.parse.quote(referer_url, safe=':/')
-        return await self.get(uri, params)
+        headers["Referer"] = referer_url
+        return await self.get(uri, params, headers=headers)
 
     async def get_aweme_all_comments(
         self,
@@ -270,15 +276,19 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
         result = []
         comments_has_more = 1
         comments_cursor = 0
-        while comments_has_more and len(result) < max_count:
+        root_comments_count = 0
+        while comments_has_more and root_comments_count < max_count:
             comments_res = await self.get_aweme_comments(aweme_id, comments_cursor)
+            if not comments_res or not isinstance(comments_res, dict):
+                break
             comments_has_more = comments_res.get("has_more", 0)
             comments_cursor = comments_res.get("cursor", 0)
             comments = comments_res.get("comments", [])
             if not comments:
-                continue
-            if len(result) + len(comments) > max_count:
-                comments = comments[:max_count - len(result)]
+                break
+            if root_comments_count + len(comments) > max_count:
+                comments = comments[:max_count - root_comments_count]
+            root_comments_count += len(comments)
             result.extend(comments)
             if callback:  # If there is a callback function, execute the callback function
                 await callback(aweme_id, comments)
@@ -288,21 +298,25 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
                 continue
             # Get secondary reviews
             for comment in comments:
-                reply_comment_total = comment.get("reply_comment_total")
+                reply_comment_total = comment.get("reply_comment_total", 0) or 0
 
                 if reply_comment_total > 0:
                     comment_id = comment.get("cid")
+                    if not comment_id:
+                        continue
                     sub_comments_has_more = 1
                     sub_comments_cursor = 0
 
                     while sub_comments_has_more:
                         sub_comments_res = await self.get_sub_comments(aweme_id, comment_id, sub_comments_cursor)
+                        if not sub_comments_res or not isinstance(sub_comments_res, dict):
+                            break
                         sub_comments_has_more = sub_comments_res.get("has_more", 0)
                         sub_comments_cursor = sub_comments_res.get("cursor", 0)
                         sub_comments = sub_comments_res.get("comments", [])
 
                         if not sub_comments:
-                            continue
+                            break
                         result.extend(sub_comments)
                         if callback:  # If there is a callback function, execute the callback function
                             await callback(aweme_id, sub_comments)

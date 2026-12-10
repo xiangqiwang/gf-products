@@ -290,7 +290,7 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
                 help="Start date for filtering posts (e.g., 2023-01-01)",
                 rich_help_panel="Basic Configuration",
             ),
-        ] = config.START_DATE,
+        ] = "",
         end_date: Annotated[
             str,
             typer.Option(
@@ -298,7 +298,7 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
                 help="End date for filtering posts (e.g., 2023-12-31)",
                 rich_help_panel="Basic Configuration",
             ),
-        ] = config.END_DATE,
+        ] = "",
         search_sort_type: Annotated[
             str,
             typer.Option(
@@ -348,6 +348,120 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
                 rich_help_panel="Proxy Configuration",
             ),
         ] = config.IP_PROXY_PROVIDER_NAME,
+        weibo_exclude_verified_users: Annotated[
+            str,
+            typer.Option(
+                "--weibo_exclude_verified_users",
+                help="Whether to exclude verified users on Weibo (Blue/Gold/Yellow V), supports yes/true/t/y/1 or no/false/f/n/0",
+                rich_help_panel="Global Configuration",
+                show_default=True,
+            ),
+        ] = str(getattr(config, "WEIBO_EXCLUDE_VERIFIED_USERS", True)),
+        max_text_length: Annotated[
+            int,
+            typer.Option(
+                "--max_text_length",
+                help="Maximum text character length limit (0 means no limit)",
+                rich_help_panel="Global Configuration",
+            ),
+        ] = getattr(config, "MAX_TEXT_LENGTH", 50),
+        main_mandatory_keyword: Annotated[
+            str,
+            typer.Option(
+                "--main_mandatory_keyword",
+                help="Main mandatory keyword (must contain in visible text)",
+                rich_help_panel="Global Configuration",
+            ),
+        ] = getattr(config, "MAIN_MANDATORY_KEYWORD", ""),
+        exclude_keywords: Annotated[
+            str,
+            typer.Option(
+                "--exclude_keywords",
+                "--exclude_keyword",
+                help="Exclude keywords (must not contain in title, content, or nickname; multiple keywords separated by commas)",
+                rich_help_panel="Global Configuration",
+            ),
+        ] = getattr(config, "EXCLUDE_KEYWORDS", ""),
+        task_id: Annotated[
+            int,
+            typer.Option(
+                "--task_id",
+                help="Current task ID / collection run ID",
+                rich_help_panel="Global Configuration",
+            ),
+        ] = getattr(config, "CURRENT_TASK_ID", 0),
+        enable_peer_filter: Annotated[
+            str,
+            typer.Option(
+                "--enable_peer_filter",
+                help="Enable smart transparent peer marketing filter (true/false)",
+                rich_help_panel="Global Configuration",
+            ),
+        ] = str(getattr(config, "ENABLE_PEER_FILTER", True)).lower(),
+        peer_filter_action: Annotated[
+            str,
+            typer.Option(
+                "--peer_filter_action",
+                help="Action for detected peer marketing: 'tag' or 'drop'",
+                rich_help_panel="Global Configuration",
+            ),
+        ] = getattr(config, "PEER_FILTER_ACTION", "tag"),
+        real_user_keywords: Annotated[
+            str,
+            typer.Option(
+                "--real_user_keywords",
+                help="Real user positive protection keywords",
+                rich_help_panel="Global Configuration",
+            ),
+        ] = getattr(config, "REAL_USER_KEYWORDS", ""),
+        peer_author_keywords: Annotated[
+            str,
+            typer.Option(
+                "--peer_author_keywords",
+                help="Competitor nickname keywords",
+                rich_help_panel="Global Configuration",
+            ),
+        ] = getattr(config, "PEER_AUTHOR_KEYWORDS", ""),
+        peer_title_keywords: Annotated[
+            str,
+            typer.Option(
+                "--peer_title_keywords",
+                help="Competitor title pattern keywords",
+                rich_help_panel="Global Configuration",
+            ),
+        ] = getattr(config, "PEER_TITLE_KEYWORDS", ""),
+        peer_text_keywords: Annotated[
+            str,
+            typer.Option(
+                "--peer_text_keywords",
+                help="Competitor sales text keywords",
+                rich_help_panel="Global Configuration",
+            ),
+        ] = getattr(config, "PEER_TEXT_KEYWORDS", ""),
+        peer_emoji_threshold: Annotated[
+            int,
+            typer.Option(
+                "--peer_emoji_threshold",
+                help="Emoji threshold for poster-style marketing copy",
+                rich_help_panel="Global Configuration",
+            ),
+        ] = getattr(config, "PEER_EMOJI_THRESHOLD", 3),
+        monitor_mode: Annotated[
+            str,
+            typer.Option(
+                "--monitor_mode",
+                help="Run in incremental monitor safety mode (yes/true/1 or no/false/0)",
+                rich_help_panel="Global Configuration",
+            ),
+        ] = str(getattr(config, "MONITOR_MODE", False)),
+        enable_insurance_sales_check: Annotated[
+            str,
+            typer.Option(
+                "--enable_insurance_sales_check",
+                help="Fetch non-ad creator profile & recent titles for insurance-sales detection (yes/true/1 or no/false/0)",
+                rich_help_panel="Global Configuration",
+            ),
+        ] = str(getattr(config, "ENABLE_INSURANCE_SALES_CHECK", False)),
     ) -> SimpleNamespace:
         """MediaCrawler 命令行入口"""
 
@@ -356,6 +470,33 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
         enable_headless = _to_bool(headless)
         enable_ip_proxy_value = _to_bool(enable_ip_proxy)
         init_db_value = init_db.value if init_db else None
+        exclude_verified_val = _to_bool(weibo_exclude_verified_users)
+
+        # override global config
+        config.MONITOR_MODE = _to_bool(monitor_mode)
+        config.ENABLE_INSURANCE_SALES_CHECK = _to_bool(enable_insurance_sales_check)
+        config.WEIBO_EXCLUDE_VERIFIED_USERS = exclude_verified_val
+        config.WEIBO_EXCLUDE_VERIFIED_COMMENTS = exclude_verified_val
+        config.MAX_TEXT_LENGTH = max_text_length
+        config.WEIBO_MAX_TEXT_LENGTH = max_text_length
+        config.MAIN_MANDATORY_KEYWORD = main_mandatory_keyword.strip() if main_mandatory_keyword else ""
+        config.EXCLUDE_KEYWORDS = exclude_keywords.strip() if exclude_keywords else ""
+        config.EXCLUDE_KEYWORD = config.EXCLUDE_KEYWORDS
+        config.CURRENT_TASK_ID = task_id or 0
+        config.TASK_ID = config.CURRENT_TASK_ID
+
+        # Transparent rule settings
+        config.ENABLE_PEER_FILTER = _to_bool(enable_peer_filter)
+        config.PEER_FILTER_ACTION = peer_filter_action or "tag"
+        if real_user_keywords is not None:
+            config.REAL_USER_KEYWORDS = real_user_keywords.strip()
+        if peer_author_keywords is not None:
+            config.PEER_AUTHOR_KEYWORDS = peer_author_keywords.strip()
+        if peer_title_keywords is not None:
+            config.PEER_TITLE_KEYWORDS = peer_title_keywords.strip()
+        if peer_text_keywords is not None:
+            config.PEER_TEXT_KEYWORDS = peer_text_keywords.strip()
+        config.PEER_EMOJI_THRESHOLD = peer_emoji_threshold
 
         # Parse specified_id and creator_id into lists
         specified_id_list = [id.strip() for id in specified_id.split(",") if id.strip()] if specified_id else []

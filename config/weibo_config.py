@@ -38,3 +38,13 @@ WEIBO_CREATOR_ID_LIST = [
 # Whether to enable the function of crawling the full text of Weibo. It is enabled by default.
 # If turned on, it will increase the probability of being risk controlled, which is equivalent to a keyword search request that will traverse all posts and request the post details again.
 ENABLE_WEIBO_FULL_TEXT = True
+
+# Whether to exclude verified users (Blue V, Gold V, Yellow V, Red V, etc.) to capture frontline user voices
+WEIBO_EXCLUDE_VERIFIED_USERS = True
+
+# Whether to exclude comments from verified users
+WEIBO_EXCLUDE_VERIFIED_COMMENTS = True
+
+# Maximum text length for Weibo posts (default 50 characters)
+WEIBO_MAX_TEXT_LENGTH = 50
+

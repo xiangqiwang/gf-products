@@ -25,7 +25,9 @@
 import re
 from typing import List
 
+import config
 from var import source_keyword_var
+from media_platform.weibo.help import is_verified_user, get_mblog_text
 
 from .weibo_store_media import *
 from ._store_impl import *
@@ -78,11 +80,18 @@ async def update_weibo_note(note_item: Dict):
     if not note_item:
         return
 
-    mblog: Dict = note_item.get("mblog")
-    user_info: Dict = mblog.get("user")
+    mblog: Dict = note_item.get("mblog", {})
+    user_info: Dict = mblog.get("user", {})
     note_id = mblog.get("id")
-    content_text = mblog.get("text")
-    clean_text = re.sub(r"<.*?>", "", content_text)
+
+    from tools.data_filter import should_skip_item, get_combined_text
+    skip, reason = should_skip_item(note_item, user_info=user_info, platform="weibo")
+    if skip:
+        utils.logger.info(f"[store.weibo.update_weibo_note] Skipping note {note_id}: {reason}")
+        return
+
+    clean_text = get_combined_text(note_item, platform="weibo")
+
     save_content_item = {
         # Weibo information
         "note_id": note_id,
@@ -138,7 +147,12 @@ async def update_weibo_note_comment(note_id: str, comment_item: Dict):
     if not comment_item or not note_id:
         return
     comment_id = str(comment_item.get("id"))
-    user_info: Dict = comment_item.get("user")
+    user_info: Dict = comment_item.get("user", {})
+
+    if getattr(config, "WEIBO_EXCLUDE_VERIFIED_COMMENTS", False) and is_verified_user(user_info):
+        utils.logger.info(f"[store.weibo.update_weibo_note_comment] Exclude verified user comment from '{user_info.get('screen_name', '')}' (comment_id: {comment_id})")
+        return
+
     content_text = comment_item.get("text")
     clean_text = re.sub(r"<.*?>", "", content_text)
     save_comment_item = {

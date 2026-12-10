@@ -131,13 +131,15 @@ class BrowserLauncher:
             "--disable-background-timer-throttling",
             "--disable-backgrounding-occluded-windows",
             "--disable-renderer-backgrounding",
-            "--disable-features=TranslateUI",
+            "--disable-features=TranslateUI,WindowFocusOnCreation",
             "--disable-ipc-flooding-protection",
             "--disable-hang-monitor",
             "--disable-prompt-on-repost",
             "--disable-sync",
             "--disable-dev-shm-usage",  # Avoid shared memory issues
             "--no-sandbox",  # Disable sandbox in CDP mode
+            "--silent-debugger-extension-api",
+            "--no-focus-on-upload",
             # Key anti-detection arguments
             "--disable-blink-features=AutomationControlled",  # Disable automation control flag
             "--exclude-switches=enable-automation",  # Exclude automation switch
@@ -149,11 +151,6 @@ class BrowserLauncher:
             args.extend([
                 "--headless=new",  # Use new headless mode
                 "--disable-gpu",
-            ])
-        else:
-            # Extra arguments for non-headless mode
-            args.extend([
-                "--start-maximized",  # Maximize window, more like real user
             ])
 
         # User data directory

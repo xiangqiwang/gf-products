@@ -215,7 +215,9 @@ class CDPBrowserManager:
             )
 
         browser_path = browser_paths[0]  # Use the first browser found
-        browser_name, browser_version = self.launcher.get_browser_info(browser_path)
+        browser_name, browser_version = await asyncio.to_thread(
+            self.launcher.get_browser_info, browser_path
+        )
 
         utils.logger.info(
             f"[CDPBrowserManager] Detected browser: {browser_name} ({browser_version})"
@@ -225,23 +227,24 @@ class CDPBrowserManager:
         return browser_path
     async def _test_cdp_connection(self, debug_port: int) -> bool:
         """
-        Test if CDP connection is available
+        Test if CDP connection is available without blocking the asyncio loop.
         """
-        try:
-            # Simple socket connection test
+        def _probe_port() -> int:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.settimeout(5)
-                result = s.connect_ex(("127.0.0.1", debug_port))
-                if result == 0:
-                    utils.logger.info(
-                        f"[CDPBrowserManager] CDP port {debug_port} is accessible"
-                    )
-                    return True
-                else:
-                    utils.logger.warning(
-                        f"[CDPBrowserManager] CDP port {debug_port} is not accessible (error code: {result})"
-                    )
-                    return False
+                s.settimeout(2)
+                return s.connect_ex(("127.0.0.1", debug_port))
+
+        try:
+            result = await asyncio.to_thread(_probe_port)
+            if result == 0:
+                utils.logger.info(
+                    f"[CDPBrowserManager] CDP port {debug_port} is accessible"
+                )
+                return True
+            utils.logger.warning(
+                f"[CDPBrowserManager] CDP port {debug_port} is not accessible (error code: {result})"
+            )
+            return False
         except Exception as e:
             utils.logger.warning(f"[CDPBrowserManager] CDP connection test failed: {e}")
             return False
@@ -278,10 +281,13 @@ class CDPBrowserManager:
             user_data_dir=user_data_dir,
         )
 
-        # Wait for browser to be ready
-        if not self.launcher.wait_for_browser_ready(
-            self.debug_port, config.BROWSER_LAUNCH_TIMEOUT
-        ):
+        # Wait for browser to be ready without blocking asyncio loop
+        ready = await asyncio.to_thread(
+            self.launcher.wait_for_browser_ready,
+            self.debug_port,
+            config.BROWSER_LAUNCH_TIMEOUT,
+        )
+        if not ready:
             raise RuntimeError(f"Browser failed to start within {config.BROWSER_LAUNCH_TIMEOUT} seconds")
 
         # Extra wait for CDP service to fully start
@@ -298,7 +304,7 @@ class CDPBrowserManager:
         Get browser WebSocket connection URL
         """
         try:
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(trust_env=False) as client:
                 utils.logger.info(f"[CDPBrowserManager] Attempting to get WebSocket URL from: http://127.0.0.1:{debug_port}/json/version")
                 response = await client.get(
                     f"http://127.0.0.1:{debug_port}/json/version", timeout=10
@@ -342,35 +348,44 @@ class CDPBrowserManager:
 
     async def _connect_via_cdp(self, playwright: Playwright):
         """
-        Connect to browser via CDP
+        Connect to browser via CDP (retries once on transient Browser.setDownloadBehavior protocol glitch).
         """
-        try:
-            # Dynamically get WebSocket URL to support newer Chrome versions with GUID
-            ws_url = await self._get_browser_websocket_url(self.debug_port)
-            
-            if config.CDP_CONNECT_EXISTING:
-                utils.logger.info(f"[CDPBrowserManager] Connecting to existing browser via CDP: {ws_url}")
-                utils.logger.info(
-                    "[CDPBrowserManager] Please check your browser for a confirmation dialog and accept it (if any)"
-                )
+        timeout_ms = max(5000, int(getattr(config, "BROWSER_LAUNCH_TIMEOUT", 60) or 60) * 1000)
+        last_err: Optional[Exception] = None
+        for attempt in range(1, 3):
+            try:
+                ws_url = await self._get_browser_websocket_url(self.debug_port)
+                if config.CDP_CONNECT_EXISTING:
+                    utils.logger.info(f"[CDPBrowserManager] Connecting to existing browser via CDP: {ws_url}")
+                    utils.logger.info(
+                        "[CDPBrowserManager] Please check your browser for a confirmation dialog and accept it (if any)"
+                    )
+                else:
+                    utils.logger.info(f"[CDPBrowserManager] Connecting to browser via CDP: {ws_url}")
+
                 self.browser = await playwright.chromium.connect_over_cdp(
-                    ws_url, timeout=config.BROWSER_LAUNCH_TIMEOUT * 1000
+                    ws_url, timeout=timeout_ms
                 )
-            else:
-                utils.logger.info(f"[CDPBrowserManager] Connecting to browser via CDP: {ws_url}")
-                self.browser = await playwright.chromium.connect_over_cdp(ws_url)
-
-            if self.browser.is_connected():
-                utils.logger.info("[CDPBrowserManager] Successfully connected to browser")
-                utils.logger.info(
-                    f"[CDPBrowserManager] Browser contexts count: {len(self.browser.contexts)}"
-                )
-            else:
+                if self.browser.is_connected():
+                    utils.logger.info("[CDPBrowserManager] Successfully connected to browser")
+                    utils.logger.info(
+                        f"[CDPBrowserManager] Browser contexts count: {len(self.browser.contexts)}"
+                    )
+                    return
                 raise RuntimeError("CDP connection failed")
-
-        except Exception as e:
-            utils.logger.error(f"[CDPBrowserManager] CDP connection failed: {e}")
-            raise
+            except Exception as e:
+                last_err = e
+                err_lower = str(e).lower()
+                is_transient = ("setdownloadbehavior" in err_lower or "protocol error" in err_lower) and attempt < 2
+                if is_transient:
+                    utils.logger.warning(
+                        f"[CDPBrowserManager] Transient CDP attach error (attempt {attempt}/2): {e}; retrying in 2s..."
+                    )
+                    await asyncio.sleep(2)
+                    continue
+                break
+        utils.logger.error(f"[CDPBrowserManager] CDP connection failed: {last_err}")
+        raise last_err  # type: ignore[misc]
 
     async def _create_browser_context(
         self, playwright_proxy: Optional[Dict] = None, user_agent: Optional[str] = None
@@ -457,61 +472,60 @@ class CDPBrowserManager:
             force: Whether to force cleanup browser process (ignoring AUTO_CLOSE_BROWSER config)
         """
         try:
-            # Close browser context
+            # Clean up crawler pages/tabs, but NEVER close WebUI pages (127.0.0.1 / localhost / 8080 / 8000)
             if self.browser_context:
                 try:
-                    # Check if context is already closed
-                    # Try to get page list, if fails means already closed
+                    pages = self.browser_context.pages or []
+                    for p in pages:
+                        try:
+                            url = (p.url or "").lower()
+                            if not ("127.0.0.1" in url or "localhost" in url or "8080" in url or "8000" in url):
+                                await p.close()
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+
+            if config.CDP_CONNECT_EXISTING:
+                if self.browser:
                     try:
-                        pages = self.browser_context.pages
-                        if pages is not None:
-                            await self.browser_context.close()
-                            utils.logger.info("[CDPBrowserManager] Browser context closed")
-                    except:
-                        utils.logger.debug("[CDPBrowserManager] Browser context already closed")
+                        if self.browser.is_connected():
+                            await self.browser.close()
+                    except Exception:
+                        pass
+                utils.logger.info(
+                    "[CDPBrowserManager] Connected to existing browser, preserved WebUI tab and disconnected CDP client"
+                )
+                self.browser_context = None
+                self.browser = None
+                return
+
+            # Close browser context for launched browser
+            if self.browser_context:
+                try:
+                    await self.browser_context.close()
+                    utils.logger.info("[CDPBrowserManager] Browser context closed")
                 except Exception as context_error:
-                    # Only log warning if error is not due to already being closed
-                    error_msg = str(context_error).lower()
-                    if "closed" not in error_msg and "disconnected" not in error_msg:
-                        utils.logger.warning(
-                            f"[CDPBrowserManager] Failed to close browser context: {context_error}"
-                        )
-                    else:
-                        utils.logger.debug(f"[CDPBrowserManager] Browser context already closed: {context_error}")
+                    utils.logger.debug(f"[CDPBrowserManager] Browser context cleanup: {context_error}")
                 finally:
                     self.browser_context = None
 
             # Disconnect browser
             if self.browser:
                 try:
-                    # Check if browser is still connected
                     if self.browser.is_connected():
                         await self.browser.close()
                         utils.logger.info("[CDPBrowserManager] Browser connection disconnected")
-                    else:
-                        utils.logger.debug("[CDPBrowserManager] Browser connection already disconnected")
                 except Exception as browser_error:
-                    # Only log warning if error is not due to already being closed
-                    error_msg = str(browser_error).lower()
-                    if "closed" not in error_msg and "disconnected" not in error_msg:
-                        utils.logger.warning(
-                            f"[CDPBrowserManager] Failed to close browser connection: {browser_error}"
-                        )
-                    else:
-                        utils.logger.debug(f"[CDPBrowserManager] Browser connection already closed: {browser_error}")
+                    utils.logger.debug(f"[CDPBrowserManager] Browser connection cleanup: {browser_error}")
                 finally:
                     self.browser = None
 
-            # Close browser process (skip if connected to existing browser - we didn't launch it)
-            if config.CDP_CONNECT_EXISTING:
-                utils.logger.info(
-                    "[CDPBrowserManager] Connected to existing browser, skipping process cleanup"
-                )
-            elif force or config.AUTO_CLOSE_BROWSER:
+            if force or config.AUTO_CLOSE_BROWSER:
                 # force=True means force close, ignoring AUTO_CLOSE_BROWSER config
                 # Used for handling abnormal exit or manual cleanup
                 if self.launcher and self.launcher.browser_process:
-                    self.launcher.cleanup()
+                    await asyncio.to_thread(self.launcher.cleanup)
                 else:
                     utils.logger.debug("[CDPBrowserManager] No browser process to cleanup")
             else:
@@ -548,3 +562,6 @@ class CDPBrowserManager:
         except Exception as e:
             utils.logger.warning(f"[CDPBrowserManager] Failed to get browser info: {e}")
             return {}
+
+
+cdp_browser_manager = CDPBrowserManager()

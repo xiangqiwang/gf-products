@@ -22,10 +22,16 @@ import io
 
 # Force UTF-8 encoding for stdout/stderr to prevent encoding errors
 # when outputting Chinese characters in non-UTF-8 terminals
-if sys.stdout and hasattr(sys.stdout, 'buffer'):
+if sys.stdout and hasattr(sys.stdout, 'reconfigure'):
+    if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+elif sys.stdout and hasattr(sys.stdout, 'buffer'):
     if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
         sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
-if sys.stderr and hasattr(sys.stderr, 'buffer'):
+if sys.stderr and hasattr(sys.stderr, 'reconfigure'):
+    if sys.stderr.encoding and sys.stderr.encoding.lower() != 'utf-8':
+        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+elif sys.stderr and hasattr(sys.stderr, 'buffer'):
     if sys.stderr.encoding and sys.stderr.encoding.lower() != 'utf-8':
         sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
 
@@ -110,11 +116,16 @@ async def main() -> None:
     from tools.task_stats import task_stats
     task_stats.reset(config.PLATFORM)
     
+    current_ip = await asyncio.to_thread(utils.get_current_ip)
+    utils.logger.info(f"[Main] 爬虫启动，当前网络出口 IP: {current_ip}")
+
     count = 0
+    has_error = False
     try:
         crawler = CrawlerFactory.create_crawler(platform=config.PLATFORM)
         count = await crawler.start()
     except Exception as e:
+        has_error = True
         utils.logger.error(f"[main.py] Crawler failed: {e}")
     finally:
         task_stats.finish(count)
@@ -125,9 +136,13 @@ async def main() -> None:
     # Only for JSON save mode
     await _generate_wordcloud_if_needed()
 
+    if has_error:
+        sys.exit(1)
+
 
 async def async_cleanup() -> None:
     global crawler
+    _flush_excel_if_needed()
     if crawler:
         if getattr(crawler, "cdp_manager", None):
             try:
@@ -144,12 +159,30 @@ async def async_cleanup() -> None:
                 error_msg = str(e).lower()
                 if "closed" not in error_msg and "disconnected" not in error_msg:
                     print(f"[Main] Error closing browser context: {e}")
+        if getattr(crawler, "browser", None):
+            try:
+                await crawler.browser.close()
+            except Exception:
+                pass
+            crawler.browser = None
 
     if config.SAVE_DATA_OPTION in ("db", "sqlite"):
         await db.close()
 
 if __name__ == "__main__":
+    import os
     from tools.app_runner import run
+
+    _cli_log_active = False
+    if not os.getenv("CRAWLER_TASK_ID") and not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("DISABLE_FILE_LOGGING") != "1":
+        try:
+            from tools.run_logger import setup_run_logging
+
+            _cli_sess = setup_run_logging(prefix="cli")
+            _cli_log_active = True
+            print(f"📁 [本地日志] CLI 运行日志同步写入: {_cli_sess.log_file} (快捷入口: logs/latest_cli.log)")
+        except Exception:
+            pass
 
     def _force_stop() -> None:
         c = crawler
@@ -164,4 +197,13 @@ if __name__ == "__main__":
         except Exception:
             pass
 
-    run(main, async_cleanup, cleanup_timeout_seconds=15.0, on_first_interrupt=_force_stop)
+    try:
+        run(main, async_cleanup, cleanup_timeout_seconds=15.0, on_first_interrupt=_force_stop)
+    finally:
+        if _cli_log_active:
+            try:
+                from tools.run_logger import teardown_run_logging
+
+                teardown_run_logging()
+            except Exception:
+                pass

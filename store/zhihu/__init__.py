@@ -78,6 +78,12 @@ async def update_zhihu_content(content_item: ZhihuContent):
     Returns:
 
     """
+    from tools.data_filter import should_skip_item
+    skip, reason = should_skip_item(content_item, platform="zhihu")
+    if skip:
+        utils.logger.info(f"[store.zhihu.update_zhihu_content] Skipping zhihu content: {reason}")
+        return
+
     content_item.source_keyword = source_keyword_var.get()
     local_db_item = content_item.model_dump()
     local_db_item.update({"last_modify_ts": utils.get_current_timestamp()})

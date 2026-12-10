@@ -66,7 +66,7 @@ class CrawlerStartRequest(BaseModel):
     specified_ids: str = ""  # Post/video ID list for detail mode, comma-separated
     creator_ids: str = ""  # Creator ID list for creator mode, comma-separated
     start_page: int = 1
-    enable_comments: bool = False
+    enable_comments: bool = True
     enable_sub_comments: bool = False
     save_option: SaveDataOptionEnum = SaveDataOptionEnum.SQLITE
     cookies: str = ""
@@ -75,6 +75,19 @@ class CrawlerStartRequest(BaseModel):
     start_date: str = ""
     end_date: str = ""
     search_sort_type: str = "latest"
+    weibo_exclude_verified_users: bool = True
+    max_text_length: int = 50
+    main_mandatory_keyword: str = ""
+    exclude_keywords: str = ""
+    enable_peer_filter: bool = True
+    peer_filter_action: str = "tag"
+    real_user_keywords: str = ""
+    peer_author_keywords: str = ""
+    peer_title_keywords: str = ""
+    peer_text_keywords: str = ""
+    peer_emoji_threshold: int = 3
+    monitor_mode: bool = False
+    enable_insurance_sales_check: bool = False
 
 
 class CrawlerStatusResponse(BaseModel):
@@ -94,6 +107,7 @@ class LogEntry(BaseModel):
     timestamp: str
     level: Literal["info", "warning", "error", "success", "debug"]
     message: str
+    ip: Optional[str] = None
 
 
 class DataFileInfo(BaseModel):

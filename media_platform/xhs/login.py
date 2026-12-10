@@ -20,7 +20,6 @@
 
 import asyncio
 import functools
-import sys
 from typing import Optional
 
 from playwright.async_api import BrowserContext, Page
@@ -31,6 +30,8 @@ import config
 from base.base_crawler import AbstractLogin
 from cache.cache_factory import CacheFactory
 from tools import utils
+from .exception import AuthExpiredError, RiskControlError
+from .help import is_xhs_verify_or_captcha_page
 
 
 class XiaoHongShuLogin(AbstractLogin):
@@ -48,7 +49,7 @@ class XiaoHongShuLogin(AbstractLogin):
         self.login_phone = login_phone
         self.cookie_str = cookie_str
 
-    @retry(stop=stop_after_attempt(600), wait=wait_fixed(1), retry=retry_if_result(lambda value: value is False))
+    @retry(stop=stop_after_attempt(120), wait=wait_fixed(1), retry=retry_if_result(lambda value: value is False))
     async def check_login_state(self, no_logged_in_session: str) -> bool:
         """
         Verify login status using dual-check: UI elements and Cookies.
@@ -68,9 +69,18 @@ class XiaoHongShuLogin(AbstractLogin):
         except Exception:
             pass
 
-        # 2. Alternative: Check for CAPTCHA prompt
-        if "请通过验证" in await self.context_page.content():
-            utils.logger.info("[XiaoHongShuLogin.check_login_state] CAPTCHA appeared, please verify manually.")
+        # 2. Alternative: Check for CAPTCHA prompt and circuit-break immediately
+        try:
+            page_content = await self.context_page.content()
+            page_url = self.context_page.url if self.context_page else ""
+            if "请通过验证" in page_content or is_xhs_verify_or_captcha_page(page_url=page_url, visible_text=page_content):
+                msg = f"[小红书风控提醒] CAPTCHA appeared during login, please verify manually (Verifytype=slider, URL={page_url[:80]})"
+                utils.logger.warning(msg)
+                raise RiskControlError(msg, status_code=461, verify_type="slider")
+        except RiskControlError:
+            raise
+        except Exception:
+            pass
 
         # 3. Compatibility fallback: Original Cookie-based change detection
         current_cookie = await self.browser_context.cookies()
@@ -156,9 +166,10 @@ class XiaoHongShuLogin(AbstractLogin):
 
         try:
             await self.check_login_state(no_logged_in_session)
-        except RetryError:
-            utils.logger.info("[XiaoHongShuLogin.login_by_mobile] Login xiaohongshu failed by mobile login method ...")
-            sys.exit()
+        except RetryError as e:
+            msg = "[XiaoHongShuLogin.login_by_mobile] Login xiaohongshu failed by mobile login method ..."
+            utils.logger.error(msg)
+            raise AuthExpiredError(msg) from e
 
         wait_redirect_seconds = 5
         utils.logger.info(f"[XiaoHongShuLogin.login_by_mobile] Login successful then wait for {wait_redirect_seconds} seconds redirect ...")
@@ -175,17 +186,56 @@ class XiaoHongShuLogin(AbstractLogin):
             selector=qrcode_img_selector
         )
         if not base64_qrcode_img:
-            utils.logger.info("[XiaoHongShuLogin.login_by_qrcode] login failed , have not found qrcode please check ....")
+            current_url = self.context_page.url if self.context_page else ""
+            if is_xhs_verify_or_captcha_page(page_url=current_url):
+                msg = f"[小红书风控提醒] 扫码登录前检测到安全验证/滑块页 (Verifytype=slider, URL={current_url[:80]})"
+                utils.logger.warning(msg)
+                raise RiskControlError(msg, status_code=461, verify_type="slider")
+            utils.logger.warning(
+                f"[XiaoHongShuLogin.login_by_qrcode] 未直接找到登录二维码，尝试点击页面登录按钮... 当前URL={current_url}"
+            )
             # if this website does not automatically popup login dialog box, we will manual click login button
             await asyncio.sleep(0.5)
-            login_button_ele = self.context_page.locator("xpath=//*[@id='app']/div[1]/div[2]/div[1]/ul/div[1]/button")
-            await login_button_ele.click()
+            try:
+                login_button_ele = self.context_page.locator("xpath=//*[@id='app']/div[1]/div[2]/div[1]/ul/div[1]/button")
+                await login_button_ele.click(timeout=8000)
+            except Exception as click_err:
+                page_text_hint = ""
+                html_txt = ""
+                try:
+                    html_txt = await self.context_page.content()
+                    for hint in ("手机号", "验证码", "安全验证", "请通过验证", "我"):
+                        if hint in html_txt:
+                            page_text_hint += f"[{hint}]"
+                except Exception:
+                    pass
+                cur_after_url = self.context_page.url if self.context_page else ""
+                if is_xhs_verify_or_captcha_page(page_url=cur_after_url, visible_text=html_txt):
+                    msg = (
+                        f"[小红书风控提醒] 登录页触发安全验证拦截 (Verifytype=slider, "
+                        f"URL={cur_after_url[:80]}, 页面特征={page_text_hint or 'captcha'})"
+                    )
+                    utils.logger.warning(msg)
+                    raise RiskControlError(msg, status_code=461, verify_type="slider")
+                msg = (
+                    f"[XiaoHongShuLogin.login_by_qrcode] 点击登录按钮失败: {click_err} | "
+                    f"URL={cur_after_url} | 页面特征={page_text_hint or '未知'}"
+                )
+                utils.logger.error(msg)
+                raise AuthExpiredError(msg) from click_err
             base64_qrcode_img = await utils.find_login_qrcode(
                 self.context_page,
                 selector=qrcode_img_selector
             )
             if not base64_qrcode_img:
-                sys.exit()
+                cur_qr_url = self.context_page.url if self.context_page else ""
+                if is_xhs_verify_or_captcha_page(page_url=cur_qr_url):
+                    msg = f"[小红书风控提醒] 弹出登录窗口时触发安全验证拦截 (Verifytype=slider, URL={cur_qr_url[:80]})"
+                    utils.logger.warning(msg)
+                    raise RiskControlError(msg, status_code=461, verify_type="slider")
+                msg = f"[XiaoHongShuLogin.login_by_qrcode] 点击登录按钮后仍未找到二维码，退出登录流程。URL={cur_qr_url}"
+                utils.logger.error(msg)
+                raise AuthExpiredError(msg)
 
         # get not logged session
         current_cookie = await self.browser_context.cookies()
@@ -202,9 +252,10 @@ class XiaoHongShuLogin(AbstractLogin):
         utils.logger.info(f"[XiaoHongShuLogin.login_by_qrcode] waiting for scan code login, remaining time is 120s")
         try:
             await self.check_login_state(no_logged_in_session)
-        except RetryError:
-            utils.logger.info("[XiaoHongShuLogin.login_by_qrcode] Login xiaohongshu failed by qrcode login method ...")
-            sys.exit()
+        except RetryError as e:
+            msg = "[XiaoHongShuLogin.login_by_qrcode] Login xiaohongshu failed by qrcode login method ..."
+            utils.logger.error(msg)
+            raise AuthExpiredError(msg) from e
 
         wait_redirect_seconds = 5
         utils.logger.info(f"[XiaoHongShuLogin.login_by_qrcode] Login successful then wait for {wait_redirect_seconds} seconds redirect ...")
@@ -213,12 +264,16 @@ class XiaoHongShuLogin(AbstractLogin):
     async def login_by_cookies(self):
         """login xiaohongshu website by cookies"""
         utils.logger.info("[XiaoHongShuLogin.login_by_cookies] Begin login xiaohongshu by cookie ...")
+        cookie_domain = ".rednote.com" if config.XHS_INTERNATIONAL else ".xiaohongshu.com"
+        cookies_to_add = []
         for key, value in utils.convert_str_cookie_to_dict(self.cookie_str).items():
-            if key != "web_session":  # Only set web_session cookie attribute
+            if key not in ("web_session", "a1", "gid", "xsecappid") or not value:
                 continue
-            await self.browser_context.add_cookies([{
+            cookies_to_add.append({
                 'name': key,
                 'value': value,
-                'domain': ".rednote.com" if config.XHS_INTERNATIONAL else ".xiaohongshu.com",
+                'domain': cookie_domain,
                 'path': "/"
-            }])
+            })
+        if cookies_to_add:
+            await self.browser_context.add_cookies(cookies_to_add)

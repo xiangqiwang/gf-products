@@ -98,7 +98,8 @@ def show_qrcode(qr_code) -> None:  # type: ignore
     new_image.paste(image, (10, 10))
     draw = ImageDraw.Draw(new_image)
     draw.rectangle((0, 0, width + 19, height + 19), outline=(0, 0, 0), width=1)
-    del ImageShow.UnixViewer.options["save_all"]
+    if isinstance(getattr(ImageShow, "UnixViewer", None), type) and isinstance(getattr(ImageShow.UnixViewer, "options", None), dict):
+        ImageShow.UnixViewer.options.pop("save_all", None)
     new_image.show()
 
 
@@ -162,15 +163,12 @@ def convert_str_cookie_to_dict(cookie_str: str) -> Dict:
         return cookie_dict
     for cookie in cookie_str.split(";"):
         cookie = cookie.strip()
-        if not cookie:
+        if not cookie or "=" not in cookie:
             continue
-        cookie_list = cookie.split("=")
-        if len(cookie_list) != 2:
-            continue
-        cookie_value = cookie_list[1]
-        if isinstance(cookie_value, list):
-            cookie_value = "".join(cookie_value)
-        cookie_dict[cookie_list[0]] = cookie_value
+        k, v = cookie.split("=", 1)
+        key = k.strip()
+        if key:
+            cookie_dict[key] = v.strip()
     return cookie_dict
 
 

@@ -20,6 +20,8 @@
 import asyncio
 import os
 import random
+import math
+import time
 from asyncio import Task
 from typing import Dict, List, Optional
 
@@ -41,11 +43,18 @@ from tools import utils
 from tools.cdp_browser import CDPBrowserManager
 from var import crawler_type_var, source_keyword_var
 
+import re
 import datetime
 from .client import XiaoHongShuClient
-from .exception import DataFetchError, NoteNotFoundError
+from .exception import DataFetchError, FATAL_CRAWL_ERRORS, IPBlockError, NoteNotFoundError, RiskControlError
 from .field import SearchSortType
-from .help import parse_note_info_from_note_url, parse_creator_info_from_url, get_search_id
+from .help import (
+    get_search_id,
+    inspect_xhs_cookie_context,
+    is_xhs_verify_or_captcha_page,
+    parse_creator_info_from_url,
+    parse_note_info_from_note_url,
+)
 from .login import XiaoHongShuLogin
 
 
@@ -61,7 +70,10 @@ class XiaoHongShuCrawler(AbstractCrawler):
         # self.user_agent = utils.get_user_agent()
         self.user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         self.cdp_manager = None
+        self.browser = None
+        self.browser_context = None
         self.ip_proxy_pool = None  # Proxy IP pool for automatic proxy refresh
+        self._note_date_cache: Dict[str, str] = {}
 
     async def start(self) -> None:
         playwright_proxy_format, httpx_proxy_format = None, None
@@ -71,63 +83,263 @@ class XiaoHongShuCrawler(AbstractCrawler):
             playwright_proxy_format, httpx_proxy_format = utils.format_proxy_info(ip_proxy_info)
 
         async with async_playwright() as playwright:
-            # Choose launch mode based on configuration
-            if config.ENABLE_CDP_MODE:
-                utils.logger.info("[XiaoHongShuCrawler] Launching browser using CDP mode")
-                self.browser_context = await self.launch_browser_with_cdp(
-                    playwright,
-                    playwright_proxy_format,
-                    self.user_agent,
-                    headless=config.CDP_HEADLESS,
+            try:
+                # Choose launch mode based on configuration
+                if config.ENABLE_CDP_MODE:
+                    utils.logger.info("[XiaoHongShuCrawler] Launching browser using CDP mode")
+                    self.browser_context = await self.launch_browser_with_cdp(
+                        playwright,
+                        playwright_proxy_format,
+                        self.user_agent,
+                        headless=config.CDP_HEADLESS,
+                    )
+                else:
+                    utils.logger.info("[XiaoHongShuCrawler] Launching browser using standard mode")
+                    # Launch a browser context.
+                    chromium = playwright.chromium
+                    self.browser_context = await self.launch_browser(
+                        chromium,
+                        playwright_proxy_format,
+                        self.user_agent,
+                        headless=config.HEADLESS,
+                    )
+                    # stealth.min.js is a js script to prevent the website from detecting the crawler.
+                    await self.browser_context.add_init_script(path="libs/stealth.min.js")
+
+                self.context_page = await self.get_or_create_page(self.browser_context)
+                explore_url = f"{self.index_url}/explore"
+                max_retries = 3
+                for attempt in range(1, max_retries + 1):
+                    try:
+                        await self.context_page.goto(explore_url, timeout=30000, wait_until="domcontentloaded")
+                        break
+                    except Exception as e:
+                        if attempt == max_retries:
+                            utils.logger.error(f"[XiaoHongShuCrawler] Failed to navigate to {explore_url} after {max_retries} attempts: {e}")
+                            raise
+                        utils.logger.warning(f"[XiaoHongShuCrawler] Error navigating to {explore_url} (attempt {attempt}/{max_retries}): {e}. Retrying in 2s...")
+                        await asyncio.sleep(2)
+
+                await asyncio.sleep(1.2)
+                try:
+                    is_slider, reason_detail = await self._check_browser_slider_captcha(self.context_page)
+                    if is_slider:
+                        msg = f"[小红书风控提醒] 启动时检测到浏览器滑块/安全验证 (Verifytype=slider, {reason_detail})"
+                        utils.logger.warning(msg)
+                        raise RiskControlError(msg, status_code=461, verify_type="slider")
+                except RiskControlError:
+                    raise
+                except Exception:
+                    pass
+
+                # Create a client to interact with the Xiaohongshu website.
+                self.xhs_client = await self.create_xhs_client(httpx_proxy_format)
+
+                # Check if Cookie context (e.g., xsecappid) was overwritten by another page (fe-login, captcha, etc.)
+                ctx_check = inspect_xhs_cookie_context(self.xhs_client.cookie_dict, getattr(self.context_page, "url", ""))
+                if ctx_check.get("polluted_xsecappid"):
+                    utils.logger.warning(
+                        f"[XiaoHongShuCrawler] {ctx_check['reason']}，尝试重新访问 {explore_url} 刷新 PC Web 上下文..."
+                    )
+                    try:
+                        await self.context_page.goto(explore_url, timeout=30000, wait_until="domcontentloaded")
+                        await asyncio.sleep(2.0)
+                        recheck_url = self.context_page.url or ""
+                        is_slider, reason_detail = await self._check_browser_slider_captcha(self.context_page)
+                        if is_slider:
+                            msg = f"[小红书风控提醒] 刷新首页时检测到浏览器滑块/安全验证 (Verifytype=slider, {reason_detail})"
+                            utils.logger.warning(msg)
+                            raise RiskControlError(msg, status_code=461, verify_type="slider")
+                        await self.xhs_client.update_cookies(browser_context=self.browser_context, urls=self.cookie_urls)
+                        browser_env = await self._extract_browser_env()
+                        self.xhs_client._sign_ctx.update_browser_env(
+                            user_agent=browser_env.get("ua", ""),
+                            platform_hint=browser_env.get("platform", ""),
+                            browser_b1=browser_env.get("b1", ""),
+                        )
+                        ctx_check = inspect_xhs_cookie_context(self.xhs_client.cookie_dict, recheck_url)
+                    except RiskControlError:
+                        raise
+                    except Exception as refresh_err:
+                        utils.logger.warning(f"[XiaoHongShuCrawler] 刷新首页恢复 Cookie 上下文异常: {refresh_err}")
+
+                    if ctx_check.get("polluted_xsecappid"):
+                        msg = (
+                            f"[小红书风控提醒] {ctx_check['reason']} (Verifytype=cookie_context)。"
+                            "为防止异常 Cookie 触发 461 封控，已中止本轮抓取"
+                        )
+                        utils.logger.error(msg)
+                        raise RiskControlError(msg, status_code=461, verify_type="cookie_context")
+
+                try:
+                    is_logged_in = await self.xhs_client.pong()
+                except RiskControlError as rc_err:
+                    utils.logger.warning(
+                        f"[XiaoHongShuCrawler.start] 启动登录自检遇到风控限制 ({rc_err})，"
+                        "不弹窗扫码，交由调度器立即暂停告警"
+                    )
+                    raise
+
+                if not is_logged_in:
+                    login_obj = XiaoHongShuLogin(
+                        login_type=config.LOGIN_TYPE,
+                        login_phone="",  # input your phone number
+                        browser_context=self.browser_context,
+                        context_page=self.context_page,
+                        cookie_str=config.COOKIES,
+                    )
+                    await login_obj.begin()
+                    await self.xhs_client.update_cookies(
+                        browser_context=self.browser_context,
+                        urls=self.cookie_urls,
+                    )
+                    post_login_env = await self._extract_browser_env()
+                    self.xhs_client._sign_ctx.update_browser_env(
+                        user_agent=post_login_env.get("ua", ""),
+                        platform_hint=post_login_env.get("platform", ""),
+                        browser_b1=post_login_env.get("b1", ""),
+                    )
+
+                count = 0
+                crawler_type_var.set(config.CRAWLER_TYPE)
+                if config.CRAWLER_TYPE == "search":
+                    count = await self.search()
+                elif config.CRAWLER_TYPE == "detail":
+                    count = await self.get_specified_notes()
+                elif config.CRAWLER_TYPE == "creator":
+                    count = await self.get_creators_and_notes()
+
+                utils.logger.info("[XiaoHongShuCrawler.start] Xhs Crawler finished ...")
+                return count
+            finally:
+                try:
+                    await self.close()
+                except Exception as close_err:
+                    utils.logger.debug(f"[XiaoHongShuCrawler.start] Close cleanup error: {close_err}")
+
+    @staticmethod
+    def _resolve_search_date_bounds() -> tuple[str, str]:
+        """Return validated (start_date, end_date) strings for search filtering."""
+        start_filter = (config.START_DATE or "").strip()
+        end_filter = (config.END_DATE or "").strip()
+        if start_filter and end_filter and start_filter > end_filter:
+            utils.logger.warning(
+                f"[XiaoHongShuCrawler.search] Invalid date range: start_date ({start_filter}) > end_date ({end_filter}). Ignoring end_date filter."
+            )
+            end_filter = ""
+        return start_filter, end_filter
+
+    @staticmethod
+    def _evaluate_note_date_window(post_date_str: str, start_filter: str, end_filter: str) -> tuple[bool, bool]:
+        """Check whether post_date_str falls outside [start_filter, end_filter] and if older than start."""
+        if not post_date_str:
+            return False, False
+        is_older_than_start = bool(start_filter and post_date_str < start_filter)
+        is_out_of_range = is_older_than_start or bool(end_filter and post_date_str > end_filter)
+        return is_out_of_range, is_older_than_start
+
+    @staticmethod
+    def _record_out_of_range_skip(
+        note_id: str,
+        post_date_str: str,
+        is_older_than_start: bool,
+        sort_type: str,
+        start_filter: str,
+        date_range_label: str,
+        item_consecutive_skips: int,
+        max_older_or_dup_streak: int,
+        from_cache: bool,
+    ) -> tuple[int, bool]:
+        """Log out-of-range skip consistently and advance consecutive-older early-stop counter."""
+        if is_older_than_start and sort_type == "latest":
+            item_consecutive_skips += 1
+            if from_cache:
+                utils.logger.info(
+                    f"⚡ [本地时间缓存跳过] 笔记 {note_id} 发布日期 {post_date_str} 早于 {start_filter}，0延迟跳过详情请求 "
+                    f"(Consecutive older skips: {item_consecutive_skips}/{max_older_or_dup_streak})"
                 )
             else:
-                utils.logger.info("[XiaoHongShuCrawler] Launching browser using standard mode")
-                # Launch a browser context.
-                chromium = playwright.chromium
-                self.browser_context = await self.launch_browser(
-                    chromium,
-                    playwright_proxy_format,
-                    self.user_agent,
-                    headless=config.HEADLESS,
+                utils.logger.info(
+                    f"[XiaoHongShuCrawler.search] Note date {post_date_str} is earlier than start_date {start_filter}. "
+                    f"Consecutive older skips: {item_consecutive_skips}/{max_older_or_dup_streak}."
                 )
-                # stealth.min.js is a js script to prevent the website from detecting the crawler.
-                await self.browser_context.add_init_script(path="libs/stealth.min.js")
-
-            self.context_page = await self.browser_context.new_page()
-            await self.context_page.goto(self.index_url)
-
-            # Create a client to interact with the Xiaohongshu website.
-            self.xhs_client = await self.create_xhs_client(httpx_proxy_format)
-            if not await self.xhs_client.pong():
-                login_obj = XiaoHongShuLogin(
-                    login_type=config.LOGIN_TYPE,
-                    login_phone="",  # input your phone number
-                    browser_context=self.browser_context,
-                    context_page=self.context_page,
-                    cookie_str=config.COOKIES,
+            if item_consecutive_skips >= max_older_or_dup_streak:
+                utils.logger.warning(
+                    f"[XiaoHongShuCrawler.search] Stopped early: {max_older_or_dup_streak} consecutive items were older/duplicate vs {start_filter or '历史库'}."
                 )
-                await login_obj.begin()
-                await self.xhs_client.update_cookies(
-                    browser_context=self.browser_context,
-                    urls=self.cookie_urls,
-                )
+                return item_consecutive_skips, True
+            return item_consecutive_skips, False
 
-            count = 0
-            crawler_type_var.set(config.CRAWLER_TYPE)
-            if config.CRAWLER_TYPE == "search":
-                # Search for notes and retrieve their comment information.
-                count = await self.search()
-            elif config.CRAWLER_TYPE == "detail":
-                # Get the information and comments of the specified post
-                await self.get_specified_notes()
-            elif config.CRAWLER_TYPE == "creator":
-                # Get creator's information and their notes and comments
-                await self.get_creators_and_notes()
-            else:
-                pass
+        if from_cache:
+            utils.logger.info(
+                f"⚡ [本地时间缓存跳过] 笔记 {note_id} 发布日期 {post_date_str} 超出目标区间 ({date_range_label})，0延迟跳过详情请求。"
+            )
+        else:
+            utils.logger.info(
+                f"[XiaoHongShuCrawler.search] Note date {post_date_str} is out of range ({date_range_label}). Skipping."
+            )
+        return item_consecutive_skips, False
 
-            utils.logger.info("[XiaoHongShuCrawler.start] Xhs Crawler finished ...")
-            return count
+    @staticmethod
+    def _normalize_post_time(raw_time) -> tuple[int, str]:
+        """Normalize raw note timestamp to (ts_ms, 'YYYY-MM-DD') using store helper when available."""
+        norm_fn = getattr(xhs_store, "normalize_note_post_time", None)
+        if callable(norm_fn):
+            return norm_fn(raw_time)
+        if not raw_time:
+            return 0, ""
+        try:
+            ts_val = float(raw_time)
+            if ts_val <= 0:
+                return 0, ""
+            ts_ms = int(ts_val * 1000) if ts_val < 10_000_000_000 else int(ts_val)
+            return ts_ms, datetime.datetime.fromtimestamp(ts_ms / 1000.0).strftime("%Y-%m-%d")
+        except (TypeError, ValueError, OverflowError, OSError):
+            return 0, ""
+
+    async def _preload_page_date_cache(self, items: List[Dict], cache_map: Dict[str, str]) -> None:
+        """Batch-load cached publish dates from DB for unseen note IDs on the current search page."""
+        batch_fn = getattr(xhs_store, "get_note_date_cache_batch", None)
+        if not callable(batch_fn):
+            return
+        uncached_ids: List[str] = []
+        for post_item in items or []:
+            if post_item.get("model_type") in ("rec_query", "hot_query"):
+                continue
+            nid = str(post_item.get("id") or "").strip()
+            if nid and nid not in cache_map:
+                uncached_ids.append(nid)
+        if not uncached_ids:
+            return
+        try:
+            rows = await batch_fn(uncached_ids)
+            if isinstance(rows, dict):
+                for nid, meta in rows.items():
+                    pdate = (meta or {}).get("post_date") if isinstance(meta, dict) else ""
+                    if nid and pdate:
+                        cache_map[str(nid)] = str(pdate)
+        except Exception as e:
+            utils.logger.debug(f"[XiaoHongShuCrawler] Date cache preload skipped: {e}")
+
+    async def _remember_note_post_date(
+        self,
+        note_id: str,
+        raw_time,
+        keyword: str,
+        cache_map: Dict[str, str],
+    ) -> str:
+        """Update in-memory and persistent note_id -> post_date cache after detail fetch."""
+        ts_ms, post_date_str = self._normalize_post_time(raw_time)
+        if not note_id or not post_date_str:
+            return ""
+        cache_map[str(note_id)] = post_date_str
+        save_fn = getattr(xhs_store, "save_note_date_cache", None)
+        if callable(save_fn):
+            try:
+                await save_fn(str(note_id), ts_ms, source_keyword=keyword)
+            except Exception as e:
+                utils.logger.debug(f"[XiaoHongShuCrawler] Date cache persist skipped for {note_id}: {e}")
+        return post_date_str
 
     async def search(self) -> int:
         """Search for notes and retrieve their comment information."""
@@ -139,132 +351,279 @@ class XiaoHongShuCrawler(AbstractCrawler):
             "general": SearchSortType.GENERAL,
             "popular": SearchSortType.MOST_POPULAR
         }
-        xhs_sort = sort_mapping.get(config.SEARCH_SORT_TYPE, SearchSortType.GENERAL)
         
-        start_page = config.START_PAGE
-        valid_count = 0
-        consecutive_skip_pages = 0
-        max_search_pages = 50
-
-        for keyword in config.KEYWORDS.split(","):
-            source_keyword_var.set(keyword)
-            utils.logger.info(f"[XiaoHongShuCrawler.search] Current search keyword: {keyword}")
-            page = start_page
-            search_id = get_search_id()
-            item_consecutive_skips = 0
+        # Split search_sort_type by comma (could contain multiple values e.g. "latest,general,popular")
+        sort_types = [t.strip() for t in re.split(r"[,，]+", config.SEARCH_SORT_TYPE or "") if t.strip()]
+        if not sort_types:
+            sort_types = ["general"]
             
-            while valid_count < config.CRAWLER_MAX_NOTES_COUNT and page <= max_search_pages:
-                try:
-                    utils.logger.info(f"[XiaoHongShuCrawler.search] search Xiaohongshu keyword: {keyword}, page: {page}, sort: {xhs_sort.value}")
-                    notes_res = await self.xhs_client.get_note_by_keyword(
-                        keyword=keyword,
-                        search_id=search_id,
-                        page=page,
-                        sort=xhs_sort,
-                    )
-                    
-                    if not notes_res or not notes_res.get("items"):
-                        utils.logger.info(f"[XiaoHongShuCrawler.search] No more results for keyword {keyword} at page {page}")
+        start_page = config.START_PAGE
+        total_valid_count = 0
+        is_monitor = bool(getattr(config, "MONITOR_MODE", False))
+        target_count = config.CRAWLER_MAX_NOTES_COUNT or 20
+        max_search_pages = (
+            max(4, math.ceil(target_count / 20) * 2 + 2)
+            if is_monitor
+            else max(50, math.ceil(target_count / 20) * 3)
+        )
+        max_consecutive_skip_pages = 2 if (is_monitor and target_count <= 30) else 3
+        max_older_or_dup_streak = 20 if (is_monitor and target_count <= 30) else 25
+        start_filter, end_filter = self._resolve_search_date_bounds()
+        date_range_label = f"{start_filter or '不限'}~{end_filter or '不限'}"
+        date_cache = getattr(self, "_note_date_cache", None)
+        if not isinstance(date_cache, dict):
+            date_cache = {}
+            self._note_date_cache = date_cache
+
+        # Split keywords by English or Chinese commas: each keyword searches and counts independently in one round
+        raw_keywords = [k.strip() for k in re.split(r"[,，]+", config.KEYWORDS or "") if k.strip()]
+        total_keywords = len(raw_keywords)
+        search_semaphore = asyncio.Semaphore(1)
+
+        for kw_idx, keyword in enumerate(raw_keywords):
+            if kw_idx > 0:
+                kw_sleep = self._calc_human_delay("page")
+                utils.logger.info(
+                    f"[XiaoHongShuCrawler.search] 切换第 {kw_idx + 1}/{total_keywords} 个关键词「{keyword}」，模拟真人停顿 {kw_sleep} 秒..."
+                )
+                await asyncio.sleep(kw_sleep)
+
+            source_keyword_var.set(keyword)
+            kw_valid_count = 0
+            consecutive_skip_pages = 0
+            next_rest_at = random.randint(4, 9)
+            utils.logger.info(
+                f"[XiaoHongShuCrawler.search] Current search keyword ({kw_idx + 1}/{total_keywords}): {keyword} (quota: {target_count})"
+            )
+
+            for sort_type in sort_types:
+                if kw_valid_count >= target_count:
+                    break
+                
+                sort_names = {
+                    "latest": "最新",
+                    "general": "综合",
+                    "popular": "热门"
+                }
+                sort_display = sort_names.get(sort_type, sort_type)
+                utils.logger.info(f"正在用【{sort_display}】的方式进行搜索")
+                
+                xhs_sort = sort_mapping.get(sort_type, SearchSortType.GENERAL)
+                page = start_page
+                search_id = get_search_id()
+                item_consecutive_skips = 0
+                break_while = False
+                
+                while kw_valid_count < target_count and page <= max_search_pages:
+                    if break_while:
                         break
-                        
-                    page_valid_count = 0
-                    note_ids: List[str] = []
-                    xsec_tokens: List[str] = []
-                    
-                    # Optimization: Process notes one by one to avoid fetching redundant details
-                    # If we only need 1 note, we stop after the first successful fetch.
-                    for post_item in notes_res.get("items", []):
-                        if post_item.get("model_type") in ("rec_query", "hot_query"):
-                            continue
-                            
-                        # Stop if we already have enough notes from previous pages
-                        if valid_count >= config.CRAWLER_MAX_NOTES_COUNT:
-                            break
-                            
-                        note_id = post_item.get("id")
-                        xsec_source = post_item.get("xsec_source")
-                        xsec_token = post_item.get("xsec_token")
-                        
-                        utils.logger.info(f"[XiaoHongShuCrawler.search] Fetching detail for note {note_id} (\033[32mCurrent total: {valid_count}/{config.CRAWLER_MAX_NOTES_COUNT}\033[0m)")
-                        
-                        note_detail = await self.get_note_detail_async_task(
-                            note_id=note_id,
-                            xsec_source=xsec_source,
-                            xsec_token=xsec_token,
-                            semaphore=asyncio.Semaphore(1)
+                    try:
+                        utils.logger.info(f"[XiaoHongShuCrawler.search] search Xiaohongshu keyword: {keyword}, page: {page}, sort: {xhs_sort.value}")
+                        notes_res = await self.xhs_client.get_note_by_keyword(
+                            keyword=keyword,
+                            search_id=search_id,
+                            page=page,
+                            sort=xhs_sort,
                         )
                         
-                        if not note_detail:
-                            continue
-                            
-                        # Date filtering logic
-                        post_time_ms = note_detail.get("time", 0)
-                        if post_time_ms:
-                            dt = datetime.datetime.fromtimestamp(post_time_ms / 1000.0)
-                            post_date_str = dt.strftime("%Y-%m-%d")
-                            
-                            is_out_of_range = False
-                            if config.START_DATE and post_date_str < config.START_DATE:
-                                is_out_of_range = True
-                            if config.END_DATE and post_date_str > config.END_DATE:
-                                is_out_of_range = True
-                                
-                            if is_out_of_range:
-                                item_consecutive_skips += 1
-                                utils.logger.info(f"[XiaoHongShuCrawler.search] Note date {post_date_str} is out of range ({config.START_DATE}~{config.END_DATE}). Skipping ({item_consecutive_skips}/10).")
-                                
-                                if item_consecutive_skips >= 10:
-                                    utils.logger.warning(f"[XiaoHongShuCrawler.search] Stopped early: 10 consecutive items were out of date range.")
-                                    # Force outer loop to break by setting valid_count to max
-                                    valid_count = config.CRAWLER_MAX_NOTES_COUNT
-                                    break
-                                continue
-                            
-                            # Reset skip counter on valid item
-                            item_consecutive_skips = 0
-                                    
-                        await xhs_store.update_xhs_note(note_detail)
-                        await self.get_notice_media(note_detail)
-                        note_ids.append(note_detail.get("note_id"))
-                        xsec_tokens.append(note_detail.get("xsec_token"))
-                        
-                        valid_count += 1
-                        page_valid_count += 1
-                        utils.logger.info(f"[PROGRESS] Xiaohongshu item \033[32m{valid_count}/{config.CRAWLER_MAX_NOTES_COUNT}\033[0m collected: {note_detail.get('title') or note_detail.get('desc', '')[:20]}...")
-                        
-                        if valid_count >= config.CRAWLER_MAX_NOTES_COUNT:
+                        if not notes_res or not notes_res.get("items"):
+                            utils.logger.info(f"[XiaoHongShuCrawler.search] No more results for keyword {keyword} at page {page} with sort {xhs_sort.value}")
                             break
-                    
-                    # Update skip tracker
-                    if page_valid_count == 0:
-                        consecutive_skip_pages += 1
-                        utils.logger.warning(f"[XiaoHongShuCrawler.search] Page {page} has 0 valid items. Consecutive skips: {consecutive_skip_pages}/3")
-                    else:
-                        consecutive_skip_pages = 0
-                    
-                    # Stop if we hit the consecutive skip threshold
-                    if consecutive_skip_pages >= 3:
-                        utils.logger.error(f"[XiaoHongShuCrawler.search] Stopped early: 3 consecutive pages were skipped due to date filters.")
-                        break
-
-                    await self.batch_get_note_comments(note_ids, xsec_tokens)
-
-                    if valid_count >= config.CRAWLER_MAX_NOTES_COUNT:
-                        break
+                            
+                        page_valid_count = 0
+                        note_ids: List[str] = []
+                        xsec_tokens: List[str] = []
+                        fetched_comments_in_page = False
+                        page_items = notes_res.get("items", [])
+                        await self._preload_page_date_cache(page_items, date_cache)
+                        
+                        # Optimization: Process notes one by one to avoid fetching redundant details
+                        # If we only need 1 note, we stop after the first successful fetch.
+                        for post_item in page_items:
+                            if post_item.get("model_type") in ("rec_query", "hot_query"):
+                                continue
                                 
-                    page += 1
-                    # Sleep after each page navigation
-                    await asyncio.sleep(config.CRAWLER_MAX_SLEEP_SEC)
-                    utils.logger.info(f"[XiaoHongShuCrawler.search] Sleeping for {config.CRAWLER_MAX_SLEEP_SEC} seconds after page {page-1}")
-                    
-                except Exception as e:
-                    utils.logger.error(f"[XiaoHongShuCrawler.search] Error at page {page}: {e}")
-                    break
-                    
-            if valid_count >= config.CRAWLER_MAX_NOTES_COUNT:
-                break
-        utils.logger.info(f"[FINAL] Total items collected: {valid_count}")
-        return valid_count
+                            # Stop if we already have enough notes for this keyword
+                            if kw_valid_count >= target_count:
+                                break
+
+                            # 随机浏览节奏：每采集随机 4~9 条笔记后，模拟人类不规律长停顿
+                            if kw_valid_count >= next_rest_at and kw_valid_count < target_count:
+                                batch_pause = self._calc_human_delay("batch_pause")
+                                utils.logger.info(f"[XiaoHongShuCrawler.search] 模拟真人随机浏览节奏，不规律小憩 {batch_pause} 秒...")
+                                await asyncio.sleep(batch_pause)
+                                next_rest_at = kw_valid_count + random.randint(4, 9)
+                                
+                            note_id = post_item.get("id")
+                            xsec_source = post_item.get("xsec_source")
+                            xsec_token = post_item.get("xsec_token")
+                            
+                            # Check if duplicate or already pushed / in DB
+                            note_state = await xhs_store.check_note_state(note_id)
+                            if note_state["exists"]:
+                                should_skip_existing = (
+                                    note_state["is_pushed"]
+                                    or is_monitor
+                                    or str(note_state["title"]).startswith("[重复]")
+                                )
+                                if should_skip_existing:
+                                    log_msg = (
+                                        f"发现已推送过的历史笔记 (note_id: {note_id})，直接跳过以彻底去重。"
+                                        if note_state["is_pushed"]
+                                        else f"⏭️ [监控增量去重] 数据库已收录历史/未推送笔记 (note_id: {note_id})，跳过详情与评论抓取，避免重复回炉。"
+                                    )
+                                    utils.logger.info(log_msg)
+                                    if is_monitor and sort_type == "latest" and page > 1:
+                                        item_consecutive_skips += 1
+                                        if item_consecutive_skips >= max_older_or_dup_streak:
+                                            utils.logger.info(
+                                                f"[XiaoHongShuCrawler.search] 监控早停: 第{page}页起连续 {item_consecutive_skips} 条均已收录/早于起始时间，停止向后翻页。"
+                                            )
+                                            break_while = True
+                                            break
+                                    continue
+                                utils.logger.info(f"发现重复素材 (note_id: {note_id})，将打上重复标志。")
+
+                            cached_date = date_cache.get(str(note_id), "") if note_id else ""
+                            if cached_date:
+                                cached_oob, cached_older = self._evaluate_note_date_window(
+                                    cached_date, start_filter, end_filter
+                                )
+                                if cached_oob:
+                                    item_consecutive_skips, reached_limit = self._record_out_of_range_skip(
+                                        note_id=str(note_id),
+                                        post_date_str=cached_date,
+                                        is_older_than_start=cached_older,
+                                        sort_type=sort_type,
+                                        start_filter=start_filter,
+                                        date_range_label=date_range_label,
+                                        item_consecutive_skips=item_consecutive_skips,
+                                        max_older_or_dup_streak=max_older_or_dup_streak,
+                                        from_cache=True,
+                                    )
+                                    if reached_limit:
+                                        break_while = True
+                                        break
+                                    continue
+                                
+                            utils.logger.info(f"[XiaoHongShuCrawler.search] Fetching detail for note {note_id} (\033[32m[{keyword}] {kw_valid_count}/{target_count}\033[0m)")
+                            
+                            note_detail = await self.get_note_detail_async_task(
+                                note_id=note_id,
+                                xsec_source=xsec_source,
+                                xsec_token=xsec_token,
+                                semaphore=search_semaphore,
+                            )
+                            
+                            if not note_detail:
+                                continue
+                                
+                            # Date filtering logic (+ persist note_id -> post_date cache before any skip)
+                            post_date_str = await self._remember_note_post_date(
+                                note_id=str(note_id or ""),
+                                raw_time=note_detail.get("time", 0),
+                                keyword=keyword,
+                                cache_map=date_cache,
+                            )
+                            if post_date_str:
+                                is_out_of_range, is_older_than_start = self._evaluate_note_date_window(
+                                    post_date_str, start_filter, end_filter
+                                )
+                                if is_out_of_range:
+                                    # (小红书最新流常穿插约10条算法推荐/加热老帖，阈值设25避免误伤后续批次新帖)
+                                    item_consecutive_skips, reached_limit = self._record_out_of_range_skip(
+                                        note_id=str(note_id or ""),
+                                        post_date_str=post_date_str,
+                                        is_older_than_start=is_older_than_start,
+                                        sort_type=sort_type,
+                                        start_filter=start_filter,
+                                        date_range_label=date_range_label,
+                                        item_consecutive_skips=item_consecutive_skips,
+                                        max_older_or_dup_streak=max_older_or_dup_streak,
+                                        from_cache=False,
+                                    )
+                                    if reached_limit:
+                                        break_while = True
+                                        break
+                                    continue
+                                
+                                # Reset skip counter on valid in-range item
+                                item_consecutive_skips = 0
+
+                            from tools.data_filter import should_skip_item
+                            skip, reason = should_skip_item(note_detail, user_info=note_detail.get("user", {}), platform="xhs")
+                            if skip:
+                                utils.logger.info(f"[XiaoHongShuCrawler.search] {reason}. Skipping note {note_id}.")
+                                continue
+
+                            item_consecutive_skips = 0
+                            await self._enrich_note_creator_insurance_profile(note_detail, post_item=post_item)
+                            await xhs_store.update_xhs_note(note_detail)
+                            await self.get_notice_media(note_detail)
+                            if config.ENABLE_GET_COMMENTS and self._has_zero_comments(note_detail):
+                                utils.logger.info(f"💬 [智能省流] 笔记 {note_detail.get('note_id')} 评论数为 0，跳过评论接口请求。")
+                            elif is_monitor and config.ENABLE_GET_COMMENTS:
+                                # 监控模式下随主帖立即补抓该帖评论，避免 5 分钟发信定时器在翻页间隙把无评论半成品笔记提前发出
+                                await self.batch_get_note_comments(
+                                    [note_detail.get("note_id")],
+                                    [note_detail.get("xsec_token")],
+                                )
+                                fetched_comments_in_page = True
+                            else:
+                                note_ids.append(note_detail.get("note_id"))
+                                xsec_tokens.append(note_detail.get("xsec_token"))
+                            
+                            kw_valid_count += 1
+                            total_valid_count += 1
+                            page_valid_count += 1
+                            utils.logger.info(f"[PROGRESS] Xiaohongshu [{keyword}] item \033[32m{kw_valid_count}/{target_count}\033[0m (round total: {total_valid_count}) collected: {note_detail.get('title') or note_detail.get('desc', '')[:20]}...")
+                            
+                            if kw_valid_count >= target_count:
+                                break
+                        
+                        if break_while:
+                            break
+
+                        # Update skip tracker
+                        if page_valid_count == 0:
+                            consecutive_skip_pages += 1
+                            utils.logger.warning(f"[XiaoHongShuCrawler.search] Page {page} has 0 valid items. Consecutive skips: {consecutive_skip_pages}/{max_consecutive_skip_pages}")
+                        else:
+                            consecutive_skip_pages = 0
+                        
+                        # Stop if we hit the consecutive skip threshold
+                        if consecutive_skip_pages >= max_consecutive_skip_pages:
+                            utils.logger.info(f"[XiaoHongShuCrawler.search] Stopped early: {max_consecutive_skip_pages} consecutive pages had 0 new valid items (already pushed or filtered).")
+                            break
+    
+                        if note_ids or not fetched_comments_in_page:
+                            await self.batch_get_note_comments(note_ids, xsec_tokens)
+
+                        if kw_valid_count >= target_count:
+                            break
+
+                        if not notes_res.get("has_more", True):
+                            utils.logger.info(
+                                f"[XiaoHongShuCrawler.search] No more pages (has_more=False) for keyword {keyword} at page {page} with sort {xhs_sort.value}"
+                            )
+                            break
+
+                        page += 1
+                        if page <= max_search_pages:
+                            # 翻页模拟浏览停顿（拉大随机范围，模拟真人翻看搜索列表）
+                            page_sleep = self._calc_human_delay("page")
+                            utils.logger.info(f"[XiaoHongShuCrawler.search] 翻页模拟真人停顿 {page_sleep} 秒...")
+                            await asyncio.sleep(page_sleep)
+                        
+                    except FATAL_CRAWL_ERRORS:
+                        raise
+                    except Exception as e:
+                        utils.logger.error(f"[XiaoHongShuCrawler.search] Error at page {page}: {e}")
+                        break
+                        
+            utils.logger.info(f"[XiaoHongShuCrawler.search] 关键词「{keyword}」本轮完成: 采集 {kw_valid_count}/{target_count} 条")
+        utils.logger.info(f"[FINAL] Total items collected across {total_keywords} keyword(s): {total_valid_count}")
+        return total_valid_count
 
     async def get_creators_and_notes(self) -> None:
         """Get creator's notes and retrieve their comment information."""
@@ -318,8 +677,19 @@ class XiaoHongShuCrawler(AbstractCrawler):
             ) for post_item in note_list
         ]
 
-        note_details = await asyncio.gather(*task_list)
+        note_details = await asyncio.gather(*task_list, return_exceptions=True)
         for note_detail in note_details:
+            if isinstance(note_detail, FATAL_CRAWL_ERRORS):
+                raise note_detail
+            if isinstance(note_detail, RetryError):
+                last_exc = note_detail.last_attempt.exception() if getattr(note_detail, "last_attempt", None) else None
+                if isinstance(last_exc, FATAL_CRAWL_ERRORS):
+                    raise last_exc
+                utils.logger.warning(f"[fetch_creator_notes_detail] Task failed: {last_exc or note_detail}")
+                continue
+            if isinstance(note_detail, Exception):
+                utils.logger.warning(f"[fetch_creator_notes_detail] Task failed: {note_detail}")
+                continue
             if note_detail:
                 await xhs_store.update_xhs_note(note_detail)
                 await self.get_notice_media(note_detail)
@@ -329,6 +699,7 @@ class XiaoHongShuCrawler(AbstractCrawler):
 
         Note: Must specify note_id, xsec_source, xsec_token
         """
+        semaphore = asyncio.Semaphore(config.MAX_CONCURRENCY_NUM)
         get_note_detail_task_list = []
         for full_note_url in config.XHS_SPECIFIED_NOTE_URL_LIST:
             note_url_info: NoteUrlInfo = parse_note_info_from_note_url(full_note_url)
@@ -337,19 +708,33 @@ class XiaoHongShuCrawler(AbstractCrawler):
                 note_id=note_url_info.note_id,
                 xsec_source=note_url_info.xsec_source,
                 xsec_token=note_url_info.xsec_token,
-                semaphore=asyncio.Semaphore(config.MAX_CONCURRENCY_NUM),
+                semaphore=semaphore,
             )
             get_note_detail_task_list.append(crawler_task)
 
         need_get_comment_note_ids = []
         xsec_tokens = []
-        note_details = await asyncio.gather(*get_note_detail_task_list)
+        note_details = await asyncio.gather(*get_note_detail_task_list, return_exceptions=True)
         for note_detail in note_details:
+            if isinstance(note_detail, FATAL_CRAWL_ERRORS):
+                raise note_detail
+            if isinstance(note_detail, RetryError):
+                last_exc = note_detail.last_attempt.exception() if getattr(note_detail, "last_attempt", None) else None
+                if isinstance(last_exc, FATAL_CRAWL_ERRORS):
+                    raise last_exc
+                utils.logger.warning(f"[get_specified_notes] Task failed: {last_exc or note_detail}")
+                continue
+            if isinstance(note_detail, Exception):
+                utils.logger.warning(f"[get_specified_notes] Task failed: {note_detail}")
+                continue
             if note_detail:
-                need_get_comment_note_ids.append(note_detail.get("note_id", ""))
-                xsec_tokens.append(note_detail.get("xsec_token", ""))
                 await xhs_store.update_xhs_note(note_detail)
                 await self.get_notice_media(note_detail)
+                if config.ENABLE_GET_COMMENTS and self._has_zero_comments(note_detail):
+                    utils.logger.info(f"💬 [智能省流] 笔记 {note_detail.get('note_id')} 评论数为 0，跳过评论接口请求。")
+                else:
+                    need_get_comment_note_ids.append(note_detail.get("note_id", ""))
+                    xsec_tokens.append(note_detail.get("xsec_token", ""))
         await self.batch_get_note_comments(need_get_comment_note_ids, xsec_tokens)
 
     async def get_note_detail_async_task(
@@ -376,20 +761,73 @@ class XiaoHongShuCrawler(AbstractCrawler):
             try:
                 try:
                     note_detail = await self.xhs_client.get_note_by_id(note_id, xsec_source, xsec_token)
-                except RetryError:
-                    pass
+                except FATAL_CRAWL_ERRORS:
+                    raise
+                except RetryError as retry_err:
+                    last_exc = retry_err.last_attempt.exception() if getattr(retry_err, "last_attempt", None) else None
+                    if isinstance(last_exc, FATAL_CRAWL_ERRORS):
+                        raise last_exc
+                    utils.logger.warning(f"[get_note_detail_async_task] API RetryError for note {note_id}: {last_exc or retry_err}")
 
                 if not note_detail:
-                    note_detail = await self.xhs_client.get_note_by_id_from_html(note_id, xsec_source, xsec_token,
-                                                                                 enable_cookie=True)
+                    try:
+                        note_detail = await self.xhs_client.get_note_by_id_from_html(note_id, xsec_source, xsec_token,
+                                                                                     enable_cookie=True)
+                    except FATAL_CRAWL_ERRORS:
+                        raise
+                    except Exception as e:
+                        utils.logger.warning(f"[get_note_detail_async_task] get_note_by_id_from_html error: {e}")
+                        note_detail = None
+
                     if not note_detail:
-                        raise Exception(f"[get_note_detail_async_task] Failed to get note detail, Id: {note_id}")
+                        utils.logger.warning(f"[get_note_detail_async_task] HTTP detail fetch failed, fallback to loading via Playwright browser page for note: {note_id}")
+                        url = f"{self.index_url}/explore/{note_id}?xsec_token={xsec_token or ''}&xsec_source={xsec_source or ''}"
+                        
+                        # Reuse self.context_page to avoid opening/closing tabs and stealing window focus
+                        page_to_use = self.context_page
+                        if not page_to_use or page_to_use.is_closed():
+                            page_to_use = await self.get_or_create_page(self.browser_context)
+                            self.context_page = page_to_use
+
+                        try:
+                            await page_to_use.goto(url, wait_until="domcontentloaded", timeout=30000)
+
+                            for attempt in range(5):
+                                html_content = await page_to_use.content()
+                                if "noteDetailMap" in html_content:
+                                    break
+
+                                is_slider, reason_detail = await self._check_browser_slider_captcha(page_to_use)
+                                if is_slider:
+                                    msg = f"[小红书风控提醒] 检测到浏览器滑块/安全验证 (Verifytype=slider, note_id={note_id}, {reason_detail})"
+                                    utils.logger.warning(msg)
+                                    raise RiskControlError(msg, status_code=461, verify_type="slider")
+                                await asyncio.sleep(1)
+
+                            initial_state = await page_to_use.evaluate("() => window.__INITIAL_STATE__")
+                            if initial_state and isinstance(initial_state, dict):
+                                import humps
+                                note_dict = humps.decamelize(initial_state)
+                                if "note" in note_dict and "note_detail_map" in note_dict["note"]:
+                                    note_detail = (note_dict["note"]["note_detail_map"].get(note_id) or {}).get("note")
+                                    if note_detail:
+                                        utils.logger.info(f"[get_note_detail_async_task] Successfully retrieved note details from browser fallback for note {note_id}")
+                                        await self.xhs_client.update_cookies(self.browser_context, self.cookie_urls)
+                        except FATAL_CRAWL_ERRORS:
+                            raise
+                        except Exception as e:
+                            utils.logger.error(f"[get_note_detail_async_task] Playwright page fallback error for note {note_id}: {e}")
+
+                    if not note_detail:
+                        utils.logger.warning(f"[get_note_detail_async_task] Failed to get note detail, Id: {note_id}")
+                        return None
 
                 note_detail.update({"xsec_token": xsec_token, "xsec_source": xsec_source})
 
-                # Sleep after fetching note detail
-                await asyncio.sleep(config.CRAWLER_MAX_SLEEP_SEC)
-                utils.logger.info(f"[get_note_detail_async_task] Sleeping for {config.CRAWLER_MAX_SLEEP_SEC} seconds after fetching note {note_id}")
+                # 拟人化宽幅非均匀随机等待，模拟真人快划/停顿/精读多态节奏
+                sleep_sec = self._calc_human_delay("detail", getattr(config, "CRAWLER_SLEEP_SEC_MIN", 6))
+                utils.logger.info(f"[get_note_detail_async_task] 拟人化随机等待 {sleep_sec} 秒后抓取下一条 (防风控)...")
+                await asyncio.sleep(sleep_sec)
 
                 return note_detail
 
@@ -418,25 +856,392 @@ class XiaoHongShuCrawler(AbstractCrawler):
                 name=note_id,
             )
             task_list.append(task)
-        await asyncio.gather(*task_list)
+        results = await asyncio.gather(*task_list, return_exceptions=True)
+        for note_id, res in zip(note_list, results):
+            if isinstance(res, FATAL_CRAWL_ERRORS):
+                raise res
+            if isinstance(res, RetryError):
+                last_exc = res.last_attempt.exception() if getattr(res, "last_attempt", None) else None
+                if isinstance(last_exc, FATAL_CRAWL_ERRORS):
+                    raise last_exc
+            if isinstance(res, Exception):
+                utils.logger.error(f"[XiaoHongShuCrawler.batch_get_note_comments] Comment fetch failed for note {note_id}: {res}")
+
+    @staticmethod
+    def _has_zero_comments(note_detail: Dict) -> bool:
+        """Return True when XHS note detail metadata explicitly indicates 0 comments."""
+        interact_info = note_detail.get("interact_info")
+        if isinstance(interact_info, dict) and "comment_count" in interact_info:
+            raw_cnt = interact_info.get("comment_count")
+        elif "comment_count" in note_detail:
+            raw_cnt = note_detail.get("comment_count")
+        else:
+            return False
+        text = str(raw_cnt).strip() if raw_cnt is not None else ""
+        return text in ("", "0")
+
+    async def _enrich_note_creator_insurance_profile(
+        self,
+        note_detail: Dict,
+        post_item: Optional[Dict] = None,
+    ) -> None:
+        """
+        Fetch/reuse creator homepage profile & recent ~20 note titles (via list API)
+        when ENABLE_INSURANCE_SALES_CHECK is enabled and the note is NOT an obvious hard ad.
+        """
+        if not getattr(config, "ENABLE_INSURANCE_SALES_CHECK", False):
+            return
+
+        user_info = note_detail.get("user") or {}
+        user_id = str(user_info.get("user_id") or "").strip()
+        if not user_id:
+            return
+        nickname = str(user_info.get("nickname") or "").strip()
+        note_id = str(note_detail.get("note_id") or "")
+
+        from tools.local_ai_tagger import (
+            is_creator_insurance_cache_valid,
+            match_obvious_insurance_sales_profile,
+        )
+
+        # 1. Zero-request cache lookup from xhs_creator
+        cached = await xhs_store.get_cached_creator_insurance_profile(user_id)
+        now_ms = int(time.time() * 1000)
+        if cached:
+            c_flag = cached.get("is_insurance_sales", -1)
+            c_ts = int(cached.get("insurance_checked_ts", 0) or 0)
+            if is_creator_insurance_cache_valid(c_flag, c_ts, now_ms=now_ms):
+                c_reason = cached.get("insurance_sales_reason") or "命中博主历史缓存"
+                note_detail["creator_is_insurance_sales"] = int(c_flag)
+                note_detail["creator_insurance_reason"] = c_reason
+                utils.logger.info(
+                    f"♻️ [保险销售排查] 命中作者缓存 {nickname or user_id}: is_sales={c_flag} ({c_reason})"
+                )
+                return
+            # Avoid re-fetching homepage within 24h if real titles were already fetched,
+            # and skip re-fetching empty profiles within 2h (ignoring literal "[]" serialization).
+            recent_raw = str(cached.get("recent_note_titles") or "").strip()
+            has_cached_titles = bool(recent_raw and recent_raw != "[]")
+            c_source = str(cached.get("insurance_sales_source") or "").strip()
+            if (has_cached_titles or c_source == "homepage_fetched") and (now_ms - c_ts) < 24 * 3600 * 1000:
+                utils.logger.info(
+                    f"♻️ [保险销售排查] 作者 {nickname or user_id} 主页作品列表已在24h内采集，复用待模型判定。"
+                )
+                return
+            if c_source == "homepage_empty" and (now_ms - c_ts) < 2 * 3600 * 1000:
+                utils.logger.info(
+                    f"♻️ [保险销售排查] 作者 {nickname or user_id} 2h内主页无有效简介与作品，跳过重复抓取。"
+                )
+                return
+
+        # 2. Zero-request obvious practitioner nickname match
+        hit_nick, nick_reason = match_obvious_insurance_sales_profile(nickname=nickname)
+        if hit_nick:
+            note_detail["creator_is_insurance_sales"] = 1
+            note_detail["creator_insurance_reason"] = nick_reason
+            await xhs_store.save_creator_insurance_profile(
+                user_id=user_id,
+                nickname=nickname,
+                is_insurance_sales=1,
+                reason=nick_reason,
+                source="rule_profile",
+                checked_ts=now_ms,
+            )
+            utils.logger.info(f"🛡️ [保险销售排查] 昵称直判命中: {nickname}({user_id}) -> {nick_reason}")
+            return
+
+        # 3. Skip homepage network requests for notes already classified as obvious hard ads
+        try:
+            from tools.data_filter import classify_note_quality
+            q_tag, _ = classify_note_quality(note_detail, user_info=user_info, platform="xhs")
+        except Exception as e:
+            utils.logger.debug(f"[保险销售排查] classify_note_quality skipped for {note_id}: {e}")
+            q_tag = "normal"
+        if q_tag == "peer_marketing":
+            utils.logger.info(
+                f"⏭️ [保险销售排查] 笔记 {note_id} 规则已判为营销/硬广，跳过博主 {nickname or user_id} 主页请求以降低风控。"
+            )
+            return
+
+        # 4. Lightweight homepage profile + single list API call (~20 recent titles)
+        post_user = ((post_item or {}).get("note_card") or {}).get("user") or {}
+        user_xsec_token = (
+            user_info.get("xsec_token")
+            or post_user.get("xsec_token")
+            or note_detail.get("xsec_token")
+            or (post_item or {}).get("xsec_token")
+            or ""
+        )
+        bio_desc = ""
+        creator_nick = nickname
+        fetch_succeeded = False
+        await asyncio.sleep(round(random.uniform(1.2, 2.8), 2))
+        try:
+            creator_info = await self.xhs_client.get_creator_info(
+                user_id=user_id,
+                xsec_token=user_xsec_token,
+                xsec_source="pc_note",
+            )
+            if isinstance(creator_info, dict):
+                fetch_succeeded = True
+                basic = creator_info.get("basicInfo") or {}
+                bio_desc = str(basic.get("desc") or "").strip()
+                creator_nick = str(basic.get("nickname") or nickname).strip()
+        except FATAL_CRAWL_ERRORS:
+            raise
+        except RetryError as retry_err:
+            last_exc = retry_err.last_attempt.exception() if getattr(retry_err, "last_attempt", None) else None
+            if isinstance(last_exc, FATAL_CRAWL_ERRORS):
+                raise last_exc
+            utils.logger.warning(f"[保险销售排查] 获取作者主页简介失败 ({user_id}): {last_exc or retry_err}")
+        except Exception as e:
+            utils.logger.warning(f"[保险销售排查] 获取作者主页简介失败 ({user_id}): {e}")
+
+        hit_bio, bio_reason = match_obvious_insurance_sales_profile(nickname=creator_nick, bio_desc=bio_desc)
+        if hit_bio:
+            note_detail["creator_is_insurance_sales"] = 1
+            note_detail["creator_insurance_reason"] = bio_reason
+            await xhs_store.save_creator_insurance_profile(
+                user_id=user_id,
+                nickname=creator_nick,
+                bio_desc=bio_desc,
+                is_insurance_sales=1,
+                reason=bio_reason,
+                source="rule_profile",
+                checked_ts=now_ms,
+            )
+            utils.logger.info(f"🛡️ [保险销售排查] 简介直判命中: {creator_nick}({user_id}) -> {bio_reason}")
+            return
+
+        recent_titles: List[str] = []
+        await asyncio.sleep(round(random.uniform(0.8, 1.8), 2))
+        try:
+            notes_res = await self.xhs_client.get_notes_by_creator(
+                creator=user_id,
+                cursor="",
+                page_size=20,
+                xsec_token=user_xsec_token,
+                xsec_source="pc_note",
+            )
+            if isinstance(notes_res, dict):
+                fetch_succeeded = True
+            for item in ((notes_res or {}).get("notes") or [])[:20]:
+                t_val = str(item.get("display_title") or item.get("title") or "").strip()
+                if t_val:
+                    recent_titles.append(t_val)
+        except FATAL_CRAWL_ERRORS:
+            raise
+        except RetryError as retry_err:
+            last_exc = retry_err.last_attempt.exception() if getattr(retry_err, "last_attempt", None) else None
+            if isinstance(last_exc, FATAL_CRAWL_ERRORS):
+                raise last_exc
+            utils.logger.warning(f"[保险销售排查] 获取作者作品列表失败 ({user_id}): {last_exc or retry_err}")
+        except Exception as e:
+            utils.logger.warning(f"[保险销售排查] 获取作者作品列表失败 ({user_id}): {e}")
+
+        if bio_desc or recent_titles:
+            await xhs_store.save_creator_insurance_profile(
+                user_id=user_id,
+                nickname=creator_nick,
+                bio_desc=bio_desc,
+                recent_titles=recent_titles,
+                is_insurance_sales=-1,
+                reason="",
+                source="homepage_fetched",
+                checked_ts=now_ms,
+            )
+            utils.logger.info(
+                f"🕵️ [保险销售排查] 已采集作者 {creator_nick or user_id} 主页简介及最近 {len(recent_titles)} 条作品标题待本地模型分析。"
+            )
+        elif fetch_succeeded:
+            await xhs_store.save_creator_insurance_profile(
+                user_id=user_id,
+                nickname=creator_nick,
+                bio_desc="",
+                recent_titles=[],
+                is_insurance_sales=-1,
+                reason="",
+                source="homepage_empty",
+                checked_ts=now_ms,
+            )
+
+    @staticmethod
+    def _calc_human_delay(stage: str = "detail", base_sec: float = 8.0) -> float:
+        """Compute non-uniform human-like dwell delay to eliminate robotic periodic signatures."""
+        r = random.random()
+        if stage == "detail":
+            if r < 0.58:
+                val = random.uniform(4.2, 12.8)
+            elif r < 0.88:
+                val = random.uniform(12.8, 25.0)
+            else:
+                val = random.uniform(25.0, 42.0)
+        elif stage == "batch_pause":
+            if r < 0.78:
+                val = random.uniform(15.0, 38.0)
+            else:
+                val = random.uniform(38.0, 65.0)
+        elif stage == "page":
+            if r < 0.78:
+                val = random.uniform(10.0, 28.0)
+            else:
+                val = random.uniform(28.0, 48.0)
+        elif stage == "comment":
+            base = float(base_sec or 8.0)
+            low = max(3.5, base * 0.55)
+            high = max(low + 6.0, base * 2.35)
+            if r < 0.78:
+                val = random.uniform(low, high)
+            else:
+                val = random.uniform(high, high * 1.55)
+        else:
+            val = random.uniform(5.0, 18.0)
+        return round(val, 2)
 
     async def get_comments(self, note_id: str, xsec_token: str, semaphore: asyncio.Semaphore):
         """Get note comments with keyword filtering and quantity limitation"""
         async with semaphore:
-            utils.logger.info(f"[XiaoHongShuCrawler.get_comments] Begin get note id comments {note_id}")
-            # Use fixed crawling interval
-            crawl_interval = config.CRAWLER_MAX_SLEEP_SEC
-            await self.xhs_client.get_note_all_comments(
-                note_id=note_id,
-                xsec_token=xsec_token,
-                crawl_interval=crawl_interval,
-                callback=xhs_store.batch_update_xhs_note_comments,
-                max_count=config.CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES,
-            )
+            try:
+                utils.logger.info(f"[XiaoHongShuCrawler.get_comments] Begin get note id comments {note_id}")
+                base_interval = float(getattr(config, "CRAWLER_MAX_SLEEP_SEC", 8) or 8)
+                await self.xhs_client.get_note_all_comments(
+                    note_id=note_id,
+                    xsec_token=xsec_token,
+                    crawl_interval=base_interval,
+                    callback=xhs_store.batch_update_xhs_note_comments,
+                    max_count=config.CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES,
+                    single_page=bool(getattr(config, "MONITOR_MODE", False)),
+                )
+                post_sleep = self._calc_human_delay("comment", base_interval)
+                await asyncio.sleep(post_sleep)
+                utils.logger.info(f"[XiaoHongShuCrawler.get_comments] 拟人化随机等待 {post_sleep} 秒后继续 (评论区已抓: {note_id})")
+            except FATAL_CRAWL_ERRORS:
+                raise
+            except RetryError as retry_err:
+                last_exc = retry_err.last_attempt.exception() if getattr(retry_err, "last_attempt", None) else None
+                if isinstance(last_exc, FATAL_CRAWL_ERRORS):
+                    raise last_exc
+                utils.logger.error(f"[XiaoHongShuCrawler.get_comments] Failed to fetch comments for note {note_id}: {retry_err}")
+            except Exception as e:
+                utils.logger.error(f"[XiaoHongShuCrawler.get_comments] Failed to fetch comments for note {note_id}: {e}")
 
-            # Sleep after fetching comments
-            await asyncio.sleep(crawl_interval)
-            utils.logger.info(f"[XiaoHongShuCrawler.get_comments] Sleeping for {crawl_interval} seconds after fetching comments for note {note_id}")
+    async def _check_browser_slider_captcha(self, page: Optional[Page]) -> tuple[bool, str]:
+        """Inspect rendered DOM (excluding hidden/script text) to detect a genuine active slider captcha."""
+        if not page:
+            return False, ""
+        cur_url = getattr(page, "url", "") or ""
+        if is_xhs_verify_or_captcha_page(cur_url, ""):
+            return True, f"URL={cur_url[:80]}"
+
+        try:
+            dom_probe = await page.evaluate(
+                """() => {
+                    const selectors = [
+                        '[id*="captcha" i]',
+                        '[class*="captcha" i]',
+                        '[class*="verify-modal" i]',
+                        '[class*="slider-verify" i]',
+                        '.tiny-captcha',
+                        '.red-captcha'
+                    ];
+                    const isVisible = (el) => {
+                        if (!el) return false;
+                        const st = window.getComputedStyle(el);
+                        if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) {
+                            return false;
+                        }
+                        const rect = el.getBoundingClientRect();
+                        return rect.width > 80 && rect.height > 80;
+                    };
+                    for (const sel of selectors) {
+                        const nodes = document.querySelectorAll(sel);
+                        for (const el of nodes) {
+                            if (!isVisible(el)) continue;
+                            const txt = (el.innerText || '').trim();
+                            if (txt.includes('验证') || txt.includes('滑块') || txt.includes('滑动') || txt.includes('拼图')) {
+                                return { hit: true, selector: sel, text: txt.slice(0, 60) };
+                            }
+                        }
+                    }
+                    const bodyText = (document.body && document.body.innerText) ? document.body.innerText : '';
+                    const explicitPhrases = ['请通过安全验证', '请完成安全验证', '向右滑动填充拼图', '拖动下方滑块'];
+                    for (const p of explicitPhrases) {
+                        if (bodyText.includes(p)) {
+                            return { hit: true, selector: 'body.innerText', text: p };
+                        }
+                    }
+                    return { hit: false, selector: '', text: '' };
+                }"""
+            )
+            if isinstance(dom_probe, dict) and dom_probe.get("hit"):
+                return True, f"selector={dom_probe.get('selector')}, text={dom_probe.get('text')}"
+        except Exception as e:
+            utils.logger.debug(f"[XiaoHongShuCrawler] DOM captcha probe skipped: {e}")
+        return False, ""
+
+    async def _extract_browser_env(self) -> Dict[str, str]:
+        """Extract real browser UA, platform, and localStorage b1 from the active CDP page."""
+        env = {"ua": self.user_agent, "platform": "", "b1": ""}
+        if getattr(self, "context_page", None):
+            try:
+                info = await self.context_page.evaluate(
+                    """() => ({
+                        ua: navigator.userAgent || '',
+                        platform: (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '',
+                        b1: (window.localStorage && window.localStorage.getItem('b1')) || ''
+                    })"""
+                )
+                if isinstance(info, dict):
+                    env["ua"] = (info.get("ua") or "").strip() or self.user_agent
+                    env["platform"] = (info.get("platform") or "").strip()
+                    env["b1"] = (info.get("b1") or "").strip()
+            except Exception as e:
+                utils.logger.debug(f"[XiaoHongShuCrawler] Unable to inspect browser env via evaluate: {e}")
+        return env
+
+    async def _build_aligned_browser_headers(self, browser_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        """Align HTTP client User-Agent & Client Hints with the live browser context."""
+        env = browser_env if browser_env is not None else await self._extract_browser_env()
+        ua = env.get("ua") or self.user_agent
+        self.user_agent = ua
+        detected_platform = env.get("platform") or ""
+
+        if "Win" in detected_platform or "Windows" in ua:
+            platform_hint = '"Windows"'
+        elif "Linux" in detected_platform or "Linux" in ua:
+            platform_hint = '"Linux"'
+        elif "Mac" in detected_platform or "Macintosh" in ua:
+            platform_hint = '"macOS"'
+        else:
+            platform_hint = '"macOS"' if "Macintosh" in ua else '"Windows"'
+
+        chrome_major = "137"
+        m = re.search(r"Chrome/(\d+)", ua)
+        if m:
+            chrome_major = m.group(1)
+        sec_ch_ua = f'"Chromium";v="{chrome_major}", "Google Chrome";v="{chrome_major}", "Not/A)Brand";v="24"'
+
+        b1_status = f"len={len(env.get('b1', ''))}" if env.get("b1") else "fallback"
+        utils.logger.info(
+            f"[XiaoHongShuCrawler] 已对齐真实浏览器指纹与签名上下文: platform={platform_hint}, chrome_major={chrome_major}, b1={b1_status}, ua={ua}"
+        )
+        return {
+            "accept": "application/json, text/plain, */*",
+            "accept-language": "zh-CN,zh;q=0.9",
+            "cache-control": "no-cache",
+            "content-type": "application/json;charset=UTF-8",
+            "origin": self.index_url,
+            "pragma": "no-cache",
+            "priority": "u=1, i",
+            "referer": f"{self.index_url}/",
+            "sec-ch-ua": sec_ch_ua,
+            "sec-ch-ua-mobile": "?0",
+            "sec-ch-ua-platform": platform_hint,
+            "sec-fetch-dest": "empty",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-site": "same-site",
+            "user-agent": ua,
+        }
 
     async def create_xhs_client(self, httpx_proxy: Optional[str]) -> XiaoHongShuClient:
         """Create Xiaohongshu client"""
@@ -445,29 +1250,20 @@ class XiaoHongShuCrawler(AbstractCrawler):
             self.browser_context,
             urls=self.cookie_urls,
         )
+        browser_env = await self._extract_browser_env()
+        headers = await self._build_aligned_browser_headers(browser_env)
+        headers["Cookie"] = cookie_str
         xhs_client_obj = XiaoHongShuClient(
             proxy=httpx_proxy,
-            headers={
-                "accept": "application/json, text/plain, */*",
-                "accept-language": "zh-CN,zh;q=0.9",
-                "cache-control": "no-cache",
-                "content-type": "application/json;charset=UTF-8",
-                "origin": self.index_url,
-                "pragma": "no-cache",
-                "priority": "u=1, i",
-                "referer": f"{self.index_url}/",
-                "sec-ch-ua": '"Chromium";v="136", "Google Chrome";v="136", "Not.A/Brand";v="99"',
-                "sec-ch-ua-mobile": "?0",
-                "sec-ch-ua-platform": '"Windows"',
-                "sec-fetch-dest": "empty",
-                "sec-fetch-mode": "cors",
-                "sec-fetch-site": "same-site",
-                "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
-                "Cookie": cookie_str,
-            },
+            headers=headers,
             playwright_page=self.context_page,
             cookie_dict=cookie_dict,
             proxy_ip_pool=self.ip_proxy_pool,  # Pass proxy pool for automatic refresh
+            browser_b1=browser_env.get("b1", ""),
+            platform_hint=browser_env.get("platform", ""),
+        )
+        utils.logger.info(
+            f"[XiaoHongShuCrawler.create_xhs_client] 浏览器 Cookie 摘要: [{xhs_client_obj._mask_cookie_summary()}]"
         )
         return xhs_client_obj
 
@@ -493,12 +1289,16 @@ class XiaoHongShuCrawler(AbstractCrawler):
                     "width": 1920,
                     "height": 1080
                 },
-                user_agent=user_agent,
+                user_agent=user_agent
             )
             return browser_context
         else:
             browser = await chromium.launch(headless=headless, proxy=playwright_proxy)  # type: ignore
-            browser_context = await browser.new_context(viewport={"width": 1920, "height": 1080}, user_agent=user_agent)
+            self.browser = browser
+            browser_context = await browser.new_context(
+                viewport={"width": 1920, "height": 1080},
+                user_agent=user_agent
+            )
             return browser_context
 
     async def launch_browser_with_cdp(
@@ -525,19 +1325,45 @@ class XiaoHongShuCrawler(AbstractCrawler):
             return browser_context
 
         except Exception as e:
+            if getattr(config, "CDP_CONNECT_EXISTING", False):
+                utils.logger.error(
+                    f"[XiaoHongShuCrawler] CDP 浏览器连接失败 (端口 {getattr(config, 'CDP_DEBUG_PORT', 9223)}): {e}。"
+                    f"已禁止静默降级到空白目录 ({config.USER_DATA_DIR % config.PLATFORM}) 以防造成假性掉登录！"
+                    "请检查并确保 Chrome 调试窗口正在运行 (./start_cdp.sh)。"
+                )
+                raise
             utils.logger.error(f"[XiaoHongShuCrawler] CDP mode launch failed, falling back to standard mode: {e}")
-            # Fall back to standard mode
+            try:
+                if self.cdp_manager:
+                    await self.cdp_manager.cleanup(force=True)
+            except Exception:
+                pass
+            self.cdp_manager = None
             chromium = playwright.chromium
             return await self.launch_browser(chromium, playwright_proxy, user_agent, headless)
 
     async def close(self):
-        """Close browser context"""
-        # Special handling if using CDP mode
+        """Close browser context cleanly and idempotently."""
         if self.cdp_manager:
-            await self.cdp_manager.cleanup()
+            await self.cdp_manager.cleanup(force=True)
             self.cdp_manager = None
+            self.browser_context = None
         else:
-            await self.browser_context.close()
+            if self.browser_context:
+                try:
+                    await self.browser_context.close()
+                except Exception as e:
+                    if "closed" not in str(e).lower():
+                        utils.logger.debug(f"[XiaoHongShuCrawler.close] Context close error: {e}")
+                finally:
+                    self.browser_context = None
+            if getattr(self, "browser", None):
+                try:
+                    await self.browser.close()
+                except Exception:
+                    pass
+                finally:
+                    self.browser = None
         utils.logger.info("[XiaoHongShuCrawler.close] Browser context closed ...")
 
     async def get_notice_media(self, note_detail: Dict):

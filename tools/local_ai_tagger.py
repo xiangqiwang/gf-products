@@ -1,0 +1,2541 @@
+# -*- coding: utf-8 -*-
+"""
+Local Ollama-based serial text cleaning & real-user-voice detection utility.
+
+Designed specifically for resource-constrained Apple Silicon Macs (e.g. 8GB M2):
+1. Enforces global linear serial inference via an asyncio.Lock (one request at a time).
+2. Always sends `"think": false` and structured JSON schema `"format"` to disable
+   reasoning chain overhead on Qwen3/Qwen3.5 models.
+3. Separates post evaluation from comment evaluation so ad spam in comments cannot
+   contaminate post-level intent classification, and skips comment inference entirely
+   when a note has no comments.
+4. Logs system free/available RAM, Ollama RSS, and Swap delta before/during/after each
+   batch so memory pressure or swap thrashing is immediately visible in logs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+
+import httpx
+
+from tools import utils
+
+DEFAULT_AI_MODEL = os.getenv("LOCAL_AI_MODEL", "qwen3.5:2b-q4_K_M")
+DEFAULT_OLLAMA_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+DEFAULT_KEEP_ALIVE = os.getenv("LOCAL_AI_KEEP_ALIVE", "30s")
+
+SUPPORTED_AI_MODELS: List[Dict[str, Any]] = [
+    {
+        "name": "qwen3.5:2b-q4_K_M",
+        "label": "qwen3.5:2b-q4_K_M (默认 · 更高准确度约1.9GB)",
+        "mem_hint": "约 1.9GB 内存",
+        "is_default": True,
+    },
+    {
+        "name": "qwen3.5:0.8b-q8_0",
+        "label": "qwen3.5:0.8b-q8_0 (轻量高速 · 超低内存约1GB)",
+        "mem_hint": "约 1.0GB 内存",
+        "is_default": False,
+    },
+]
+
+
+async def list_available_ai_models(base_url: str = DEFAULT_OLLAMA_URL) -> Dict[str, Any]:
+    """Return curated supported AI models merged with locally installed Ollama models."""
+    installed_names: List[str] = []
+    ollama_reachable = False
+    clean_url = (base_url or DEFAULT_OLLAMA_URL).rstrip("/")
+    try:
+        is_loopback = ("127.0.0.1" in clean_url) or ("localhost" in clean_url)
+        async with httpx.AsyncClient(timeout=1.5, trust_env=not is_loopback) as client:
+            resp = await client.get(f"{clean_url}/api/tags")
+            if resp.status_code == 200:
+                ollama_reachable = True
+                data = resp.json() or {}
+                for m in data.get("models") or []:
+                    m_name = str(m.get("name") or m.get("model") or "").strip()
+                    if m_name and m_name not in installed_names:
+                        installed_names.append(m_name)
+    except Exception:
+        ollama_reachable = False
+
+    models_out: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for preset in SUPPORTED_AI_MODELS:
+        name = preset["name"]
+        seen.add(name)
+        is_inst = name in installed_names
+        models_out.append({
+            **preset,
+            "installed": is_inst,
+            "source": "preset",
+        })
+
+    for extra_name in installed_names:
+        if extra_name not in seen:
+            seen.add(extra_name)
+            models_out.append({
+                "name": extra_name,
+                "label": f"{extra_name} (本地已安装)",
+                "mem_hint": "本地自定义模型",
+                "is_default": False,
+                "installed": True,
+                "source": "ollama",
+            })
+
+    return {
+        "default_model": DEFAULT_AI_MODEL,
+        "ollama_reachable": ollama_reachable,
+        "models": models_out,
+    }
+
+# Global serialization lock: guarantees strictly linear single-request local LLM execution
+_GLOBAL_AI_LOCK = asyncio.Lock()
+
+INSURANCE_TYPES: Tuple[str, ...] = (
+    "健康险",
+    "意外险",
+    "医疗险",
+    "寿险",
+    "投资保险",
+    "宠物险",
+    "财产险",
+    "车险",
+)
+INSURANCE_TYPE_ENUM_CHOICES: List[str] = list(INSURANCE_TYPES) + ["非保险", "未明确"]
+
+POST_SYSTEM_PROMPT = """请结合【标题 + 正文】整体判断小红书博主发这篇帖子的真实意图，并判定其所属保险类型。
+一、category 核心区分标准是“谁要找人帮忙买/比较 vs 谁提供服务赚钱/科普推广”：
+1. "消费者求服务或提问"（真实用户/买家）：
+   - 博主自己或家人有需求/困惑，发帖找人帮忙、求推荐、询问几款产品怎么选或二选一对比（如“求推荐猫咪保险”“车险续保求推荐”“求靠谱的保险经纪人”“求推荐乳腺癌复发险，选赔付型还是报销型”“三井住友买心享或优享”“安徽惠民保如何？众安如何？”“求相似背景分享经验”“推荐中老年人医疗险！真实需求”）。
+   - 注意以下情况**依然属于真实买家**：① 只要【标题】写了“求推荐/求助/续保求推荐/怎么买”，即便【正文】只写了普通标签/词（如“保险 #车险 #保险”）或正文为空，也**必须**判为真实买家；② 列举多款保险产品名或二选一提问对比优缺点；③ 为自己买保险而找业务员/经纪人/限制回复规矩（如“求靠谱的保险经纪人”“自荐请先说明产品，直接让+联系的勿扰”“打广告别来”）；④ 先交代曾买过某保险并急需换购/补配更稳妥的产品。
+   - 这类博主是【花钱找别人帮忙或想买产品】，不是自己接单或卖货！
+2. "供方接单或营销推广"（商家/兼职/代理/推广）：
+   - 博主提供服务帮别人干活赚钱、明码标价、求兼职接单、招同行/招兼职、推销商品/保险方案或商业引流，特征如“接单啦”“可接”“求兼职”“30元/次”“欢迎私信”“保险方案/办卡送险”“发行驶证给我”“免费给你核算报价”“算个报价”。
+   - 就算博主先聊个人故事/感悟或说“我也纠结过”，只要后文推销具体产品卖点、招揽客户或让别人发资料/行驶证给自己核算报价，一律算此项！
+3. "纯观点讨论"：纯粹分享个人已买经历感受、理赔吐槽泄愤或科普观点，标题与正文**都没有“请问买哪款/求推荐/求助/怎么买/选A还是B/找靠谱经纪人”等求购提问**；只要【标题】里写了“求推荐/求助”，哪怕正文只写 `#车险 #保险` 等话题标签，也绝不能判为纯观点讨论。
+
+二、insurance_type 必须从以下枚举中选最贴合帖子内容的一项：
+- "车险"：交强险、商业车险、车损险、三者险、新能源车险、车辆续保/报价
+- "医疗险"：百万医疗险、中高端医疗、免健告医疗、防癌医疗、惠民保、门急诊/住院报销
+- "健康险"：重疾险、防癌险（给付型）、癌症复发险、护理险、税优健康险等疾病保障
+- "意外险"：个人/少儿/老人意外险、团体意外险、学平险、旅游出行意外险
+- "寿险"：定期寿险、纯保障型终身寿险、人寿保险（分红/增额/年金归投资保险）
+- "投资保险"：年金险、储蓄险、分红险、增额终身寿、万能险、教育金、养老年金、投连险
+- "宠物险"：宠物医疗险、宠物保险、猫狗保险、爱宠保障卡
+- "财产险"：家财险、房屋/租房保险、火灾盗抢财产险、企财险、货运险、雇主/公众责任险（不含车险）
+- "非保险"：明显与保险无关的内容（如上门喂猫兼职/求助、房产租售等）
+- "未明确"：涉及保险但未指明具体险种"""
+
+POST_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
+    {
+        "role": "user",
+        "content": "博主昵称：塞西\n标题：求闵行上门喂猫（已找到!）\n正文：要回老家，需要有人一周两次看猫铲屎，我自带猫粮猫砂。",
+    },
+    {
+        "role": "assistant",
+        "content": '{"author_goal":"博主回老家，自己家养猫需要花钱请别人来帮忙喂猫","category":"消费者求服务或提问","insurance_type":"非保险"}',
+    },
+    {
+        "role": "user",
+        "content": "博主昵称：momo\n标题：求推荐｜百万医疗险，重疾险或者意外险\n正文：父母年纪大了想给他们买保险，有三高，有没有专业人士推荐一下？",
+    },
+    {
+        "role": "assistant",
+        "content": '{"author_goal":"博主想为父母购买保险，发布自身需求寻求产品与专业推荐","category":"消费者求服务或提问","insurance_type":"医疗险"}',
+    },
+    {
+        "role": "user",
+        "content": "博主昵称：🐟🐂🐺\n标题：求相似背景的哥姐分享经验\n正文：我看多数帖子建议购买百万医疗险+意外险，具体应该买哪款好？妈妈有妇科病爸爸有心脑血管病，应该买什么比较好？安徽惠民保如何？众安百万医疗险如何？好医保长期医疗版如何？",
+    },
+    {
+        "role": "assistant",
+        "content": '{"author_goal":"博主帮患病父母选百万医疗险，列举多款产品求比较和购买建议，属真实买家求助","category":"消费者求服务或提问","insurance_type":"医疗险"}',
+    },
+    {
+        "role": "user",
+        "content": "博主昵称：兔兔吐吐吐\n标题：求推荐乳腺癌复发险，请问大家是选的赔付型还是报销型？\n正文：求推荐乳腺癌复发险，请问大家是选的赔付型还是报销型？#求助贴 #请大家帮忙看看",
+    },
+    {
+        "role": "assistant",
+        "content": '{"author_goal":"博主为自己求推荐复发险并询问赔付型与报销型二选一建议，属真实买家求购","category":"消费者求服务或提问","insurance_type":"健康险"}',
+    },
+    {
+        "role": "user",
+        "content": "博主昵称：🐈\n标题：医疗险\n正文：求推荐，自荐请先说明产品，直接让+联系的勿扰",
+    },
+    {
+        "role": "assistant",
+        "content": '{"author_goal":"博主想买医疗险求推荐并要求自荐的销售先亮明产品，属真实买家而非招工","category":"消费者求服务或提问","insurance_type":"医疗险"}',
+    },
+    {
+        "role": "user",
+        "content": "博主昵称：可乐妈\n标题：上海上门喂养接单中～\n正文：自己养一只猫，想做兼职赚点零花，有喂猫经验，各位老板来找我！",
+    },
+    {
+        "role": "assistant",
+        "content": '{"author_goal":"博主想做兼职接单帮别人喂猫赚钱，招揽老板下单","category":"供方接单或营销推广","insurance_type":"非保险"}',
+    },
+    {
+        "role": "user",
+        "content": "博主昵称：陈同学\n标题：上海大学上门喂猫\n正文：有没有人来帮我喂一下猫呀，给猫铲粑粑换水，顺便喂点鱼粮。",
+    },
+    {
+        "role": "assistant",
+        "content": '{"author_goal":"博主询问有没有人能来帮自己喂猫喂鱼，是找人帮忙","category":"消费者求服务或提问","insurance_type":"非保险"}',
+    },
+    {
+        "role": "user",
+        "content": "博主昵称：车险小哥\n标题：开车久了，才懂车险真正的意义\n正文：做车险14年，帮你搭配合理险种。车险到期可以发行驶证给我，免费给你核算报价。",
+    },
+    {
+        "role": "assistant",
+        "content": '{"author_goal":"博主以经验科普铺垫并让用户发行驶证给自己核算车险报价，属商业获客引流","category":"供方接单或营销推广","insurance_type":"车险"}',
+    },
+    {
+        "role": "user",
+        "content": "博主昵称：阿凯\n标题：少儿保险求推荐\n正文：保险#少儿险 #医疗险",
+    },
+    {
+        "role": "assistant",
+        "content": '{"author_goal":"虽然正文只有话题标签，但标题明确写求推荐，属真实消费者求购买建议","category":"消费者求服务或提问","insurance_type":"医疗险"}',
+    },
+    {
+        "role": "user",
+        "content": "博主昵称：薯条妈妈\n标题：哪款快返年金性价比高，求贴出计划书\n正文：给孩子看教育金和储蓄险，#年金险 #储蓄险",
+    },
+    {
+        "role": "assistant",
+        "content": '{"author_goal":"博主求推荐快返年金与储蓄险方案，属真实消费者求助","category":"消费者求服务或提问","insurance_type":"投资保险"}',
+    },
+]
+
+POST_JSON_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "author_goal": {"type": "string"},
+        "category": {"type": "string", "enum": ["消费者求服务或提问", "供方接单或营销推广", "纯观点讨论"]},
+        "insurance_type": {"type": "string", "enum": INSURANCE_TYPE_ENUM_CHOICES},
+    },
+    "required": ["author_goal", "category", "insurance_type"],
+}
+
+COMMENT_SYSTEM_PROMPT = """请极其严格地判断【第三方评论区】是否存在【真实的普通消费者/潜在客户本人发出的购买/询价需求】，并识别所属保险类型。先用25字以内简述评论内容（summary），再回答四个字段：
+1. has_ad_or_sitter_or_job_spam (bool)：评论里是否包含“同行/销售/兼职/广告”或“给发帖人出主意、推销产品、反问核保/问人数车型或晒已购经验的人”？
+   - 包括但不限于：同行接单报价、经纪人自荐或科普、在求助帖下回复“各家都可报/可以报价/我这能出/可接/发行驶证/私信报价”抢单、对楼主反问“多少人呢/在哪个城市/买了吗”试探抢单、用安利话术推销具体产品（“要不要看看XX、75折、一年284元、保额2.5万、团体意外险可以的、赔付快不扯皮”）、反问病情指标或晒已购经验。
+2. has_real_customer_inquiry (bool)：排除上述所有角色后，评论里是否真的有【正在想买的普通消费者】在用**第一人称**表达“本人或自己家里想买、想约、求推荐、询价、有顾虑求助”？
+   - 必须看到明确购买/咨询意向（如“我也想买/同求推荐/多少钱一年/我也有结节能买吗/过年什么价格/求链接/拼一个”）才填 true！
+   - 凡是“帮发帖人推荐产品、声称可以报价、反问楼主人数/情况、**仅感叹已花多少钱/抱怨保费太贵（如‘花了快4千天塌了’）但没问买哪款或求报价**”的评论，一律填 false！
+3. real_customer_indices (整数数组)：仅列出确实在“自己求购/本人询价”的真实客户编号（如 [2, 3]）；其余答疑、推荐、报价抢单、销售、纯吐槽感叹、晒单与水评全排除；无真实买家必须填 []。
+4. insurance_type (枚举)：优先根据真实客户评论（或无真实客户时结合原帖话题）判断所属保险类型（健康险/意外险/医疗险/寿险/投资保险/宠物险/财产险/车险/非保险/未明确），不要被不相关的推销广告带偏。"""
+
+COMM_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
+    {
+        "role": "user",
+        "content": "原帖性质：供方接单或招工帖\n原帖标题：上海上门喂猫明码标价\n评论内容：\n1. 方糖: 过年什么价格",
+    },
+    {
+        "role": "assistant",
+        "content": '{"summary":"1号是真实客户询问过年上门价格","has_ad_or_sitter_or_job_spam":false,"has_real_customer_inquiry":true,"real_customer_indices":[1],"insurance_type":"非保险"}',
+    },
+    {
+        "role": "user",
+        "content": "原帖性质：供方接单或招工帖\n原帖标题：前滩附近宠物照看接单\n评论内容：\n1. 䒕爺叔（接🥚中）: 上海本地人上门35/次，有需要的dd",
+    },
+    {
+        "role": "assistant",
+        "content": '{"summary":"1号是同行宠托师报价抢单，无真实客户","has_ad_or_sitter_or_job_spam":true,"has_real_customer_inquiry":false,"real_customer_indices":[],"insurance_type":"非保险"}',
+    },
+    {
+        "role": "user",
+        "content": "原帖性质：供方接单或招工帖\n原帖标题：周末晒太阳聊天贴\n评论内容：\n1. 倾梦: 蹲一个麻将搭子\n2. 大龙: 小喵书·上海宠物互助群",
+    },
+    {
+        "role": "assistant",
+        "content": '{"summary":"1号约麻将，2号发宠物群广告，均无客户询价","has_ad_or_sitter_or_job_spam":true,"has_real_customer_inquiry":false,"real_customer_indices":[],"insurance_type":"非保险"}',
+    },
+    {
+        "role": "user",
+        "content": "原帖性质：供方接单或招工帖\n原帖标题：全网百万医疗险测评对比\n评论内容：\n1. 同行小陈: 我也能出方案对比私信我\n2. 路人A: 请问30岁一年保费多少\n3. 路人B: 有甲状腺结节能买吗",
+    },
+    {
+        "role": "assistant",
+        "content": '{"summary":"1号是同行发广告抢单，2号和3号是真实客户询问保费与核保条件","has_ad_or_sitter_or_job_spam":true,"has_real_customer_inquiry":true,"real_customer_indices":[2,3],"insurance_type":"医疗险"}',
+    },
+    {
+        "role": "user",
+        "content": "原帖性质：消费者求助帖\n原帖标题：车险续保求推荐\n评论内容：\n1. 心家: 各家都可报\n2. 小王: 我这有渠道能出单\n3. 李帅: 买了吗，可以报价",
+    },
+    {
+        "role": "assistant",
+        "content": '{"summary":"1-3号都是销售/代理表示自己可以报价出单抢客，并非本人想买车险的真实客户","has_ad_or_sitter_or_job_spam":true,"has_real_customer_inquiry":false,"real_customer_indices":[],"insurance_type":"车险"}',
+    },
+    {
+        "role": "user",
+        "content": "原帖性质：消费者求助帖\n原帖标题：给员工买意外险\n评论内容：\n1. 沛富保乐君: 团体意外险可以的\n2. 蓉城护身符: 多少人呢\n3. 无糖可乐: 要不要看看平安的爱宠保障卡 2.0、基础版75折，一年284元保额2.5万，赔付快",
+    },
+    {
+        "role": "assistant",
+        "content": '{"summary":"1-3号分别是顾问推介险种、反问人数试探抢单及报价折扣推销产品，均非自己想买的真实客户","has_ad_or_sitter_or_job_spam":true,"has_real_customer_inquiry":false,"real_customer_indices":[],"insurance_type":"意外险"}',
+    },
+    {
+        "role": "user",
+        "content": "原帖性质：纯观点讨论帖\n原帖标题：这个月比油价更棘手的是车险\n评论内容：\n1. 许林溪: 这个月刚开始就花了快4千，天塌了",
+    },
+    {
+        "role": "assistant",
+        "content": '{"summary":"1号车主只是感叹本月开销大，没有问怎么买或求推荐的购买需求","has_ad_or_sitter_or_job_spam":false,"has_real_customer_inquiry":false,"real_customer_indices":[],"insurance_type":"车险"}',
+    },
+    {
+        "role": "user",
+        "content": "原帖性质：消费者求助帖\n原帖标题：求推荐｜百万医疗险，重疾险或者意外险\n评论内容：\n1. 路人甲: 有没有住院史，？\n2. 财神爷的继承人: 有预算就上免健告医疗险，这估计是很难买到商业险……",
+    },
+    {
+        "role": "assistant",
+        "content": '{"summary":"1号反问发帖人住院史属答疑排查，2号分析免健告购买难度，均非本人想买产品的真实消费者","has_ad_or_sitter_or_job_spam":true,"has_real_customer_inquiry":false,"real_customer_indices":[],"insurance_type":"医疗险"}',
+    },
+    {
+        "role": "user",
+        "content": "原帖性质：消费者求助帖\n原帖标题：求推荐｜给父母买百万医疗险怎么选\n评论内容：\n1. 小李: 同问！我爸62岁也有三高，请问一年保费大概多少钱，在哪买",
+    },
+    {
+        "role": "assistant",
+        "content": '{"summary":"1号是真实消费者跟帖表达父母投保询价需求","has_ad_or_sitter_or_job_spam":false,"has_real_customer_inquiry":true,"real_customer_indices":[1],"insurance_type":"医疗险"}',
+    },
+    {
+        "role": "user",
+        "content": "原帖性质：消费者求助帖\n原帖标题：求推荐靠谱百万医疗险怎么买\n评论内容：\n1. 热心网友甲: 优先买保证续保20年的，比如星相守\n2. 路人丙: 同问，我爸60岁也有三高能买哪款，一年多少钱",
+    },
+    {
+        "role": "assistant",
+        "content": '{"summary":"1号在给博主推荐产品不属于客户，2号是真实消费者表达自身父母投保询价需求","has_ad_or_sitter_or_job_spam":true,"has_real_customer_inquiry":true,"real_customer_indices":[2],"insurance_type":"医疗险"}',
+    },
+    {
+        "role": "user",
+        "content": "原帖性质：消费者求助帖\n原帖标题：春节急找人上门喂猫\n评论内容：\n1. 助手君: 可以在集光小程序发布找人\n2. 一只程: 我在二期住我可以接\n3. 五零一次: 经验丰富50一次",
+    },
+    {
+        "role": "assistant",
+        "content": '{"summary":"1号是小程序推广，2号和3号是兼职服务者自荐抢单，无消费者需求","has_ad_or_sitter_or_job_spam":true,"has_real_customer_inquiry":false,"real_customer_indices":[],"insurance_type":"非保险"}',
+    },
+]
+
+COMM_JSON_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "has_ad_or_sitter_or_job_spam": {"type": "boolean"},
+        "has_real_customer_inquiry": {"type": "boolean"},
+        "real_customer_indices": {
+            "type": "array",
+            "items": {"type": "integer"},
+        },
+        "insurance_type": {"type": "string", "enum": INSURANCE_TYPE_ENUM_CHOICES},
+    },
+    "required": [
+        "summary",
+        "has_ad_or_sitter_or_job_spam",
+        "has_real_customer_inquiry",
+        "real_customer_indices",
+        "insurance_type",
+    ],
+}
+
+INSURANCE_CACHE_TTL_SALES_MS = 30 * 24 * 3600 * 1000
+INSURANCE_CACHE_TTL_NON_SALES_MS = 7 * 24 * 3600 * 1000
+
+OBVIOUS_INSURANCE_SALES_KEYWORDS = (
+    "保险经纪",
+    "保险代理",
+    "保险顾问",
+    "保险规划师",
+    "规划师",
+    "风险管理师",
+    "保单规划",
+    "保单托管",
+    "保单整理",
+    "理赔顾问",
+    "理赔规划",
+    "家庭保障规划",
+    "全险规划",
+    "核保顾问",
+    "保险团队招募",
+    "招募保险",
+    "保险科普",
+    "保保笔记",
+    "保咨询",
+    "保险人",
+    "理赔实录",
+    "保二代",
+    "销冠",
+    "说险",
+    "配险",
+    "聊险",
+    "讲险",
+    "选险",
+    "懂险",
+    "险同学",
+    "保同学",
+    "保笔记",
+    "保藏笔记",
+    "历险记",
+    "探保",
+    "说保",
+    "聊保",
+    "明亚",
+    "大童",
+    "永达理",
+    "永达",
+    "慧择",
+    "泛华",
+    "手回",
+    "水滴经纪",
+    "mdrt",
+    "百万圆桌",
+    "平安人寿",
+    "平安产险",
+    "友邦保险",
+    "友邦aia",
+    "友邦",
+    "中国人寿",
+    "太平洋保险",
+    "太平洋人寿",
+    "泰康人寿",
+    "新华保险",
+    "新华人寿",
+    "阳光人寿",
+    "中宏保险",
+    "招商信诺",
+    "复星保德信",
+    "众安在线",
+    "众安保险",
+    "众安尊享",
+    "直属代理",
+    "直屬代理",
+)
+
+OBVIOUS_COMMENTER_ONLY_NICK_KEYWORDS = (
+    "风险管理",
+)
+
+OBVIOUS_SALES_COMMENT_KEYWORDS = (
+    "我是经纪人",
+    "我是保险经纪",
+    "经纪人举手",
+    "直属代理人",
+    "直屬代理人",
+    "干经纪人",
+    "做经纪人",
+    "需要有经纪人",
+    "找当地保险经纪人",
+    "找经纪人帮你",
+    "经纪人帮你",
+    "风险管理师",
+    "人工预核保",
+    "核保结论",
+    "发过来先做",
+    "发我看看",
+    "帮您看",
+    "帮你配",
+    "帮你算",
+    "一对一方案",
+    "欢迎光顾我的主页",
+    "看我主页",
+    "欢迎私信",
+    "私信我",
+    "可以私信",
+    "可接单",
+    "接单啦",
+    "接单中",
+    "线下咨询",
+    "小程序发布",
+    "婆婆卖保险",
+    "有预算就上",
+    "没有就选",
+    "方向是对的",
+    "基本进不去",
+    "买易核版",
+    "买线上的",
+    "优先配",
+    "优先考虑",
+    "重点补充",
+    "先确认你",
+    "你父母",
+    "你爸",
+    "你这边",
+    "您这边",
+    "你提到的",
+    "你说的",
+    "我的建议是",
+    "具体什么问题",
+    "各家都可报",
+    "各家都能报",
+    "各家可报",
+    "各家可出",
+    "多家可报",
+    "多家都能报",
+    "车险可报",
+    "车险都可报",
+    "车险都能报",
+    "我这可报",
+    "我这边可报",
+    "我这能报",
+    "我这可出",
+    "我这能出",
+    "可出单",
+    "可以出单",
+    "帮你报价",
+    "帮你报个价",
+    "给你报价",
+    "给你报个价",
+    "给你算个价",
+    "可以报价",
+    "可报价",
+    "核算报价",
+    "我来报价",
+    "加我报价",
+    "发我报价",
+    "发行驶证",
+    "报个车牌",
+    "报价找我",
+    "买车险找我",
+)
+
+INSURANCE_SIGNAL_KEYWORDS = (
+    "保险",
+    "车险",
+    "交强险",
+    "三者险",
+    "车损险",
+    "健康险",
+    "宠物险",
+    "财产险",
+    "重疾",
+    "百万医疗",
+    "医疗险",
+    "意外险",
+    "学平险",
+    "惠民保",
+    "防癌",
+    "复发险",
+    "年金",
+    "增额",
+    "寿险",
+    "储蓄险",
+    "分红险",
+    "教育金",
+    "养老金",
+    "保单",
+    "投保",
+    "核保",
+    "理赔",
+    "保费",
+    "退保",
+    "续保",
+    "免赔",
+    "经纪",
+    "代理",
+    "规划",
+    "险种",
+    "保障",
+    "医保",
+    "社保",
+    "平安",
+    "人保",
+    "太保",
+    "太平洋",
+    "国寿",
+    "众安",
+    "友邦",
+    "aia",
+    "mdrt",
+    "明亚",
+    "大童",
+)
+
+INSURANCE_CREATOR_SYSTEM_PROMPT = """请根据小红书博主的“昵称 + 主页简介 + 近期作品标题列表”，判断该博主是否为【保险销售人员/保险代理人/保险经纪/保险商业引流号】：
+1. 返回 is_insurance_sales=true（保险销售人员）：
+   - 昵称或简介明示保险从业、经纪人、顾问、保单规划/整理、团队招募或保险机构；
+   - 或近期作品列表中有多篇聚焦保险科普测评、险种对比（重疾险/医疗险/年金险/增额终身寿/学平险）、保费测算、理赔案例引流、投保方案推荐，即便昵称看似普通宝妈/生活号，本质是高频输出保险内容获客。
+2. 返回 is_insurance_sales=false（非保险销售/普通个人用户）：
+   - 近期作品以日常生活、育儿、工作、宠物、美食旅游等非保险内容为主，仅有 0~2 篇站在消费者本人立场提问、抱怨或维权自己买的保单。"""
+
+INSURANCE_CREATOR_FEW_SHOTS: List[Dict[str, str]] = [
+    {
+        "role": "user",
+        "content": (
+            "博主昵称：小鹿妈妈在沪上\n"
+            "主页简介：85后二胎妈妈，分享家庭日常与科学保障配置\n"
+            "近期作品标题(10篇)：\n"
+            "1. 30岁女性重疾险千万别乱买，一文讲透坑点\n"
+            "2. 百万医疗险怎么选？横向对比这4款\n"
+            "3. 给孩子存教育金：增额终身寿 vs 年金险\n"
+            "4. 肺结节还能投保吗？核保攻略看这篇\n"
+            "5. 周末带娃去公园野餐啦\n"
+            "6. 帮客户梳理保单：每年省下5000保费\n"
+            "7. 甲状腺结节买重疾险理赔案例\n"
+            "8. 家庭保单年缴1万怎么配？私信领方案"
+        ),
+    },
+    {
+        "role": "assistant",
+        "content": '{"profile_summary":"虽有少量生活帖，但近期高频发布重疾/医疗/年金测评、核保与帮客户配保单私信引流，属伪装生活号的保险销售","is_insurance_sales":true}',
+    },
+    {
+        "role": "user",
+        "content": (
+            "博主昵称：阿宇不加班\n"
+            "主页简介：上海前端工程师 | 养了两只橘猫\n"
+            "近期作品标题(8篇)：\n"
+            "1. 浦东这家本帮菜馆闭眼冲\n"
+            "2. 新疆伊犁自驾游攻略day3\n"
+            "3. 猫咪软便一周终于好了\n"
+            "4. 我买的某百万医疗险住院竟然不给报销，救命大家看看合同\n"
+            "5. 周末在家组装电竞桌\n"
+            "6. 分享一下我的工位好物"
+        ),
+    },
+    {
+        "role": "assistant",
+        "content": '{"profile_summary":"主页全是旅游美食养猫等个人生活分享，仅1篇站在消费者立场维权吐槽自己的保单，不是保险销售","is_insurance_sales":false}',
+    },
+]
+
+INSURANCE_CREATOR_JSON_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "profile_summary": {"type": "string"},
+        "is_insurance_sales": {"type": "boolean"},
+    },
+    "required": ["profile_summary", "is_insurance_sales"],
+}
+
+
+def format_real_user_voice_label(has_real_user_voice: Any, location: str = "") -> str:
+    """Format DB/runtime AI voice flags into a consistent Chinese display label."""
+    if has_real_user_voice in (-1, None, ""):
+        return "-"
+    try:
+        flag = int(has_real_user_voice)
+    except (TypeError, ValueError):
+        flag = 1 if bool(has_real_user_voice) else 0
+    if flag == -1:
+        return "-"
+    if flag == 0:
+        return "否"
+    loc = (location or "").strip()
+    if loc in ("帖子", "评论区", "帖子和评论区"):
+        return f"是（{loc}）"
+    return "是"
+
+
+def format_insurance_sales_label(is_insurance_sales: Any) -> str:
+    """Format creator insurance-sales classification flag into Chinese label."""
+    if is_insurance_sales in (-1, None, ""):
+        return "未核查"
+    try:
+        flag = int(is_insurance_sales)
+    except (TypeError, ValueError):
+        flag = 1 if bool(is_insurance_sales) else 0
+    if flag == 1:
+        return "是"
+    if flag == 0:
+        return "否"
+    return "未核查"
+
+
+_INSURANCE_TYPE_SYNONYMS: Tuple[Tuple[Tuple[str, ...], str], ...] = (
+    (("宠物险", "宠物保险", "宠物医疗", "猫狗险", "猫保险", "狗保险"), "宠物险"),
+    (("车险", "汽车险", "汽车保险", "交强险", "车损险", "三者险"), "车险"),
+    (("财产险", "家财险", "家庭财产", "房屋保险", "租房险", "企财险", "火灾险", "责任险"), "财产险"),
+    (("投资保险", "投资险", "理财险", "储蓄险", "年金", "分红", "增额", "万能险", "投连险", "教育金", "养老金"), "投资保险"),
+    (("意外险", "意外伤害", "学平险", "团意"), "意外险"),
+    (("医疗险", "百万医疗", "高端医疗", "中端医疗", "免健告医疗", "惠民保", "特药险"), "医疗险"),
+    (("健康险", "重疾", "重大疾病", "大病险", "防癌险", "复发险", "护理险", "失能险"), "健康险"),
+    (("寿险", "人寿", "定寿", "终身寿"), "寿险"),
+)
+
+_INSURANCE_TEXT_RULES: Tuple[Tuple[str, Tuple[str, ...], Tuple[str, ...]], ...] = (
+    (
+        "宠物险",
+        (
+            "宠物医疗险", "宠物医保", "宠物保险", "宠物险", "爱宠保障",
+            "猫狗险", "猫咪保险", "狗狗保险", "猫保险", "狗保险", "众安宠物",
+        ),
+        ("宠物医疗",),
+    ),
+    (
+        "车险",
+        (
+            "新能源车险", "商业车险", "机动车辆保险", "机动车保险", "汽车保险",
+            "车辆保险", "新车保险", "新车买保险", "交强险", "车损险", "三者险",
+            "机动车第三者责任", "座位险", "划痕险", "涉水险", "车险",
+        ),
+        ("机动车第三者责任", "三者险", "车险"),
+    ),
+    (
+        "投资保险",
+        (
+            "增额终身寿", "增额寿", "快返年金", "养老年金", "个人养老金保险",
+            "年金险", "储蓄险", "分红险", "理财险", "理财保险", "投资连结",
+            "投连险", "万能险", "教育金保险", "教育金", "投资保险", "投资型保险",
+        ),
+        ("增额终身寿", "增额寿"),
+    ),
+    (
+        "意外险",
+        (
+            "团体意外险", "团体意外", "团意险", "少儿意外险", "个人意外险",
+            "综合意外险", "老人意外险", "交通意外险", "航空意外险", "旅游意外险",
+            "意外伤害险", "意外医疗险", "意外险", "学平险", "大护甲", "小蜜蜂",
+            "小神童", "小顽童", "专心成人意外",
+        ),
+        ("意外医疗险", "意外医疗"),
+    ),
+    (
+        "医疗险",
+        (
+            "百万医疗险", "百万医疗", "中高端医疗险", "中高端医疗", "中端医疗险",
+            "高端医疗险", "免健告医疗险", "免健告医疗", "防癌医疗险", "防癌医疗",
+            "门急诊医疗", "门急诊险", "住院医疗险", "商业医疗险", "少儿医疗险",
+            "老人医疗险", "医疗险", "惠民保", "特药险", "尊享e生", "好医保",
+            "蓝医保", "星相守", "金医保", "长相安", "心医保", "暖宝保", "中高端保险",
+        ),
+        ("防癌医疗", "百万医疗"),
+    ),
+    (
+        "健康险",
+        (
+            "乳腺癌复发险", "甲状腺癌复发险", "复发险", "重疾险", "重大疾病保险",
+            "重大疾病险", "大病险", "防癌险", "税优健康险", "税优健康",
+            "长期护理险", "护理险", "失能险", "健康险", "达尔文", "超级玛丽",
+            "守卫者", "青云卫", "妈咪保贝", "大黄蜂", "小淘气", "阿波罗", "完美人生",
+        ),
+        (),
+    ),
+    (
+        "寿险",
+        (
+            "定期寿险", "定寿险", "定寿", "终身寿险", "人寿保险", "人寿险",
+            "高杠杆寿险", "寿险", "定海柱", "华贵大麦",
+        ),
+        (),
+    ),
+    (
+        "财产险",
+        (
+            "家庭财产保险", "家庭财产险", "家财险", "房屋保险", "房屋险",
+            "房东险", "租房保险", "租房险", "企业财产险", "企财险",
+            "财产综合险", "财产一切险", "财产险", "火灾险", "公众责任险",
+            "雇主责任险", "货物运输险", "货运险",
+        ),
+        (),
+    ),
+)
+
+_EXPLICIT_INSURANCE_SIGNAL_WORDS: Tuple[str, ...] = (
+    "保险", "保单", "投保", "核保", "理赔", "保费", "退保", "续保", "免赔",
+    "车险", "重疾", "医疗险", "意外险", "寿险", "年金", "增额", "储蓄险",
+    "防癌", "复发险", "宠物险", "家财险", "惠民保", "学平险",
+)
+
+
+def normalize_insurance_type(raw: Any) -> str:
+    """Normalize a single LLM/rule insurance category into canonical enum values or empty string."""
+    s = str(raw or "").strip()
+    if not s or s == "-":
+        return ""
+    if s in INSURANCE_TYPES:
+        return s
+    if any(tok in s for tok in ("非保险", "无保险", "非保险类", "无关")):
+        return "非保险"
+    if any(tok in s for tok in ("未明确", "不明确", "未知", "不确定")):
+        return "未明确"
+    s_lower = s.lower()
+    for aliases, canonical in _INSURANCE_TYPE_SYNONYMS:
+        if any(a.lower() in s_lower for a in aliases):
+            return canonical
+    return ""
+
+
+def format_insurance_type_label(
+    insurance_type: Any,
+    has_real_user_voice: Any = 1,
+) -> str:
+    """Format stored `insurance_type` for UI, email, and Excel display (blank unless real user voice == 1)."""
+    if has_real_user_voice not in (1, "1", True):
+        return "-"
+    txt = str(insurance_type or "").strip()
+    return txt or "-"
+
+
+def infer_insurance_types_from_text(text: str) -> List[str]:
+    """Deterministically detect specific insurance categories mentioned in Chinese text."""
+    cleaned = _clean_topic_tags(str(text or "")).lower()
+    if not cleaned.strip():
+        return []
+    work_text = cleaned
+    hits: List[str] = []
+    for canonical, keywords, strip_tokens in _INSURANCE_TEXT_RULES:
+        if any(kw.lower() in work_text for kw in keywords):
+            if canonical not in hits:
+                hits.append(canonical)
+            for tok in strip_tokens:
+                work_text = work_text.replace(tok.lower(), " ")
+    # Order stably according to INSURANCE_TYPES
+    order_map = {name: i for i, name in enumerate(INSURANCE_TYPES)}
+    return sorted(hits, key=lambda name: order_map.get(name, 999))
+
+
+def _resolve_scope_insurance_types(
+    rule_types: List[str],
+    llm_type: str,
+) -> List[str]:
+    """Merge rule-based hits with an LLM enum verdict while suppressing parent/child double-counts."""
+    merged = list(rule_types)
+    if llm_type not in INSURANCE_TYPES or llm_type in merged:
+        return merged
+    # When explicit rule already matched a more specific subclass (e.g. 百万医疗 -> 医疗险,
+    # 增额终身寿 -> 投资保险), do not append confused sibling (健康险 or 寿险) alongside it.
+    if llm_type == "健康险" and "医疗险" in merged:
+        return merged
+    if llm_type == "医疗险" and "健康险" in merged:
+        return merged
+    if llm_type == "寿险" and "投资保险" in merged:
+        return merged
+    merged.append(llm_type)
+    return merged
+
+
+def resolve_combined_insurance_type(
+    post_text: str = "",
+    comment_text: str = "",
+    post_llm_raw: str = "",
+    comment_llm_raw: str = "",
+    comment_has_real_voice: bool = False,
+    source_keyword: str = "",
+    post_has_real_voice: Optional[bool] = None,
+) -> str:
+    """Resolve final canonical insurance type(s) across verified real-voice post/comment sources."""
+    # Gate: notes without any real user voice do not receive an insurance-type badge
+    if post_has_real_voice is False and not comment_has_real_voice:
+        return ""
+
+    post_rule_types = infer_insurance_types_from_text(post_text)
+    post_llm_type = normalize_insurance_type(post_llm_raw)
+    post_types = _resolve_scope_insurance_types(post_rule_types, post_llm_type)
+
+    comm_rule_types = infer_insurance_types_from_text(comment_text)
+    comm_llm_type = normalize_insurance_type(comment_llm_raw)
+
+    if post_has_real_voice is True and not comment_has_real_voice:
+        # Only post holds real buyer voice -> do not mix unverified comments
+        active_set = set(post_types)
+    elif post_has_real_voice is False and comment_has_real_voice:
+        # Only comment section holds real buyer voice (e.g. under sales post):
+        # prioritize the real buyers' comments, falling back to post topic only if comments didn't name a type
+        comm_types = _resolve_scope_insurance_types(comm_rule_types, comm_llm_type)
+        if comm_types:
+            active_set = set(comm_types)
+        elif comm_llm_type == "非保险" and not comm_rule_types:
+            active_set = set()
+        else:
+            active_set = set(post_types)
+    else:
+        # Both post & comments hold real voices (or direct helper invocation with post_has_real_voice=None)
+        if comment_has_real_voice or not post_types:
+            comm_types = _resolve_scope_insurance_types(comm_rule_types, comm_llm_type)
+        else:
+            comm_types = []
+        active_set = set(post_types) | set(comm_types)
+
+    if active_set:
+        ordered = [t for t in INSURANCE_TYPES if t in active_set]
+        return "、".join(ordered)
+
+    # Fallback: check source_keyword ONLY if active voice scope mentions insurance and wasn't non-insurance
+    if post_has_real_voice is False and comment_has_real_voice:
+        # For comment-only voices, look at comment text first, then post context if needed
+        voice_text = comment_text if comment_text.strip() else post_text
+        has_voice_ins_signal = any(sig in _clean_topic_tags(f"{voice_text}\n{post_text}").lower() for sig in _EXPLICIT_INSURANCE_SIGNAL_WORDS)
+        if comm_llm_type == "非保险" and not has_voice_ins_signal:
+            return "非保险"
+        has_ins_signal = has_voice_ins_signal
+    else:
+        all_text_lower = _clean_topic_tags(f"{post_text}\n{comment_text}").lower()
+        has_ins_signal = any(sig in all_text_lower for sig in _EXPLICIT_INSURANCE_SIGNAL_WORDS)
+        if post_llm_type == "非保险" and not has_ins_signal and not post_rule_types and not comm_rule_types:
+            return "非保险"
+
+    if has_ins_signal and source_keyword:
+        kw_hits = infer_insurance_types_from_text(source_keyword)
+        if len(kw_hits) == 1:
+            return kw_hits[0]
+
+    if post_llm_type == "未明确" or comm_llm_type == "未明确" or has_ins_signal:
+        return "未明确"
+    return "非保险"
+
+
+def is_creator_insurance_cache_valid(
+    flag: Any,
+    checked_ts: Any,
+    now_ms: Optional[int] = None,
+) -> bool:
+    """Check whether cached creator insurance verdict is within TTL."""
+    try:
+        status_int = int(flag)
+        ts_val = int(checked_ts or 0)
+    except (TypeError, ValueError):
+        return False
+    if status_int not in (0, 1) or ts_val <= 0:
+        return False
+    current_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    if ts_val < 100000000000:
+        ts_val *= 1000
+    ttl = INSURANCE_CACHE_TTL_SALES_MS if status_int == 1 else INSURANCE_CACHE_TTL_NON_SALES_MS
+    return (current_ms - ts_val) < ttl
+
+
+def match_obvious_insurance_sales_profile(nickname: str = "", bio_desc: str = "") -> Tuple[bool, str]:
+    """Zero-token deterministic rule for unmistakable insurance practitioners in nickname/bio."""
+    nick_clean = (nickname or "").strip()
+    bio_clean = _clean_topic_tags(str(bio_desc or ""))
+    combined_lower = f"{nick_clean}\n{bio_clean}".lower()
+    if not combined_lower.strip():
+        return False, ""
+    for kw in OBVIOUS_INSURANCE_SALES_KEYWORDS:
+        if kw.lower() in combined_lower:
+            return True, f"昵称/主页简介包含明显保险从业特征词「{kw}」"
+    return False, ""
+
+
+def is_obvious_sales_or_peer_comment(
+    nickname: str = "",
+    content: str = "",
+    user_id: str = "",
+    sales_user_ids: Optional[set] = None,
+) -> Tuple[bool, str]:
+    """Deterministic filter excluding obvious sales practitioners & peer pitches in comments."""
+    uid = str(user_id or "").strip()
+    if uid and sales_user_ids and uid in sales_user_ids:
+        return True, "评论者命中历史保险销售库"
+    hit_nick, nick_reason = match_obvious_insurance_sales_profile(nickname=nickname)
+    if hit_nick:
+        return True, f"评论者昵称命中销售特征({nick_reason})"
+    nick_lower = (nickname or "").strip().lower()
+    if nick_lower:
+        for kw in OBVIOUS_COMMENTER_ONLY_NICK_KEYWORDS:
+            if kw.lower() in nick_lower:
+                return True, f"评论者昵称包含从业特征词「{kw}」"
+    content_lower = _clean_topic_tags(str(content or "")).lower()
+    if content_lower:
+        for kw in OBVIOUS_SALES_COMMENT_KEYWORDS:
+            if kw.lower() in content_lower:
+                return True, f"评论内容包含从业/引流特征「{kw}」"
+    return False, ""
+
+
+def has_insurance_homepage_signal(
+    nickname: str = "",
+    bio_desc: str = "",
+    recent_titles: Optional[List[str]] = None,
+) -> bool:
+    """Check whether creator nickname, homepage bio, or recent titles contain any insurance signal."""
+    parts = [nickname or "", bio_desc or ""]
+    if recent_titles:
+        parts.extend(str(t or "") for t in recent_titles)
+    joined_lower = " ".join(parts).lower()
+    if not joined_lower.strip():
+        return False
+    return any(sig.lower() in joined_lower for sig in INSURANCE_SIGNAL_KEYWORDS)
+
+
+def _parse_ts_ms_and_str(ts_raw: Any) -> Tuple[int, str]:
+    """Normalize epoch seconds/ms or datetime strings into `(epoch_ms, 'YYYY-MM-DD HH:MM')`."""
+    if ts_raw in (None, "", 0, "0", "-"):
+        return 0, ""
+    if isinstance(ts_raw, (int, float)):
+        val = int(ts_raw)
+        if val <= 0:
+            return 0, ""
+        ms = val if val > 100000000000 else val * 1000
+        try:
+            return ms, datetime.fromtimestamp(ms / 1000.0).strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            return ms, ""
+    s = str(ts_raw).strip()
+    if not s or s == "-":
+        return 0, ""
+    try:
+        val = int(float(s))
+        if val <= 0:
+            return 0, ""
+        ms = val if val > 100000000000 else val * 1000
+        return ms, datetime.fromtimestamp(ms / 1000.0).strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            dt = datetime.strptime(s[:19], fmt)
+            return int(dt.timestamp() * 1000), dt.strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+    return 0, s[:16]
+
+
+def build_real_user_voice_times_text(
+    post_has_real_voice: bool,
+    post_ts_raw: Any,
+    comment_entries: Optional[List[Dict[str, Any]]] = None,
+    max_lines: int = 6,
+) -> Tuple[str, int]:
+    """Build multi-line newest-first voice timestamps string and latest epoch ms."""
+    events: List[Tuple[int, str, str]] = []
+    if post_has_real_voice:
+        p_ms, p_str = _parse_ts_ms_and_str(post_ts_raw)
+        events.append((p_ms, "[主帖]", p_str or "未知时间"))
+
+    for entry in comment_entries or []:
+        c_ms, c_str = _parse_ts_ms_and_str(entry.get("ts_ms") or entry.get("create_time") or entry.get("time_str"))
+        nick = " ".join(str(entry.get("nickname") or "客户").split()).strip() or "客户"
+        if len(nick) > 10:
+            nick = nick[:10] + "…"
+        events.append((c_ms, f"[评论·{nick}]", c_str or "未知时间"))
+
+    if not events:
+        return "", 0
+
+    events.sort(key=lambda item: item[0], reverse=True)
+    seen_pairs = set()
+    lines: List[str] = []
+    latest_ms = events[0][0]
+    for ev_ms, ev_lbl, ev_time in events:
+        pair = (ev_lbl, ev_time)
+        if pair in seen_pairs:
+            continue
+        seen_pairs.add(pair)
+        lines.append(f"{ev_lbl} {ev_time}")
+
+    if len(lines) > max_lines:
+        extra = len(lines) - max_lines
+        lines = lines[:max_lines] + [f"…其余 {extra} 条真实客户留言"]
+    return "\n".join(lines), latest_ms
+
+
+def _parse_comment_bracket_meta(raw_meta: str) -> Tuple[int, str, str]:
+    """Parse `[time | IP:loc]` bracket header into `(ts_ms, time_str, ip_location)`."""
+    meta = (raw_meta or "").strip()
+    if not meta:
+        return 0, "", ""
+    time_part = ""
+    ip_loc = ""
+    for chunk in re.split(r"\s*[|｜·]\s*", meta):
+        part = chunk.strip()
+        if not part:
+            continue
+        if re.match(r"^ip[:：]\s*", part, flags=re.IGNORECASE):
+            ip_loc = re.sub(r"^ip[:：]\s*", "", part, flags=re.IGNORECASE).strip()
+        elif not time_part:
+            time_part = part
+    ts_ms, time_str = _parse_ts_ms_and_str(time_part)
+    return ts_ms, time_str, ip_loc
+
+
+def _normalize_comment_record(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize a commenter entry into `{username, ip_location, time, ts_ms, content}`."""
+    c_ms, c_str = _parse_ts_ms_and_str(
+        entry.get("ts_ms") or entry.get("create_time") or entry.get("time_str") or entry.get("time")
+    )
+    username = " ".join(str(entry.get("username") or entry.get("nickname") or "匿名用户").split()).strip() or "匿名用户"
+    ip_loc = " ".join(str(entry.get("ip_location") or "").split()).strip() or "未知"
+    content = " ".join(str(entry.get("content") or "").split()).strip()
+    if len(content) > 300:
+        content = content[:300] + "…"
+    return {
+        "username": username,
+        "ip_location": ip_loc,
+        "time": c_str or "未知时间",
+        "ts_ms": c_ms,
+        "content": content,
+    }
+
+
+def build_real_user_voice_comments_list(
+    comment_entries: Optional[List[Dict[str, Any]]] = None,
+    max_items: int = 6,
+    sales_user_ids: Optional[set] = None,
+) -> List[Dict[str, Any]]:
+    """Build newest-first, deduplicated structured real-customer comment objects (excluding sales/peers)."""
+    normalized: List[Dict[str, Any]] = []
+    for entry in comment_entries or []:
+        rec = _normalize_comment_record(entry)
+        if not rec["content"]:
+            continue
+        is_sales, _ = is_obvious_sales_or_peer_comment(
+            nickname=rec["username"],
+            content=rec["content"],
+            user_id=str(entry.get("user_id") or ""),
+            sales_user_ids=sales_user_ids,
+        )
+        if is_sales:
+            continue
+        normalized.append(rec)
+
+    if not normalized:
+        return []
+
+    normalized.sort(key=lambda item: int(item.get("ts_ms") or 0), reverse=True)
+    seen = set()
+    result: List[Dict[str, Any]] = []
+    for rec in normalized:
+        key = (rec["username"].lower(), rec["time"], rec["content"])
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(rec)
+        if len(result) >= max_items:
+            break
+    return result
+
+
+def parse_real_user_voice_comments(raw_val: Any) -> List[Dict[str, Any]]:
+    """Parse stored JSON/list `real_user_voice_comments` into normalized comment dicts."""
+    if not raw_val:
+        return []
+    items: Any = raw_val
+    if isinstance(raw_val, str):
+        txt = raw_val.strip()
+        if not txt or txt == "-":
+            return []
+        try:
+            items = json.loads(txt)
+        except Exception:
+            return []
+    if not isinstance(items, list):
+        return []
+    return build_real_user_voice_comments_list(
+        [item for item in items if isinstance(item, dict)],
+        max_items=10,
+    )
+
+
+def format_voice_comments_plain_text(comments_list: Optional[List[Dict[str, Any]]]) -> str:
+    """Render structured real-customer comments as readable multi-line plain text."""
+    lines: List[str] = []
+    for c in comments_list or []:
+        username = c.get("username") or "匿名用户"
+        ip_loc = c.get("ip_location") or "未知"
+        t_str = c.get("time") or "未知时间"
+        content = c.get("content") or ""
+        if content:
+            lines.append(f"[{t_str} | IP:{ip_loc}] {username}: {content}")
+    return "\n".join(lines)
+
+
+def resolve_note_voice_comments_list(
+    note: Dict[str, Any],
+    db_path: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
+    """Resolve structured real-customer comments for email, Excel, and WebUI display."""
+    raw_vc = note.get("real_user_voice_comments")
+    has_explicit_stored = isinstance(raw_vc, list) or (
+        isinstance(raw_vc, str) and raw_vc.strip().startswith("[")
+    )
+    if has_explicit_stored:
+        return parse_real_user_voice_comments(raw_vc)
+
+    try:
+        has_voice = int(note.get("has_real_user_voice", -1))
+    except (TypeError, ValueError):
+        has_voice = 1 if bool(note.get("has_real_user_voice")) else -1
+
+    loc = (note.get("real_user_voice_location") or "").strip()
+    if has_voice == 1 and "评论" in loc:
+        entries = _extract_third_party_comment_entries(
+            note.get("comments") or "",
+            note.get("nickname") or "",
+            db_path=db_path,
+            note_id=str(note.get("note_id") or ""),
+            author_user_id=str(note.get("user_id") or ""),
+        )
+        filtered_entries = [
+            e for e in entries
+            if not is_obvious_sales_or_peer_comment(
+                nickname=e.get("nickname") or "",
+                content=e.get("content") or "",
+                user_id=str(e.get("user_id") or ""),
+            )[0]
+        ]
+        return build_real_user_voice_comments_list(filtered_entries)
+    return []
+
+
+def resolve_note_voice_times_display(note: Dict[str, Any]) -> str:
+    """Resolve displayable multi-line customer voice timestamps for email/UI/Excel."""
+    stored = (note.get("real_user_voice_times") or "").strip()
+    if stored:
+        raw_vc = note.get("real_user_voice_comments")
+        filtered_out_nicks: set = set()
+        raw_items: Any = None
+        if isinstance(raw_vc, list):
+            raw_items = raw_vc
+        elif isinstance(raw_vc, str) and raw_vc.strip().startswith("["):
+            try:
+                parsed = json.loads(raw_vc.strip())
+                if isinstance(parsed, list):
+                    raw_items = parsed
+            except Exception:
+                raw_items = None
+        if raw_items is not None:
+            raw_nicks = {
+                " ".join(str(it.get("username") or it.get("nickname") or "").split()).strip().lower()
+                for it in raw_items
+                if isinstance(it, dict) and str(it.get("content") or "").strip()
+            }
+            clean_nicks = {
+                str(c.get("username") or "").strip().lower()
+                for c in parse_real_user_voice_comments(raw_items)
+            }
+            filtered_out_nicks = {n for n in raw_nicks if n and n not in clean_nicks}
+
+        clean_lines: List[str] = []
+        has_kept_comment_line = False
+        for ln in stored.splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            m = re.match(r"^\[评论·([^\]]+)\]", s)
+            if m:
+                nick_raw = m.group(1)
+                nick_norm = " ".join(nick_raw.split()).strip().lower()
+                if nick_norm in filtered_out_nicks:
+                    continue
+                is_sales, _ = match_obvious_insurance_sales_profile(nickname=nick_raw)
+                if is_sales:
+                    continue
+                has_kept_comment_line = True
+            elif s.startswith("…其余") and filtered_out_nicks and not has_kept_comment_line:
+                continue
+            clean_lines.append(s)
+        return "\n".join(clean_lines)
+
+    try:
+        creator_ins = int(note.get("creator_is_insurance_sales", -1))
+    except (TypeError, ValueError):
+        creator_ins = -1
+
+    try:
+        has_voice = int(note.get("has_real_user_voice", -1))
+    except (TypeError, ValueError):
+        has_voice = 1 if bool(note.get("has_real_user_voice")) else -1
+
+    loc = (note.get("real_user_voice_location") or "").strip()
+    post_ts_raw = note.get("create_time") or note.get("time")
+
+    if has_voice == 1:
+        post_real = (not creator_ins == 1) and (loc in ("帖子", "帖子和评论区", ""))
+        comm_entries: List[Dict[str, Any]] = []
+        if "评论" in loc:
+            raw_entries = _extract_third_party_comment_entries(
+                note.get("comments") or "",
+                note.get("nickname") or "",
+            )
+            comm_entries = [
+                e for e in raw_entries
+                if not is_obvious_sales_or_peer_comment(
+                    nickname=e.get("nickname") or "",
+                    content=e.get("content") or "",
+                    user_id=str(e.get("user_id") or ""),
+                )[0]
+            ]
+        txt, _ = build_real_user_voice_times_text(post_real, post_ts_raw, comm_entries)
+        return txt
+
+    if has_voice == -1 and creator_ins != 1 and (note.get("quality_tag") == "real_user"):
+        txt, _ = build_real_user_voice_times_text(True, post_ts_raw, None)
+        return txt
+
+    return ""
+
+
+def _extract_latest_voice_ts_from_note(note: Dict[str, Any]) -> int:
+    """Extract newest timestamp (ms) from real-customer voices (max of post & comments when both are real)."""
+    best_ms = 0
+    resolved = resolve_note_voice_times_display(note)
+    for line in resolved.splitlines():
+        m = re.search(r"(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}(?::\d{2})?)?)", line)
+        if m:
+            parsed_ms, _ = _parse_ts_ms_and_str(m.group(1))
+            if parsed_ms > best_ms:
+                best_ms = parsed_ms
+
+    for vc in resolve_note_voice_comments_list(note):
+        try:
+            c_ms = int(vc.get("ts_ms") or 0)
+        except (TypeError, ValueError):
+            c_ms = 0
+        if c_ms > best_ms:
+            best_ms = c_ms
+
+    try:
+        creator_ins = int(note.get("creator_is_insurance_sales", -1))
+    except (TypeError, ValueError):
+        creator_ins = -1
+    try:
+        has_voice = int(note.get("has_real_user_voice", -1))
+    except (TypeError, ValueError):
+        has_voice = 1 if bool(note.get("has_real_user_voice")) else -1
+
+    loc = (note.get("real_user_voice_location") or "").strip()
+    q_tag = (note.get("quality_tag") or "normal").strip()
+    post_is_real = (
+        "[主帖]" in resolved
+        or (has_voice == 1 and creator_ins != 1 and loc in ("帖子", "帖子和评论区", ""))
+        or (has_voice == -1 and creator_ins != 1 and q_tag == "real_user")
+    )
+    if post_is_real or has_voice != 1 or best_ms == 0:
+        p_ms, _ = _parse_ts_ms_and_str(note.get("create_time") or note.get("time"))
+        if p_ms > best_ms:
+            best_ms = p_ms
+    return best_ms
+
+
+def is_real_user_voice_note(note: Dict[str, Any]) -> bool:
+    """Return True if note contains verified real-user voice (or unverified rule-based real_user non-marketing)."""
+    n = note or {}
+    try:
+        creator_ins = int(n.get("creator_is_insurance_sales", -1))
+    except (TypeError, ValueError):
+        creator_ins = -1
+
+    has_voice_raw = n.get("has_real_user_voice", -1)
+    try:
+        has_voice = int(has_voice_raw)
+    except (TypeError, ValueError):
+        has_voice = 1 if bool(has_voice_raw) else -1
+
+    ai_mkt_raw = n.get("ai_is_marketing", -1)
+    try:
+        ai_mkt = int(ai_mkt_raw)
+    except (TypeError, ValueError):
+        ai_mkt = 1 if bool(ai_mkt_raw) else -1
+
+    q_tag = (n.get("quality_tag") or "normal").strip()
+    is_marketing = (creator_ins == 1) or (ai_mkt == 1) or (ai_mkt == -1 and q_tag == "peer_marketing")
+    return (has_voice == 1) or (has_voice == -1 and q_tag == "real_user" and not is_marketing)
+
+
+def sort_notes_by_real_user_voice(notes: List[Dict[str, Any]], ascending: bool = False) -> List[Dict[str, Any]]:
+    """
+    Sort notes strictly by:
+      1) Real user voice presence first (real voice > neutral non-marketing > marketing/sales);
+      2) Effective voice timestamp descending by default (max(post_ts, real_comment_ts)), or ascending when requested;
+      3) Tie-breakers only when timestamps are equal or absent (both/post before sales comments).
+    """
+
+    def _sort_key(note: Dict[str, Any]) -> Tuple[int, int, int, int, int]:
+        try:
+            creator_ins = int(note.get("creator_is_insurance_sales", -1))
+        except (TypeError, ValueError):
+            creator_ins = -1
+
+        ai_mkt_raw = note.get("ai_is_marketing", -1)
+        try:
+            ai_mkt = int(ai_mkt_raw)
+        except (TypeError, ValueError):
+            ai_mkt = 1 if bool(ai_mkt_raw) else -1
+
+        q_tag = (note.get("quality_tag") or "normal").strip()
+        is_marketing = (creator_ins == 1) or (ai_mkt == 1) or (ai_mkt == -1 and q_tag == "peer_marketing")
+        loc = (note.get("real_user_voice_location") or "").strip()
+
+        has_real_voice = is_real_user_voice_note(note)
+        if has_real_voice:
+            primary_group = 0
+        elif is_marketing:
+            primary_group = 2
+        else:
+            primary_group = 1
+
+        voice_ts = _extract_latest_voice_ts_from_note(note)
+        missing_ts_rank = 0 if voice_ts > 0 else 1
+        freshness_key = voice_ts if ascending else -voice_ts
+
+        # Tie-breaker when timestamps match or are unavailable
+        if has_real_voice:
+            tie_tier = 0 if (not is_marketing and loc in ("帖子", "帖子和评论区", "")) else 1
+            if tie_tier == 0:
+                tie_sub = 0 if loc == "帖子和评论区" else 1
+            else:
+                tie_sub = 1 if creator_ins == 1 else 0
+        else:
+            tie_tier = 0
+            tie_sub = 1 if creator_ins == 1 else 0
+
+        return (primary_group, missing_ts_rank, freshness_key, tie_tier, tie_sub)
+
+    return sorted(notes, key=_sort_key)
+
+
+def _run_cmd_text(args: List[str], timeout: float = 2.0) -> str:
+    try:
+        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+        return res.stdout or ""
+    except Exception:
+        return ""
+
+
+def get_system_resource_snapshot() -> Dict[str, Any]:
+    """
+    Collect current system memory & swap telemetry without external dependencies.
+    Supports macOS (vm_stat + sysctl vm.swapusage + ollama RSS) and Linux fallback.
+    """
+    snap: Dict[str, Any] = {
+        "platform": sys.platform,
+        "total_ram_mb": 0.0,
+        "free_ram_mb": 0.0,
+        "available_ram_mb": 0.0,
+        "wired_mb": 0.0,
+        "compressed_mb": 0.0,
+        "swap_total_mb": 0.0,
+        "swap_used_mb": 0.0,
+        "swap_free_mb": 0.0,
+        "swap_ins": 0,
+        "swap_outs": 0,
+        "ollama_rss_mb": 0.0,
+        "python_rss_mb": 0.0,
+        "pressure_level": "normal",
+    }
+
+    if sys.platform == "darwin":
+        mem_raw = _run_cmd_text(["sysctl", "-n", "hw.memsize"]).strip()
+        if mem_raw.isdigit():
+            snap["total_ram_mb"] = round(int(mem_raw) / (1024 * 1024), 1)
+
+        vm_out = _run_cmd_text(["vm_stat"])
+        page_size = 16384
+        m_ps = re.search(r"page size of (\d+) bytes", vm_out)
+        if m_ps:
+            page_size = int(m_ps.group(1))
+
+        def _pages(label: str) -> int:
+            m = re.search(rf"{re.escape(label)}:\s+(\d+)\.", vm_out)
+            return int(m.group(1)) if m else 0
+
+        pages_free = _pages("Pages free")
+        pages_inactive = _pages("Pages inactive")
+        pages_spec = _pages("Pages speculative")
+        pages_purgeable = _pages("Pages purgeable")
+        pages_wired = _pages("Pages wired down")
+        pages_compressed = _pages("Pages occupied by compressor")
+
+        mb_factor = page_size / (1024 * 1024)
+        snap["free_ram_mb"] = round(pages_free * mb_factor, 1)
+        snap["available_ram_mb"] = round((pages_free + pages_inactive + pages_spec + pages_purgeable) * mb_factor, 1)
+        snap["wired_mb"] = round(pages_wired * mb_factor, 1)
+        snap["compressed_mb"] = round(pages_compressed * mb_factor, 1)
+        snap["swap_ins"] = _pages("Swapins")
+        snap["swap_outs"] = _pages("Swapouts")
+
+        swap_out = _run_cmd_text(["sysctl", "vm.swapusage"])
+        m_tot = re.search(r"total\s*=\s*([\d.]+)([MG])", swap_out)
+        m_used = re.search(r"used\s*=\s*([\d.]+)([MG])", swap_out)
+        m_free = re.search(r"free\s*=\s*([\d.]+)([MG])", swap_out)
+
+        def _to_mb(m) -> float:
+            if not m:
+                return 0.0
+            val = float(m.group(1))
+            return round(val * 1024.0 if m.group(2) == "G" else val, 1)
+
+        snap["swap_total_mb"] = _to_mb(m_tot)
+        snap["swap_used_mb"] = _to_mb(m_used)
+        snap["swap_free_mb"] = _to_mb(m_free)
+
+        ps_out = _run_cmd_text(["ps", "-ax", "-o", "pid=,rss=,comm="])
+        my_pid = str(os.getpid())
+        ollama_kb = 0
+        py_kb = 0
+        for line in ps_out.splitlines():
+            parts = line.strip().split(None, 2)
+            if len(parts) < 3:
+                continue
+            pid_s, rss_s, comm = parts
+            if not rss_s.isdigit():
+                continue
+            rss_val = int(rss_s)
+            if pid_s == my_pid:
+                py_kb = rss_val
+            lower_c = comm.lower()
+            if "llama-server" in lower_c or lower_c.endswith("/ollama") or lower_c == "ollama":
+                ollama_kb += rss_val
+        snap["ollama_rss_mb"] = round(ollama_kb / 1024.0, 1)
+        snap["python_rss_mb"] = round(py_kb / 1024.0, 1)
+    else:
+        try:
+            meminfo: Dict[str, int] = {}
+            with open("/proc/meminfo", "r", encoding="utf-8") as f:
+                for line in f:
+                    if ":" in line:
+                        k, v = line.split(":", 1)
+                        nums = v.strip().split()
+                        if nums and nums[0].isdigit():
+                            meminfo[k] = int(nums[0])
+            snap["total_ram_mb"] = round(meminfo.get("MemTotal", 0) / 1024.0, 1)
+            snap["free_ram_mb"] = round(meminfo.get("MemFree", 0) / 1024.0, 1)
+            snap["available_ram_mb"] = round(meminfo.get("MemAvailable", 0) / 1024.0, 1)
+            swap_t = meminfo.get("SwapTotal", 0)
+            swap_f = meminfo.get("SwapFree", 0)
+            snap["swap_total_mb"] = round(swap_t / 1024.0, 1)
+            snap["swap_free_mb"] = round(swap_f / 1024.0, 1)
+            snap["swap_used_mb"] = round(max(0, swap_t - swap_f) / 1024.0, 1)
+        except Exception:
+            pass
+
+    if snap["swap_used_mb"] >= 2048 or snap["available_ram_mb"] < 900:
+        snap["pressure_level"] = "high_swap"
+    elif snap["swap_used_mb"] > 128 or snap["available_ram_mb"] < 1600:
+        snap["pressure_level"] = "elevated"
+    else:
+        snap["pressure_level"] = "normal"
+
+    return snap
+
+
+def format_resource_log(
+    snap: Dict[str, Any],
+    stage: str = "状态",
+    baseline: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, bool]:
+    """
+    Format memory & swap metrics into an operator-friendly log message.
+    Returns: (formatted_message, swap_warning_triggered)
+    """
+    delta_swap_mb = 0.0
+    delta_swap_outs = 0
+    delta_part = ""
+    if baseline:
+        delta_swap_mb = round(snap.get("swap_used_mb", 0.0) - baseline.get("swap_used_mb", 0.0), 1)
+        delta_swap_outs = int(snap.get("swap_outs", 0) - baseline.get("swap_outs", 0))
+        sign_mb = "+" if delta_swap_mb >= 0 else ""
+        sign_so = "+" if delta_swap_outs >= 0 else ""
+        delta_part = f" | 本轮Swap变化: {sign_mb}{delta_swap_mb}MB (SwapOut {sign_so}{delta_swap_outs}页)"
+
+    swap_used = snap.get("swap_used_mb", 0.0)
+    swap_total = snap.get("swap_total_mb", 0.0)
+    avail_mb = snap.get("available_ram_mb", 0.0)
+    free_mb = snap.get("free_ram_mb", 0.0)
+    total_mb = snap.get("total_ram_mb", 0.0)
+    wired_mb = snap.get("wired_mb", 0.0)
+    comp_mb = snap.get("compressed_mb", 0.0)
+    ollama_mb = snap.get("ollama_rss_mb", 0.0)
+    py_mb = snap.get("python_rss_mb", 0.0)
+
+    msg = (
+        f"[资源监控·{stage}] 物理总内存: {total_mb}MB | 剩余可用(含可回收): {avail_mb}MB (完全空闲 {free_mb}MB) | "
+        f"锁定(Wired): {wired_mb}MB | 压缩内存: {comp_mb}MB | "
+        f"Swap交换区: 已用 {swap_used}/{swap_total}MB (剩余 {snap.get('swap_free_mb', 0.0)}MB, SwapOuts={snap.get('swap_outs', 0)}) | "
+        f"Ollama进程占用: {ollama_mb}MB | 本服务RSS: {py_mb}MB{delta_part}"
+    )
+
+    swap_triggered = bool(delta_swap_outs > 0 or delta_swap_mb >= 32.0 or snap.get("pressure_level") == "high_swap")
+    if swap_triggered:
+        msg += " ⚠️ [检测到较高内存压力/Swap交换，建议关注8G内存占用，必要时关闭多余浏览器标签或应用]"
+
+    return msg, swap_triggered
+
+
+def _extract_json_object(raw_content: str) -> Optional[Dict[str, Any]]:
+    if not raw_content:
+        return None
+    cleaned = re.sub(r"<think>.*?</think>", "", str(raw_content), flags=re.DOTALL).strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if m:
+            try:
+                parsed = json.loads(m.group(0))
+                return parsed if isinstance(parsed, dict) else None
+            except Exception:
+                return None
+    return None
+
+
+def _open_sync_sqlite(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_path), timeout=15.0)
+    try:
+        conn.execute("PRAGMA busy_timeout = 15000")
+    except Exception:
+        pass
+    return conn
+
+
+def _lookup_db_comment_entries(db_path: Optional[Path], note_id: str, limit: int = 15) -> List[Dict[str, Any]]:
+    if not db_path or not note_id or not Path(db_path).exists():
+        return []
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        conn = _open_sync_sqlite(Path(db_path))
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                "SELECT nickname, content, create_time, COALESCE(ip_location, ''), COALESCE(user_id, '') FROM xhs_note_comment "
+                "WHERE note_id = ? ORDER BY COALESCE(create_time, 0) DESC, id DESC LIMIT ?",
+                (str(note_id), limit),
+            )
+            rows = cur.fetchall()
+        except sqlite3.OperationalError:
+            try:
+                cur.execute(
+                    "SELECT nickname, content, create_time, COALESCE(ip_location, ''), '' FROM xhs_note_comment "
+                    "WHERE note_id = ? ORDER BY COALESCE(create_time, 0) DESC, id DESC LIMIT ?",
+                    (str(note_id), limit),
+                )
+                rows = cur.fetchall()
+            except sqlite3.OperationalError:
+                cur.execute(
+                    "SELECT nickname, content, create_time, '', '' FROM xhs_note_comment "
+                    "WHERE note_id = ? ORDER BY COALESCE(create_time, 0) DESC, id DESC LIMIT ?",
+                    (str(note_id), limit),
+                )
+                rows = cur.fetchall()
+        entries: List[Dict[str, Any]] = []
+        for idx, (nick, content, create_time, ip_loc, uid) in enumerate(rows, 1):
+            c_txt = (content or "").strip()
+            if not c_txt:
+                continue
+            ts_ms, time_str = _parse_ts_ms_and_str(create_time)
+            entries.append({
+                "idx": idx,
+                "user_id": str(uid or "").strip(),
+                "nickname": (nick or "匿名用户").strip(),
+                "content": c_txt,
+                "ts_ms": ts_ms,
+                "time_str": time_str,
+                "ip_location": (ip_loc or "").strip(),
+            })
+        return entries
+    except Exception as e:
+        utils.logger.warning(f"[LocalAITagger] _lookup_db_comment_entries failed ({note_id}): {e}")
+        return []
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _lookup_db_sales_user_ids(db_path: Optional[Path], user_ids: List[str]) -> set:
+    """Return subset of `user_ids` already verified in `xhs_creator` as insurance sales."""
+    clean_ids = [str(u).strip() for u in (user_ids or []) if str(u or "").strip()]
+    if not db_path or not clean_ids or not Path(db_path).exists():
+        return set()
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        conn = _open_sync_sqlite(Path(db_path))
+        cur = conn.cursor()
+        placeholders = ",".join("?" for _ in clean_ids)
+        cur.execute(
+            f"SELECT user_id FROM xhs_creator WHERE is_insurance_sales = 1 AND user_id IN ({placeholders})",
+            tuple(clean_ids),
+        )
+        return {str(r[0]).strip() for r in cur.fetchall() if r and r[0]}
+    except Exception as e:
+        utils.logger.warning(f"[LocalAITagger] _lookup_db_sales_user_ids failed: {e}")
+        return set()
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _lookup_db_comments(db_path: Optional[Path], note_id: str, limit: int = 15) -> str:
+    entries = _lookup_db_comment_entries(db_path, note_id, limit=limit)
+    if not entries:
+        return ""
+    lines = []
+    for idx, e in enumerate(entries, 1):
+        meta_parts = []
+        if e.get("time_str"):
+            meta_parts.append(e["time_str"])
+        if e.get("ip_location"):
+            meta_parts.append(f"IP:{e['ip_location']}")
+        if meta_parts:
+            lines.append(f"{idx}. [{' | '.join(meta_parts)}] {e['nickname']}: {e['content']}")
+        else:
+            lines.append(f"{idx}. {e['nickname']}: {e['content']}")
+    return "\n".join(lines)
+
+
+def _parse_titles_payload(raw_titles: Any) -> List[str]:
+    if not raw_titles:
+        return []
+    if isinstance(raw_titles, list):
+        return [str(x).strip() for x in raw_titles if str(x or "").strip()]
+    if isinstance(raw_titles, str):
+        txt = raw_titles.strip()
+        if not txt:
+            return []
+        try:
+            loaded = json.loads(txt)
+            if isinstance(loaded, list):
+                return [str(x).strip() for x in loaded if str(x or "").strip()]
+        except Exception:
+            pass
+        return [line.strip() for line in txt.splitlines() if line.strip()]
+    return []
+
+
+def _lookup_db_creator_profile(db_path: Optional[Path], user_id: str) -> Dict[str, Any]:
+    if not db_path or not user_id or not Path(db_path).exists():
+        return {}
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        conn = _open_sync_sqlite(Path(db_path))
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT nickname, desc, is_insurance_sales, insurance_sales_reason, "
+            "insurance_sales_source, insurance_checked_ts, recent_note_titles "
+            "FROM xhs_creator WHERE user_id = ? LIMIT 1",
+            (str(user_id),),
+        )
+        row = cur.fetchone()
+        if not row:
+            return {}
+        return {
+            "nickname": row[0] or "",
+            "desc": row[1] or "",
+            "is_insurance_sales": -1 if row[2] is None else int(row[2]),
+            "insurance_sales_reason": row[3] or "",
+            "insurance_sales_source": row[4] or "",
+            "insurance_checked_ts": int(row[5] or 0),
+            "recent_note_titles": _parse_titles_payload(row[6]),
+        }
+    except Exception as e:
+        utils.logger.warning(f"[LocalAITagger] _lookup_db_creator_profile failed ({user_id}): {e}")
+        return {}
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _save_db_creator_insurance_result(
+    db_path: Optional[Path],
+    user_id: str,
+    is_insurance_sales: int,
+    reason: str,
+    source: str,
+    checked_ts: int,
+    nickname: str = "",
+    bio_desc: str = "",
+    recent_titles: Optional[List[str]] = None,
+) -> None:
+    if not db_path or not user_id or not Path(db_path).exists():
+        return
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        conn = _open_sync_sqlite(Path(db_path))
+        cur = conn.cursor()
+        cur.execute("SELECT id FROM xhs_creator WHERE user_id = ? LIMIT 1", (str(user_id),))
+        row = cur.fetchone()
+        titles_json = json.dumps(recent_titles or [], ensure_ascii=False)
+        if row:
+            cur.execute(
+                "UPDATE xhs_creator SET is_insurance_sales = ?, insurance_sales_reason = ?, "
+                "insurance_sales_source = ?, insurance_checked_ts = ?, last_modify_ts = ? "
+                "WHERE user_id = ?",
+                (
+                    int(is_insurance_sales),
+                    reason or "",
+                    source or "",
+                    int(checked_ts),
+                    int(checked_ts),
+                    str(user_id),
+                ),
+            )
+        else:
+            cur.execute(
+                "INSERT INTO xhs_creator (user_id, nickname, desc, add_ts, last_modify_ts, "
+                "is_insurance_sales, insurance_sales_reason, insurance_sales_source, "
+                "insurance_checked_ts, recent_note_titles) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    str(user_id),
+                    nickname or "",
+                    bio_desc or "",
+                    int(checked_ts),
+                    int(checked_ts),
+                    int(is_insurance_sales),
+                    reason or "",
+                    source or "",
+                    int(checked_ts),
+                    titles_json,
+                ),
+            )
+        conn.commit()
+    except Exception as e:
+        utils.logger.warning(f"[LocalAITagger] _save_db_creator_insurance_result failed ({user_id}): {e}")
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _clean_topic_tags(text: str) -> str:
+    """Compact Xiaohongshu topic tags (`#标签[话题]#` -> `#标签`) to save context tokens."""
+    return re.sub(r"#([^#\n]+?)\[话题\]#", r"#\1", text or "").strip()
+
+
+def _extract_third_party_comment_entries(
+    raw_comments: str,
+    author_nickname: str,
+    db_path: Optional[Path] = None,
+    note_id: str = "",
+    author_user_id: str = "",
+) -> List[Dict[str, Any]]:
+    """Parse comments into indexed third-party entries carrying timestamps & IP location, stripping author replies."""
+    author_norm = (author_nickname or "").strip().lower()
+    author_uid = (author_user_id or "").strip()
+    db_entries = _lookup_db_comment_entries(db_path, note_id) if (db_path and note_id) else []
+    db_meta_map: Dict[Tuple[str, str], Tuple[int, str, str, str]] = {}
+    db_prefix_map: Dict[Tuple[str, str], Tuple[int, str, str, str]] = {}
+    for e in db_entries:
+        meta_val = (e.get("ts_ms", 0), e.get("time_str", ""), e.get("ip_location", ""), e.get("user_id", ""))
+        nick_l = e["nickname"].lower()
+        db_meta_map[(nick_l, e["content"])] = meta_val
+        norm_prefix = " ".join(e["content"].split())[:32]
+        if norm_prefix:
+            db_prefix_map.setdefault((nick_l, norm_prefix), meta_val)
+
+    def _is_author_entry(commenter_nick: str, commenter_uid: str) -> bool:
+        if author_uid and commenter_uid:
+            return commenter_uid == author_uid
+        return bool(author_norm and commenter_nick.strip().lower() == author_norm)
+
+    parsed: List[Dict[str, Any]] = []
+    if raw_comments and raw_comments.strip() not in ("-", "无", "无评论"):
+        for line in str(raw_comments).splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            m = re.match(r"^\d+\.\s*(?:\[([^\]]+)\]\s*)?([^:：\n]{1,40})[:：]\s*(.*)$", stripped)
+            if m and (m.group(1) or (len(m.group(2).strip()) <= 24 and not re.search(r"[，。！？、,.!?]", m.group(2)))):
+                raw_meta = (m.group(1) or "").strip()
+                commenter = m.group(2).strip()
+                body = m.group(3).strip()
+                if not body:
+                    continue
+                ts_ms, time_str, ip_loc = _parse_comment_bracket_meta(raw_meta)
+                uid = ""
+                matched_meta = db_meta_map.get((commenter.lower(), body)) or db_prefix_map.get(
+                    (commenter.lower(), " ".join(body.split())[:32])
+                )
+                if matched_meta:
+                    if not ts_ms and matched_meta[0]:
+                        ts_ms, time_str = matched_meta[0], matched_meta[1]
+                    if not ip_loc and matched_meta[2]:
+                        ip_loc = matched_meta[2]
+                    uid = matched_meta[3]
+                if _is_author_entry(commenter, uid):
+                    continue
+                parsed.append({
+                    "user_id": uid,
+                    "nickname": commenter,
+                    "content": body,
+                    "ts_ms": ts_ms,
+                    "time_str": time_str,
+                    "ip_location": ip_loc,
+                })
+            elif parsed:
+                parsed[-1]["content"] = f"{parsed[-1]['content']} {stripped}".strip()
+            else:
+                parsed.append({
+                    "user_id": "",
+                    "nickname": "匿名用户",
+                    "content": stripped,
+                    "ts_ms": 0,
+                    "time_str": "",
+                    "ip_location": "",
+                })
+    elif db_entries:
+        for e in db_entries:
+            if _is_author_entry(e["nickname"], e.get("user_id", "")):
+                continue
+            parsed.append(dict(e))
+
+    for seq, entry in enumerate(parsed, 1):
+        entry["idx"] = seq
+    return parsed
+
+
+def _filter_third_party_comments(raw_comments: str, author_nickname: str) -> str:
+    """Strip empty lines and replies made by the post author before sending comments to AI."""
+    if not raw_comments:
+        return ""
+    entries = _extract_third_party_comment_entries(raw_comments, author_nickname)
+    lines: List[str] = []
+    for e in entries:
+        if e.get("time_str"):
+            lines.append(f"{e['idx']}. [{e['time_str']}] {e['nickname']}: {e['content']}")
+        else:
+            lines.append(f"{e['idx']}. {e['nickname']}: {e['content']}")
+    return "\n".join(lines)
+
+
+class LocalOllamaTagger:
+    """Serial local LLM classifier backed by Ollama HTTP API."""
+
+    def __init__(
+        self,
+        model: str = DEFAULT_AI_MODEL,
+        base_url: str = DEFAULT_OLLAMA_URL,
+        keep_alive: str = DEFAULT_KEEP_ALIVE,
+        timeout_seconds: float = 90.0,
+    ):
+        self.model = (model or DEFAULT_AI_MODEL).strip() or DEFAULT_AI_MODEL
+        self.base_url = (base_url or DEFAULT_OLLAMA_URL).rstrip("/")
+        self.keep_alive = (keep_alive or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE
+        self.timeout_seconds = float(timeout_seconds)
+
+    async def _chat_json(
+        self,
+        client: httpx.AsyncClient,
+        system_prompt: str,
+        user_prompt: str,
+        schema: Dict[str, Any],
+        few_shot_messages: Optional[List[Dict[str, str]]] = None,
+    ) -> Dict[str, Any]:
+        messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        if few_shot_messages:
+            messages.extend(few_shot_messages)
+        messages.append({"role": "user", "content": user_prompt})
+        total_chars = sum(len(str(m.get("content") or "")) for m in messages)
+        ctx_size = 4096 if total_chars > 2600 else 3072
+        payload = {
+            "model": self.model,
+            "think": False,  # Mandatory: disable reasoning chain for speed and 8GB memory stability
+            "stream": False,
+            "format": schema,
+            "keep_alive": self.keep_alive,
+            "options": {
+                "temperature": 0,
+                "num_ctx": ctx_size,
+                "num_predict": 256,
+            },
+            "messages": messages,
+        }
+        resp = await client.post(f"{self.base_url}/api/chat", json=payload)
+        resp.raise_for_status()
+        data = resp.json()
+        raw_msg = (data.get("message") or {}).get("content", "")
+        parsed = _extract_json_object(raw_msg)
+        if not parsed:
+            raise ValueError(f"Ollama returned non-JSON content: {raw_msg[:120]}")
+        return parsed
+
+    async def classify_single_note(
+        self,
+        client: httpx.AsyncClient,
+        note: Dict[str, Any],
+        db_path: Optional[Path] = None,
+    ) -> Dict[str, Any]:
+        """Classify a single note (post + optional third-party comments) via isolated Ollama calls."""
+        nid = str(note.get("note_id") or "")
+        nickname = (note.get("nickname") or "未知").strip()
+        title = _clean_topic_tags(str(note.get("title") or ""))[:120]
+        desc = _clean_topic_tags(str(note.get("desc") or note.get("content") or ""))[:500]
+        comments_text = (note.get("comments") or "").strip()
+        if comments_text in ("-", "无", "无评论"):
+            comments_text = ""
+        if not comments_text and db_path:
+            comments_text = await asyncio.to_thread(_lookup_db_comments, db_path, nid)
+
+        try:
+            is_sales_author = int(note.get("creator_is_insurance_sales", -1)) == 1
+        except (TypeError, ValueError):
+            is_sales_author = False
+
+        post_llm_ins_raw = ""
+        if is_sales_author:
+            ins_reason = (note.get("creator_insurance_reason") or "识别为保险销售人员").strip()
+            post_is_marketing = True
+            post_has_real_voice = False
+            post_reason = f"博主为保险销售（{ins_reason}），主帖视为商业引流"
+        else:
+            post_prompt = f"博主昵称：{nickname}\n标题：{title}\n正文：{desc or '无正文'}"
+            post_res = await self._chat_json(
+                client,
+                POST_SYSTEM_PROMPT,
+                post_prompt,
+                POST_JSON_SCHEMA,
+                few_shot_messages=POST_FEW_SHOT_MESSAGES,
+            )
+            post_llm_ins_raw = str(post_res.get("insurance_type") or "").strip()
+
+            if "category" in post_res:
+                cat = str(post_res.get("category") or "").strip()
+                post_is_marketing = cat == "供方接单或营销推广"
+                post_has_real_voice = cat == "消费者求服务或提问"
+                post_reason = str(post_res.get("author_goal") or cat).strip()
+            else:
+                post_is_marketing = bool(post_res.get("post_is_marketing", False))
+                post_has_real_voice = bool(post_res.get("post_has_real_voice", False))
+                post_reason = str(post_res.get("reason") or "").strip()
+
+        third_party_entries = await asyncio.to_thread(
+            _extract_third_party_comment_entries,
+            comments_text,
+            nickname,
+            db_path=db_path,
+            note_id=nid,
+            author_user_id=str(note.get("user_id") or ""),
+        )
+        comment_has_real_voice = False
+        comment_reason = ""
+        comm_llm_ins_raw = ""
+        matched_customer_entries: List[Dict[str, Any]] = []
+        candidate_entries: List[Dict[str, Any]] = []
+        if third_party_entries:
+            sales_uids = await asyncio.to_thread(
+                _lookup_db_sales_user_ids,
+                db_path,
+                [str(e.get("user_id") or "") for e in third_party_entries],
+            )
+            filtered_sales_cnt = 0
+            for e in third_party_entries:
+                is_sales_c, _ = is_obvious_sales_or_peer_comment(
+                    nickname=e.get("nickname") or "",
+                    content=e.get("content") or "",
+                    user_id=str(e.get("user_id") or ""),
+                    sales_user_ids=sales_uids,
+                )
+                if is_sales_c:
+                    filtered_sales_cnt += 1
+                    continue
+                item_copy = dict(e)
+                item_copy["idx"] = len(candidate_entries) + 1
+                candidate_entries.append(item_copy)
+
+            if not candidate_entries:
+                comment_has_real_voice = False
+                comment_reason = f"已拦截 {filtered_sales_cnt} 条销售/同行/引流评论，无真实客户"
+            else:
+                prompt_candidates = candidate_entries[:12]
+                prompt_comm_lines = [
+                    f"{e['idx']}. {e['nickname']}: {' '.join(str(e['content']).split())[:95]}"
+                    for e in prompt_candidates
+                ]
+                comm_text_for_llm = "\n".join(prompt_comm_lines)
+                role_label = "供方接单或招工帖" if post_is_marketing else ("消费者求助帖" if post_has_real_voice else "纯观点讨论帖")
+                comm_prompt = f"原帖性质：{role_label}\n原帖标题：{title[:60]}\n评论内容：\n{comm_text_for_llm}"
+                comm_res = await self._chat_json(
+                    client,
+                    COMMENT_SYSTEM_PROMPT,
+                    comm_prompt,
+                    COMM_JSON_SCHEMA,
+                    few_shot_messages=COMM_FEW_SHOT_MESSAGES,
+                )
+                comm_llm_ins_raw = str(comm_res.get("insurance_type") or "").strip()
+                if "has_real_customer_inquiry" in comm_res:
+                    comment_has_real_voice = bool(comm_res.get("has_real_customer_inquiry", False))
+                    comment_reason = str(comm_res.get("summary") or "").strip()
+                else:
+                    comment_has_real_voice = bool(comm_res.get("comment_has_real_voice", False))
+                    comment_reason = str(comm_res.get("reason") or "").strip()
+
+                if filtered_sales_cnt and comment_reason:
+                    comment_reason = f"{comment_reason}（另规则过滤 {filtered_sales_cnt} 条销售评论）"
+
+                if comment_has_real_voice:
+                    if "real_customer_indices" in comm_res:
+                        raw_indices = comm_res.get("real_customer_indices") or []
+                        entry_by_idx = {e["idx"]: e for e in prompt_candidates}
+                        if isinstance(raw_indices, list):
+                            for raw_idx in raw_indices:
+                                try:
+                                    idx_int = int(raw_idx)
+                                except (TypeError, ValueError):
+                                    continue
+                                if idx_int in entry_by_idx and entry_by_idx[idx_int] not in matched_customer_entries:
+                                    matched_customer_entries.append(entry_by_idx[idx_int])
+                        if not matched_customer_entries:
+                            # Model returned [] or invalid indices: never dump unverified commenters
+                            comment_has_real_voice = False
+                    else:
+                        matched_customer_entries = list(prompt_candidates)
+
+        has_voice = post_has_real_voice or comment_has_real_voice
+        if post_has_real_voice and comment_has_real_voice:
+            voice_loc = "帖子和评论区"
+        elif post_has_real_voice:
+            voice_loc = "帖子"
+        elif comment_has_real_voice:
+            voice_loc = "评论区"
+        else:
+            voice_loc = "无"
+
+        if has_voice:
+            matched_comm_text = "\n".join(str(e.get("content") or "") for e in matched_customer_entries)
+            insurance_type_val = resolve_combined_insurance_type(
+                post_text=f"{title}\n{desc}",
+                comment_text=matched_comm_text,
+                post_llm_raw=post_llm_ins_raw,
+                comment_llm_raw=comm_llm_ins_raw,
+                comment_has_real_voice=comment_has_real_voice,
+                source_keyword=str(note.get("source_keyword") or ""),
+                post_has_real_voice=post_has_real_voice,
+            )
+        else:
+            insurance_type_val = ""
+
+        voice_times_text, _ = build_real_user_voice_times_text(
+            post_has_real_voice=post_has_real_voice,
+            post_ts_raw=note.get("create_time") or note.get("time"),
+            comment_entries=matched_customer_entries,
+        )
+        voice_comments_list = build_real_user_voice_comments_list(matched_customer_entries)
+        voice_comments_json = (
+            json.dumps(voice_comments_list, ensure_ascii=False) if voice_comments_list else ""
+        )
+
+        if post_is_marketing:
+            new_q_tag = "peer_marketing"
+        elif post_has_real_voice:
+            new_q_tag = "real_user"
+        else:
+            existing_q = (note.get("quality_tag") or "normal").strip()
+            new_q_tag = "normal" if existing_q == "peer_marketing" else existing_q
+
+        reason_parts = []
+        if post_reason:
+            reason_parts.append(f"帖子:{post_reason}")
+        if comment_reason:
+            reason_parts.append(f"评论区:{comment_reason}")
+        combined_reason = " | ".join(reason_parts) or ("营销内容" if post_is_marketing else "非营销内容")
+
+        now_ms = int(time.time() * 1000)
+        return {
+            "ai_is_marketing": 1 if post_is_marketing else 0,
+            "has_real_user_voice": 1 if has_voice else 0,
+            "real_user_voice_location": voice_loc,
+            "real_user_voice_times": voice_times_text,
+            "real_user_voice_comments": voice_comments_json,
+            "insurance_type": insurance_type_val,
+            "ai_tag_reason": combined_reason,
+            "ai_model": self.model,
+            "ai_tagged_ts": now_ms,
+            "quality_tag": new_q_tag,
+            "quality_reason": f"[AI校验] {combined_reason}",
+        }
+
+    async def classify_creator_insurance_sales(
+        self,
+        client: httpx.AsyncClient,
+        nickname: str,
+        bio_desc: str,
+        recent_titles: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Classify whether an author is an insurance sales agent in ONE local Ollama call."""
+        titles_clean = [
+            _clean_topic_tags(str(t or ""))[:40]
+            for t in (recent_titles or [])[:20]
+            if str(t or "").strip()
+        ]
+        titles_block = "\n".join(f"{idx}. {t}" for idx, t in enumerate(titles_clean, 1)) or "（暂无作品列表）"
+        bio_clean = _clean_topic_tags(str(bio_desc or ""))[:200] or "（无简介）"
+        prompt = (
+            f"博主昵称：{(nickname or '未知').strip()}\n"
+            f"主页简介：{bio_clean}\n"
+            f"近期作品标题({len(titles_clean)}篇)：\n{titles_block}"
+        )
+        res = await self._chat_json(
+            client,
+            INSURANCE_CREATOR_SYSTEM_PROMPT,
+            prompt,
+            INSURANCE_CREATOR_JSON_SCHEMA,
+            few_shot_messages=INSURANCE_CREATOR_FEW_SHOTS,
+        )
+        is_sales = bool(res.get("is_insurance_sales", False))
+        summary_txt = str(res.get("profile_summary") or "").strip()
+        if not summary_txt:
+            summary_txt = "主页高频发布保险营销内容" if is_sales else "主页以日常内容为主，非保险销售"
+        return {
+            "is_insurance_sales": 1 if is_sales else 0,
+            "reason": summary_txt,
+            "source": "ai_homepage",
+        }
+
+
+async def tag_notes_batch_serially(
+    notes: List[Dict[str, Any]],
+    model: str = DEFAULT_AI_MODEL,
+    base_url: str = DEFAULT_OLLAMA_URL,
+    keep_alive: str = DEFAULT_KEEP_ALIVE,
+    db_path: Optional[Path] = None,
+    log_fn: Optional[Callable[[str, str], Awaitable[None]]] = None,
+    enable_post_tag: bool = True,
+    enable_insurance_sales_check: bool = False,
+) -> Dict[str, Any]:
+    """
+    Sequentially validate all notes in-place using local Ollama (one-by-one under global lock).
+    Supports independent post intent verification (`enable_post_tag`) and creator insurance-sales
+    homepage verification (`enable_insurance_sales_check`), sharing one serialized model queue.
+    """
+
+    async def _emit(message: str, level: str = "info") -> None:
+        if level == "warning":
+            utils.logger.warning(message)
+        elif level == "error":
+            utils.logger.error(message)
+        else:
+            utils.logger.info(message)
+        if log_fn:
+            try:
+                await log_fn(message, level)
+            except Exception:
+                pass
+
+    summary: Dict[str, Any] = {
+        "total": len(notes),
+        "checked_count": 0,
+        "failed_count": 0,
+        "marketing_count": 0,
+        "real_voice_count": 0,
+        "insurance_sales_count": 0,
+        "creator_results": {},
+        "swap_occurred": False,
+        "before_snapshot": {},
+        "after_snapshot": {},
+    }
+    if not notes or (not enable_post_tag and not enable_insurance_sales_check):
+        return summary
+
+    tagger = LocalOllamaTagger(model=model, base_url=base_url, keep_alive=keep_alive)
+
+    async def _unload_ollama_model() -> None:
+        """Immediately evict loaded Ollama model from 8GB unified RAM via keep_alive=0."""
+        import urllib.request
+
+        def _post_unload() -> None:
+            url = f"{tagger.base_url}/api/generate"
+            body = json.dumps({"model": tagger.model, "keep_alive": 0}).encode("utf-8")
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=3.0):
+                pass
+
+        try:
+            await asyncio.to_thread(_post_unload)
+        except Exception:
+            pass
+
+    async def _check_mid_swap(
+        stage_label: str, baseline_snap: Dict[str, Any], prev_swap_outs: int
+    ) -> Tuple[int, bool]:
+        mid_snap = await asyncio.to_thread(get_system_resource_snapshot)
+        cur_so = mid_snap.get("swap_outs", 0)
+        d_used = round(mid_snap.get("swap_used_mb", 0.0) - baseline_snap.get("swap_used_mb", 0.0), 1)
+        avail_mb = float(mid_snap.get("available_ram_mb", 9999.0) or 0.0)
+        should_abort = False
+        if cur_so > prev_swap_outs:
+            d_so = cur_so - prev_swap_outs
+            await _emit(
+                f"⚠️ [{stage_label}·发生Swap] 检测到新内存交换 (+{d_so} SwapOuts, Swap累计变化 {d_used:+.1f}MB, 当前可用内存 {avail_mb}MB)",
+                "warning",
+            )
+            summary["swap_occurred"] = True
+            prev_swap_outs = cur_so
+
+            # Active 8GB thrashing protection: back off and abort batch if swap spikes critically
+            if (d_so >= 25000 or d_used >= 500.0) and avail_mb < 750.0 and mid_snap.get("ollama_rss_mb", 0.0) > 100.0:
+                await _emit(
+                    f"🧹 [8GB内存保护] 检测到剧烈 Swap 抖动（可用仅 {avail_mb}MB，Swap {d_used:+.1f}MB），立即卸载 Ollama 模型并降温停顿...",
+                    "warning",
+                )
+                await _unload_ollama_model()
+                await asyncio.sleep(1.5)
+                recheck_snap = await asyncio.to_thread(get_system_resource_snapshot)
+                if recheck_snap.get("available_ram_mb", 9999.0) < 600.0 and d_used >= 800.0:
+                    should_abort = True
+                    await _emit(
+                        "🛑 [8GB内存熔断] 物理可用内存过低，已提前中止本批剩余 AI 推理（保留已标结果，其余按规则降级）以防整机卡死。",
+                        "warning",
+                    )
+        return prev_swap_outs, should_abort
+
+    async with _GLOBAL_AI_LOCK:
+        before_snap = await asyncio.to_thread(get_system_resource_snapshot)
+        summary["before_snapshot"] = before_snap
+        mode_tags = []
+        if enable_insurance_sales_check:
+            mode_tags.append("作者保险销售校验")
+        if enable_post_tag:
+            mode_tags.append("帖子真实声音校验")
+        before_msg, before_warn = format_resource_log(
+            before_snap,
+            stage=f"AI打标开始({len(notes)}条, 模式:{'+'.join(mode_tags)}, 模型:{tagger.model}, think=false)",
+        )
+        await _emit(before_msg, "warning" if before_warn else "info")
+
+        t_batch_start = time.time()
+        is_loopback = ("127.0.0.1" in tagger.base_url) or ("localhost" in tagger.base_url)
+        consecutive_failures = 0
+        max_consecutive_failures = 3
+        aborted_by_guard = False
+        try:
+            async with httpx.AsyncClient(timeout=tagger.timeout_seconds, trust_env=not is_loopback) as client:
+                prev_swap_outs = before_snap.get("swap_outs", 0)
+
+                # Phase 1: Deduplicated creator insurance-sales classification
+                if enable_insurance_sales_check:
+                    creator_cache: Dict[str, Dict[str, Any]] = {}
+                    for note in notes:
+                        if aborted_by_guard:
+                            break
+                        uid = str(note.get("user_id") or "").strip()
+                        if not uid or uid in creator_cache:
+                            continue
+
+                        now_ms = int(time.time() * 1000)
+                        nickname = (note.get("nickname") or "").strip()
+                        pre_flag = note.get("creator_is_insurance_sales", -1)
+                        pre_reason = (note.get("creator_insurance_reason") or "").strip()
+                        bio_desc = (note.get("_creator_desc") or "").strip()
+                        recent_titles = _parse_titles_payload(note.get("_creator_recent_titles"))
+
+                        db_prof = (
+                            await asyncio.to_thread(_lookup_db_creator_profile, db_path, uid)
+                            if db_path
+                            else {}
+                        )
+                        if not nickname:
+                            nickname = (db_prof.get("nickname") or "").strip()
+                        if not bio_desc:
+                            bio_desc = (db_prof.get("desc") or "").strip()
+                        if not recent_titles:
+                            recent_titles = db_prof.get("recent_note_titles") or []
+
+                        # 1a. Reuse pre-tagged or valid TTL DB cache (0 LLM calls)
+                        if pre_flag in (0, 1) and pre_reason:
+                            creator_cache[uid] = {
+                                "is_insurance_sales": int(pre_flag),
+                                "reason": pre_reason,
+                                "source": "cache",
+                                "checked_ts": now_ms,
+                                "nickname": nickname,
+                            }
+                            continue
+                        if db_prof and is_creator_insurance_cache_valid(
+                            db_prof.get("is_insurance_sales"),
+                            db_prof.get("insurance_checked_ts"),
+                            now_ms=now_ms,
+                        ):
+                            creator_cache[uid] = {
+                                "is_insurance_sales": int(db_prof["is_insurance_sales"]),
+                                "reason": db_prof.get("insurance_sales_reason") or "命中数据库历史画像缓存",
+                                "source": "cache",
+                                "checked_ts": int(db_prof["insurance_checked_ts"]),
+                                "nickname": nickname,
+                            }
+                            continue
+
+                        # 1b. Deterministic nickname/bio strong-rule match (0 LLM calls)
+                        hit_rule, rule_reason = match_obvious_insurance_sales_profile(nickname, bio_desc)
+                        if hit_rule:
+                            verdict = {
+                                "is_insurance_sales": 1,
+                                "reason": rule_reason,
+                                "source": "rule_profile",
+                                "checked_ts": now_ms,
+                                "nickname": nickname,
+                            }
+                            creator_cache[uid] = verdict
+                            await asyncio.to_thread(
+                                _save_db_creator_insurance_result,
+                                db_path, uid, 1, rule_reason, "rule_profile", now_ms,
+                                nickname=nickname, bio_desc=bio_desc, recent_titles=recent_titles,
+                            )
+                            await _emit(f"🛡️ [作者直判] {nickname or uid} => 是保险销售 ({rule_reason})", "info")
+                            continue
+
+                        # 1c. Homepage list evaluation (0ms skip if totally clean, else 1 Ollama call)
+                        if bio_desc or recent_titles:
+                            if not has_insurance_homepage_signal(nickname, bio_desc, recent_titles):
+                                clean_reason = f"主页简介与近期 {len(recent_titles)} 篇作品均无保险相关内容"
+                                verdict = {
+                                    "is_insurance_sales": 0,
+                                    "reason": clean_reason,
+                                    "source": "rule_homepage_clean",
+                                    "checked_ts": now_ms,
+                                    "nickname": nickname,
+                                }
+                                creator_cache[uid] = verdict
+                                await asyncio.to_thread(
+                                    _save_db_creator_insurance_result,
+                                    db_path, uid, 0, clean_reason, "rule_homepage_clean", now_ms,
+                                    nickname=nickname, bio_desc=bio_desc, recent_titles=recent_titles,
+                                )
+                                continue
+
+                            t_creator = time.time()
+                            try:
+                                ai_creator = await tagger.classify_creator_insurance_sales(
+                                    client, nickname=nickname, bio_desc=bio_desc, recent_titles=recent_titles
+                                )
+                                consecutive_failures = 0
+                                verdict = {
+                                    "is_insurance_sales": int(ai_creator["is_insurance_sales"]),
+                                    "reason": ai_creator["reason"],
+                                    "source": "ai_homepage",
+                                    "checked_ts": now_ms,
+                                    "nickname": nickname,
+                                }
+                                creator_cache[uid] = verdict
+                                await asyncio.to_thread(
+                                    _save_db_creator_insurance_result,
+                                    db_path, uid, verdict["is_insurance_sales"], verdict["reason"], "ai_homepage", now_ms,
+                                    nickname=nickname, bio_desc=bio_desc, recent_titles=recent_titles,
+                                )
+                                ins_lbl = format_insurance_sales_label(verdict["is_insurance_sales"])
+                                await _emit(
+                                    f"🕵️ [作者AI画像] {nickname or uid} (样本{len(recent_titles)}条) => 保险销售:{ins_lbl} | 耗时 {round(time.time() - t_creator, 2)}s ({verdict['reason']})",
+                                    "info",
+                                )
+                            except Exception as exc:
+                                summary["failed_count"] += 1
+                                consecutive_failures += 1
+                                await _emit(f"⚠️ [作者AI画像失败] {nickname or uid}: {exc}", "warning")
+                                if consecutive_failures >= max_consecutive_failures:
+                                    aborted_by_guard = True
+                                    await _emit(
+                                        f"🛑 [Ollama熔断] 连续 {consecutive_failures} 次调用失败，提前中止本批剩余 AI 校验（降级使用规则结果）。",
+                                        "warning",
+                                    )
+                                    break
+                            prev_swap_outs, mem_abort = await _check_mid_swap("作者AI画像", before_snap, prev_swap_outs)
+                            if mem_abort:
+                                aborted_by_guard = True
+                                break
+                            await asyncio.sleep(0.05)
+
+                    summary["creator_results"] = creator_cache
+                    for note in notes:
+                        uid = str(note.get("user_id") or "").strip()
+                        if uid and uid in creator_cache:
+                            note["creator_is_insurance_sales"] = creator_cache[uid]["is_insurance_sales"]
+                            note["creator_insurance_reason"] = creator_cache[uid]["reason"]
+                        if note.get("creator_is_insurance_sales") == 1:
+                            summary["insurance_sales_count"] += 1
+
+                # Phase 2: Post + comment evaluation (independent from creator insurance flag;
+                # sales author only disqualifies the post body itself, never hides real buyer comments)
+                for idx, note in enumerate(notes, 1):
+                    if aborted_by_guard:
+                        break
+                    t_item = time.time()
+                    nid = str(note.get("note_id") or "")
+                    title_preview = (note.get("title") or "")[:24]
+
+                    if not enable_post_tag:
+                        if enable_insurance_sales_check and note.get("creator_is_insurance_sales") == 1:
+                            ins_reason = (note.get("creator_insurance_reason") or "识别为保险销售人员").strip()
+                            note.update({
+                                "ai_is_marketing": 1,
+                                "quality_tag": "peer_marketing",
+                                "quality_reason": f"[保险销售识别] {ins_reason}",
+                            })
+                            summary["marketing_count"] += 1
+                            await _emit(
+                                f"🛡️ [作者保险销售标注 {idx}/{len(notes)}] {nid} 《{title_preview}》 => 主帖归为营销（未开启帖子/评论真实声音模型打标）",
+                                "info",
+                            )
+                        continue
+
+                    try:
+                        res = await tagger.classify_single_note(client, note, db_path=db_path)
+                        consecutive_failures = 0
+                        note.update(res)
+                        summary["checked_count"] += 1
+                        if res["ai_is_marketing"] == 1:
+                            summary["marketing_count"] += 1
+                        if res["has_real_user_voice"] == 1:
+                            summary["real_voice_count"] += 1
+
+                        voice_lbl = format_real_user_voice_label(res["has_real_user_voice"], res["real_user_voice_location"])
+                        mkt_lbl = "营销" if res["ai_is_marketing"] == 1 else "非营销"
+                        ins_type_lbl = res.get("insurance_type") or "-"
+                        await _emit(
+                            f"🤖 [AI打标 {idx}/{len(notes)}] {nid} 《{title_preview}》 => {mkt_lbl} | 真实用户声音: {voice_lbl} | 保险类型: {ins_type_lbl} | 耗时 {round(time.time() - t_item, 2)}s ({res['ai_tag_reason']})",
+                            "info",
+                        )
+                    except Exception as exc:
+                        summary["failed_count"] += 1
+                        consecutive_failures += 1
+                        await _emit(
+                            f"⚠️ [AI打标失败 {idx}/{len(notes)}] {nid} 《{title_preview}》降级保留原规则属性: {exc}",
+                            "warning",
+                        )
+                        if consecutive_failures >= max_consecutive_failures:
+                            aborted_by_guard = True
+                            await _emit(
+                                f"🛑 [Ollama熔断] 连续 {consecutive_failures} 次调用失败，提前中止本批剩余 AI 校验（降级保留原规则属性）。",
+                                "warning",
+                            )
+                            break
+
+                    prev_swap_outs, mem_abort = await _check_mid_swap(f"AI打标 {idx}/{len(notes)}", before_snap, prev_swap_outs)
+                    if mem_abort:
+                        aborted_by_guard = True
+                        break
+                    await asyncio.sleep(0.05)
+        except Exception as outer_exc:
+            await _emit(f"⚠️ [AI打标异常中断] Ollama 调用异常，降级使用原规则结果: {outer_exc}", "warning")
+
+        after_snap = await asyncio.to_thread(get_system_resource_snapshot)
+        summary["after_snapshot"] = after_snap
+        after_msg, after_warn = format_resource_log(
+            after_snap,
+            stage=f"AI打标完成(成功{summary['checked_count']}/{len(notes)}, 总耗时{round(time.time() - t_batch_start, 2)}s, keep_alive={tagger.keep_alive})",
+            baseline=before_snap,
+        )
+        summary["swap_occurred"] = summary["swap_occurred"] or after_warn
+        await _emit(after_msg, "warning" if after_warn else "info")
+
+        if after_snap.get("ollama_rss_mb", 0.0) > 100.0 and (
+            after_warn
+            or after_snap.get("pressure_level") == "high_swap"
+            or float(after_snap.get("available_ram_mb", 9999.0) or 0.0) < 1200.0
+        ):
+            await _unload_ollama_model()
+            await _emit("🧹 [8GB内存保护] 本批打标结束且存在内存压力，已立即释放 Ollama 模型显存/内存。", "info")
+
+    return summary

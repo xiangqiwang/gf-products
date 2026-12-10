@@ -157,6 +157,13 @@ def _extract_music_download_url(aweme_detail: Dict) -> str:
 async def update_douyin_aweme(aweme_item: Dict):
     aweme_id = aweme_item.get("aweme_id")
     user_info = aweme_item.get("author", {})
+
+    from tools.data_filter import should_skip_item
+    skip, reason = should_skip_item(aweme_item, user_info=user_info, platform="douyin")
+    if skip:
+        utils.logger.info(f"[store.douyin.update_douyin_aweme] Skipping aweme {aweme_id}: {reason}")
+        return
+
     interact_info = aweme_item.get("statistics", {})
     save_content_item = {
         "aweme_id": aweme_id,
@@ -197,7 +204,7 @@ async def batch_update_dy_aweme_comments(aweme_id: str, comments: List[Dict]):
 
 async def update_dy_aweme_comment(aweme_id: str, comment_item: Dict):
     comment_aweme_id = comment_item.get("aweme_id")
-    if aweme_id != comment_aweme_id:
+    if comment_aweme_id is not None and str(aweme_id) != str(comment_aweme_id):
         utils.logger.error(f"[store.douyin.update_dy_aweme_comment] comment_aweme_id: {comment_aweme_id} != aweme_id: {aweme_id}")
         return
     user_info = comment_item.get("user", {})

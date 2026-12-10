@@ -1,5 +1,9 @@
 #!/bin/bash
 
+# Get the directory of the script and cd into it
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
+cd "$SCRIPT_DIR"
+
 # MediaCrawler Startup Script
 # This script handles dependency sync and starts the API server.
 
@@ -19,9 +23,17 @@ fi
 echo "📦 [1/2] Syncing dependencies..."
 uv sync
 
+# 清理可能残留的代理环境变量，确保监控爬虫保持国内直连（不干扰系统/Edge/AI 工具）
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+
 # Run the API server
 echo "🌐 [2/2] Starting WebUI API server..."
 echo "👉 Access the dashboard at: http://localhost:8080"
 echo "----------------------------------------"
 
-uv run uvicorn api.main:app --port 8080 --host 0.0.0.0 --no-access-log
+if [ "${1:-}" = "--reload" ] || [ "${DEV_RELOAD:-0}" = "1" ]; then
+    echo "⚠️ [Dev Mode] 热重载 (--reload) 已开启：代码变动会重启服务端并中断当前挂机任务"
+    uv run uvicorn api.main:app --port 8080 --host 0.0.0.0 --reload --no-access-log
+else
+    uv run uvicorn api.main:app --port 8080 --host 0.0.0.0 --no-access-log
+fi
