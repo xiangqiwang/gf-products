@@ -215,7 +215,7 @@ class XhsDbStoreImplement(AbstractStore):
         # Only prefix "[重复]" once a note has already been pushed (is_pushed == 1);
         # re-crawling an unpushed note must not prevent future push delivery.
         stmt_select = (
-            select(XhsNote.title, XhsNote.is_pushed)
+            select(XhsNote.title, XhsNote.is_pushed, XhsNote.collect_source)
             .where(XhsNote.note_id == note_id)
             .order_by(XhsNote.is_pushed.desc(), XhsNote.id.asc())
             .limit(1)
@@ -224,6 +224,7 @@ class XhsDbStoreImplement(AbstractStore):
         row = res.first()
         existing_title = (row[0] or "") if row else ""
         existing_is_pushed = row[1] if row else 0
+        existing_source = (row[2] or "") if row else ""
 
         raw_title = content_item.get("title") or existing_title or ""
         if existing_is_pushed == 1:
@@ -259,7 +260,9 @@ class XhsDbStoreImplement(AbstractStore):
             update_data["real_user_voice_times"] = _safe_str(content_item.get("real_user_voice_times"))
         if content_item.get("real_user_voice_comments"):
             update_data["real_user_voice_comments"] = _safe_str(content_item.get("real_user_voice_comments"))
-        if content_item.get("collect_source"):
+        if content_item.get("collect_source") and not existing_source:
+            # 首次来源锁定：采集中心先入库的帖子，后续被监控重新采到时仍是 collection，
+            # 否则下一轮监控就会把它当成自己的新增数据发邮件，隔离等于没做。
             update_data["collect_source"] = _safe_str(content_item.get("collect_source"))
 
         stmt = update(XhsNote).where(XhsNote.note_id == note_id).values(**update_data)

@@ -129,3 +129,48 @@ def test_store_writes_collect_source(monkeypatch):
 
     assert row is not None
     assert row[0] == "collection"
+
+
+def test_collect_source_is_first_touch_sticky(monkeypatch):
+    """采集中心先入库的帖子，被监控重新采到时来源不能被改写成 monitor。"""
+    import config
+    from store.xhs import update_xhs_note
+
+    now_ms = int(time.time() * 1000)
+    item = {
+        "note_id": "cs_store_note_2",
+        "type": "normal",
+        "title": "求推荐百万医疗险，怎么选比较划算",
+        "desc": "给爸妈配一份医疗险，预算充足，希望听听大家建议，谢谢",
+        "time": now_ms,
+        "user": {"user_id": "u_cs_store2", "nickname": "测试号2", "avatar": ""},
+        "interact_info": {"liked_count": "1", "collected_count": "0", "comment_count": "0", "share_count": "0"},
+        "image_list": [],
+        "tag_list": [],
+    }
+
+    conn = _connect()
+    try:
+        conn.execute("DELETE FROM xhs_note WHERE note_id = 'cs_store_note_2'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(config, "COLLECT_SOURCE", "collection", raising=False)
+    asyncio.run(update_xhs_note(item))
+
+    monkeypatch.setattr(config, "COLLECT_SOURCE", "monitor", raising=False)
+    asyncio.run(update_xhs_note(item))
+
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT collect_source FROM xhs_note WHERE note_id = 'cs_store_note_2'"
+        ).fetchone()
+        conn.execute("DELETE FROM xhs_note WHERE note_id = 'cs_store_note_2'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert row is not None
+    assert row[0] == "collection"
