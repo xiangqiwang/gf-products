@@ -981,6 +981,7 @@ def render_monitor_new_notes_html(
     show_voice_comments_col: Optional[bool] = None,
     db_path: Optional[Any] = None,
     show_insurance_type_col: Optional[bool] = None,
+    show_affluence_col: Optional[bool] = None,
 ) -> str:
     """渲染实时监控发现新笔记的速报邮件 (高可读性宽屏汇总表 + 真实客户评论卡片 + Excel 附件提示)"""
     from pathlib import Path
@@ -1013,6 +1014,11 @@ def render_monitor_new_notes_html(
         )
     else:
         use_insurance_type_col = bool(show_insurance_type_col)
+
+    if show_affluence_col is None:
+        use_affluence_col = any(_coerce_int_flag((n or {}).get("affluence_score", -1)) >= 0 for n in (new_notes or []))
+    else:
+        use_affluence_col = bool(show_affluence_col)
 
     resolved_voice_times = [resolve_note_voice_times_display(n) for n in (new_notes or [])]
     if show_voice_time_col is None:
@@ -1125,6 +1131,43 @@ def render_monitor_new_notes_html(
             ins_td_html = f'<td style="padding: 10px 8px; text-align: center; font-size: 12px; vertical-align: top;">{ins_cell}</td>'
             if ins_reason_raw:
                 ins_reason_html = f'<div style="font-size: 11px; color: #9a3412; background: #fff7ed; padding: 5px 9px; border-radius: 4px; margin-top: 6px; border-left: 3px solid #f97316; line-height: 1.45;">🕵️ 作者画像: {html.escape(ins_reason_raw)}</div>'
+
+        aff_td_html = ""
+        aff_card_badge = ""
+        aff_reason_html = ""
+        if use_affluence_col:
+            aff_score = _coerce_int_flag(n.get("affluence_score", -1))
+            aff_reason_raw = (n.get("affluence_reason") or "").strip()
+            aff_style = None
+            if aff_score >= 80:
+                aff_style = ("#fee2e2", "#b91c1c", "#fecaca", "高")
+            elif aff_score >= 60:
+                aff_style = ("#ffedd5", "#c2410c", "#fed7aa", "较高")
+            elif aff_score >= 40:
+                aff_style = ("#fef9c3", "#a16207", "#fde68a", "中")
+            elif aff_score >= 0:
+                aff_style = ("#f1f5f9", "#475569", "#e2e8f0", "低")
+            if aff_style:
+                aff_bg, aff_fg, aff_bd, aff_level = aff_style
+                aff_cell = (
+                    f'<span title="{html.escape(aff_reason_raw)}" style="display: inline-block; background: {aff_bg}; '
+                    f'color: {aff_fg}; border: 1px solid {aff_bd}; padding: 2px 7px; border-radius: 4px; '
+                    f'font-weight: 700; font-size: 11px; white-space: nowrap;">💎 {aff_score} · {aff_level}</span>'
+                )
+                aff_card_badge = (
+                    f'<span style="font-size: 11px; background: {aff_bg}; color: {aff_fg}; padding: 2px 6px; '
+                    f'border-radius: 4px; font-weight: 700; margin-right: 6px; border: 1px solid {aff_bd};">'
+                    f'💎 消费潜力 {aff_score} · {aff_level}</span>'
+                )
+                if aff_reason_raw:
+                    aff_reason_html = (
+                        f'<div style="font-size: 11px; color: #9a3412; background: #fffbeb; padding: 5px 9px; '
+                        f'border-radius: 4px; margin-top: 6px; border-left: 3px solid #f59e0b; line-height: 1.45;">'
+                        f'💎 消费潜力依据: {html.escape(aff_reason_raw)}</div>'
+                    )
+            else:
+                aff_cell = '<span style="color: #94a3b8; font-size: 12px;" title="证据不足或未评估">—</span>'
+            aff_td_html = f'<td style="padding: 10px 8px; text-align: center; font-size: 12px; vertical-align: top;">{aff_cell}</td>'
 
         voice_time_td_html = ""
         voice_time_card_html = ""
@@ -1244,6 +1287,7 @@ def render_monitor_new_notes_html(
             {voice_time_td_html}
             {voice_comm_td_html}
             {ins_td_html}
+            {aff_td_html}
             <td style="padding: 10px 8px; text-align: center; font-size: 12px; white-space: nowrap; vertical-align: top;">
                 <a href="{url}" target="_blank" style="display: inline-block; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 3px 8px; border-radius: 4px; font-weight: 600; text-decoration: none;">查看</a>
             </td>
@@ -1263,7 +1307,7 @@ def render_monitor_new_notes_html(
             <table style="width: 100%; border-collapse: collapse; margin-bottom: 8px;">
                 <tr>
                     <td style="padding: 0; vertical-align: top; line-height: 1.5;">
-                        <div style="margin-bottom: 4px;">{quality_badge}{voice_card_badge}{ins_type_card_badge}{ins_card_badge}</div>
+                        <div style="margin-bottom: 4px;">{quality_badge}{voice_card_badge}{ins_type_card_badge}{ins_card_badge}{aff_card_badge}</div>
                         <div style="font-size: 15px; font-weight: 700; color: #0f172a;">
                             <a href="{url}" target="_blank" style="color: #0f172a; text-decoration: none;">{idx}. {title}</a>
                         </div>
@@ -1283,6 +1327,7 @@ def render_monitor_new_notes_html(
             {desc_block_html}
             {ai_reason_html}
             {ins_reason_html}
+            {aff_reason_html}
             <div style="margin-top: 8px; text-align: right;">
                 <a href="{url}" target="_blank" style="color: #2563eb; text-decoration: none; font-weight: 600; font-size: 12px;">打开笔记原文 ➔</a>
             </div>
@@ -1319,6 +1364,7 @@ def render_monitor_new_notes_html(
         + (1 if has_excel_voice_times else 0)
         + (1 if has_excel_voice_comms else 0)
         + (1 if has_excel_insurance_type else 0)
+        + (2 if use_affluence_col else 0)
     )
     attachment_banner = ""
     if attachment_filename:
@@ -1365,6 +1411,7 @@ def render_monitor_new_notes_html(
     voice_time_th_html = '<th style="padding: 10px 8px; width: 168px; white-space: nowrap;">真实客户发声时间</th>' if use_voice_time_col else ""
     voice_comm_th_html = '<th style="padding: 10px 8px; width: 255px; white-space: nowrap;">真实客户评论内容</th>' if use_voice_comments_col else ""
     ins_th_html = '<th style="padding: 10px 8px; text-align: center; width: 96px; white-space: nowrap;">博主是否保险销售</th>' if use_insurance_col else ""
+    aff_th_html = '<th style="padding: 10px 8px; text-align: center; width: 92px; white-space: nowrap;">消费潜力</th>' if use_affluence_col else ""
     summary_table_html = f"""
     <div style="margin: 0 24px 20px;">
         <div style="font-size: 14px; font-weight: 700; color: #1e293b; margin-bottom: 10px;">📊 本批新帖汇总一览表（共 {len(new_notes)} 条{' · 已按真实用户声音与时效优先排序' if (use_ai_col or use_insurance_col) else ''}）</div>
@@ -1379,6 +1426,7 @@ def render_monitor_new_notes_html(
                         {voice_time_th_html}
                         {voice_comm_th_html}
                         {ins_th_html}
+                        {aff_th_html}
                         <th style="padding: 10px 8px; text-align: center; width: 54px; white-space: nowrap;">详情</th>
                     </tr>
                 </thead>

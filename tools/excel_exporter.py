@@ -95,6 +95,7 @@ def build_notes_excel(
     include_voice_time_col: Optional[bool] = None,
     include_voice_comments_col: Optional[bool] = None,
     include_insurance_type_col: Optional[bool] = None,
+    include_affluence_col: Optional[bool] = None,
 ) -> Path:
     """Build a styled Excel workbook from normalized note items and save to file_path."""
     from tools.local_ai_tagger import (
@@ -145,6 +146,14 @@ def build_notes_excel(
     else:
         use_insurance_type_col = bool(include_insurance_type_col)
 
+    if include_affluence_col is None:
+        use_affluence_col = any(
+            int((item or {}).get("affluence_score", -1) or -1) >= 0
+            for item in (items or [])
+        )
+    else:
+        use_affluence_col = bool(include_affluence_col)
+
     file_path.parent.mkdir(parents=True, exist_ok=True)
 
     conn: Optional[sqlite3.Connection] = None
@@ -176,6 +185,8 @@ def build_notes_excel(
             headers.append("真实客户评论内容")
         if use_insurance_type_col:
             headers.append("保险类型")
+        if use_affluence_col:
+            headers.extend(["消费潜力", "消费潜力判断依据"])
 
         font_header = Font(name="Microsoft YaHei", size=11, bold=True, color="FFFFFF")
         fill_header = PatternFill(start_color="2B579A", end_color="2B579A", fill_type="solid")
@@ -213,6 +224,9 @@ def build_notes_excel(
         if use_voice_comments_col:
             next_col_idx += 1
         if use_insurance_type_col:
+            center_cols.add(next_col_idx)
+            next_col_idx += 1
+        if use_affluence_col:
             center_cols.add(next_col_idx)
         platform_labels = {
             "xhs": "小红书", "dy": "抖音", "ks": "快手",
@@ -286,6 +300,13 @@ def build_notes_excel(
                         item.get("has_real_user_voice", -1),
                     )
                 )
+            if use_affluence_col:
+                try:
+                    aff_score = int(item.get("affluence_score", -1) or -1)
+                except (TypeError, ValueError):
+                    aff_score = -1
+                row_data.append(aff_score if aff_score >= 0 else "-")
+                row_data.append(item.get("affluence_reason") or "-")
 
             try:
                 _ins_flag = int(item.get("creator_is_insurance_sales", -1))
@@ -348,6 +369,8 @@ def build_notes_excel(
             "真实客户发声时间": 28,
             "真实客户评论内容": 48,
             "保险类型": 16,
+            "消费潜力": 12,
+            "消费潜力判断依据": 40,
         }
         for col_idx, header in enumerate(headers, 1):
             col_letter = get_column_letter(col_idx)
