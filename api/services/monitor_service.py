@@ -2030,6 +2030,7 @@ class MonitorService:
                 peer_emoji_threshold=int(self.current_config.get("peer_emoji_threshold", 3) or 3),
                 monitor_mode=True,
                 enable_insurance_sales_check=bool(self.current_config.get("enable_insurance_sales_check", False)),
+                collect_source="monitor",
                 save_option=SaveDataOptionEnum.SQLITE,
                 headless=False
             )
@@ -3061,6 +3062,11 @@ class MonitorService:
                     where_clauses = [
                         (XhsNote.is_pushed == 0) | (XhsNote.is_pushed == None),
                         XhsNote.add_ts >= self.monitor_start_ts - 5000,
+                        # 只推送监控自己采的数据：采集中心（collection）/ 主题任务（topic）入库的帖子
+                        # 不应被监控当成增量发出去；空值兼容历史数据。
+                        (XhsNote.collect_source == "monitor")
+                        | (XhsNote.collect_source == None)
+                        | (XhsNote.collect_source == ""),
                     ]
                     if target_keywords:
                         where_clauses.append(XhsNote.source_keyword.in_(target_keywords))

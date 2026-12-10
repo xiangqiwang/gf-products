@@ -48,9 +48,12 @@
                             <label>运行模式</label>
                             <div class="platform-tiled-container" id="run-mode-selector">
                                 <div class="platform-tile active" data-value="single">👤 单任务采集</div>
-                                <div class="platform-tile" data-value="topic">🎯 主题自动监测</div>
+                                <div class="platform-tile" data-value="topic">🎯 主题批量采集</div>
                             </div>
                             <input type="hidden" id="run_mode" name="run_mode" value="single">
+                            <div style="margin-top:8px;padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:0.8rem;color:#475569;line-height:1.5;">
+                                📌 采集中心只负责<b>入库</b>，<b>不会发送邮件</b>。需要自动巡检 + 邮件速报请到「📡 实时监控」，且监控只发送它自己采集到的数据。
+                            </div>
                         </div>
 
                         <div class="form-group">

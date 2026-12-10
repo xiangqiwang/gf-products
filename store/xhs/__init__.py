@@ -340,6 +340,7 @@ async def update_xhs_note(note_item: Dict):
         "creator_is_insurance_sales": int(note_item.get("creator_is_insurance_sales", -1) if note_item.get("creator_is_insurance_sales") is not None else -1),
         "creator_insurance_reason": str(note_item.get("creator_insurance_reason", "") or ""),
         "insurance_type": str(note_item.get("insurance_type", "") or ""),
+        "collect_source": str(getattr(config, "COLLECT_SOURCE", "") or ""),
     }
     if getattr(config, "ENABLE_PEER_FILTER", True):
         try:

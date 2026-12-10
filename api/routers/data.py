@@ -299,6 +299,7 @@ def _ensure_sqlite_query_schema(conn: sqlite3.Connection, cursor: sqlite3.Cursor
             ("insurance_type", "VARCHAR(64) DEFAULT ''"),
             ("affluence_score", "INTEGER DEFAULT -1"),
             ("affluence_reason", "TEXT DEFAULT ''"),
+            ("collect_source", "VARCHAR(16) DEFAULT ''"),
         ):
             if col_name not in columns:
                 try:

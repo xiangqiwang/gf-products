@@ -171,6 +171,7 @@ class TopicScheduler:
                     peer_title_keywords=getattr(topic_task, "peer_title_keywords", "") or "",
                     peer_text_keywords=getattr(topic_task, "peer_text_keywords", "") or "",
                     peer_emoji_threshold=getattr(topic_task, "peer_emoji_threshold", 3) if getattr(topic_task, "peer_emoji_threshold", None) is not None else 3,
+                    collect_source="topic",
                 )
 
                 # Start the crawler using crawler_manager

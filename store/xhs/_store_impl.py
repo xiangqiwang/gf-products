@@ -204,6 +204,7 @@ class XhsDbStoreImplement(AbstractStore):
             creator_is_insurance_sales=int(content_item.get("creator_is_insurance_sales", -1) if content_item.get("creator_is_insurance_sales") is not None else -1),
             creator_insurance_reason=_safe_str(content_item.get("creator_insurance_reason")),
             insurance_type=_safe_str(content_item.get("insurance_type")),
+            collect_source=_safe_str(content_item.get("collect_source")),
         )
         session.add(note)
 
@@ -258,6 +259,8 @@ class XhsDbStoreImplement(AbstractStore):
             update_data["real_user_voice_times"] = _safe_str(content_item.get("real_user_voice_times"))
         if content_item.get("real_user_voice_comments"):
             update_data["real_user_voice_comments"] = _safe_str(content_item.get("real_user_voice_comments"))
+        if content_item.get("collect_source"):
+            update_data["collect_source"] = _safe_str(content_item.get("collect_source"))
 
         stmt = update(XhsNote).where(XhsNote.note_id == note_id).values(**update_data)
         await session.execute(stmt)

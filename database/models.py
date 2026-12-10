@@ -336,6 +336,7 @@ class XhsNote(Base):
     affluence_score = Column(Integer, default=-1, comment='作者消费潜力分数: -1未评估, 0-100(宁漏不误的保守评分)')
     affluence_reason = Column(Text, default='', comment='作者消费潜力判定依据')
     is_pushed = Column(Integer, default=0, index=True, comment='是否已邮件推送')
+    collect_source = Column(String(16), default='', index=True, comment='数据来源: monitor/collection/topic（监控只推 monitor 来源）')
 
 class XhsNoteMetaCache(Base):
     __tablename__ = 'xhs_note_meta_cache'

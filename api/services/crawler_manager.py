@@ -470,6 +470,12 @@ class CrawlerManager:
         if getattr(config, "monitor_mode", False):
             cmd.extend(["--monitor_mode", "true"])
 
+        # 采集来源标记：监控/采集中心/主题任务各写各的，监控只发自己采的数据
+        _collect_source = getattr(config, "collect_source", None)
+        if not _collect_source:
+            _collect_source = "monitor" if getattr(config, "monitor_mode", False) else "collection"
+        cmd.extend(["--collect_source", str(_collect_source)])
+
         if getattr(config, "enable_insurance_sales_check", False):
             cmd.extend(["--enable_insurance_sales_check", "true"])
 

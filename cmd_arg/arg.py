@@ -462,6 +462,14 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
                 rich_help_panel="Global Configuration",
             ),
         ] = str(getattr(config, "ENABLE_INSURANCE_SALES_CHECK", False)),
+        collect_source: Annotated[
+            str,
+            typer.Option(
+                "--collect_source",
+                help="Origin of this crawl: monitor / collection / topic (monitor only emails its own data)",
+                rich_help_panel="Global Configuration",
+            ),
+        ] = "",
     ) -> SimpleNamespace:
         """MediaCrawler 命令行入口"""
 
@@ -475,6 +483,10 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
         # override global config
         config.MONITOR_MODE = _to_bool(monitor_mode)
         config.ENABLE_INSURANCE_SALES_CHECK = _to_bool(enable_insurance_sales_check)
+        _collect_source = str(collect_source or "").strip().lower()
+        if _collect_source not in ("monitor", "collection", "topic"):
+            _collect_source = "monitor" if config.MONITOR_MODE else "collection"
+        config.COLLECT_SOURCE = _collect_source
         config.WEIBO_EXCLUDE_VERIFIED_USERS = exclude_verified_val
         config.WEIBO_EXCLUDE_VERIFIED_COMMENTS = exclude_verified_val
         config.MAX_TEXT_LENGTH = max_text_length

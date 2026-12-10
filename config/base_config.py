@@ -125,6 +125,8 @@ PEER_MARKETING_EMOJIS = "🏡,🏥,🔟,👨‍👩‍👧‍👦,👑,👶,🫄
 CURRENT_TASK_ID = 0
 TASK_ID = 0
 MONITOR_MODE = False
+# 采集链路来源标记：monitor / collection / topic。监控只把自己采的数据纳入发信候选。
+COLLECT_SOURCE = "collection"
 ENABLE_INSURANCE_SALES_CHECK = False
 # 每轮最多为「规则已判营销」的笔记补抓多少个作者主页做保险销售核查（0 表示不补抓）。
 # 这类笔记原本会跳过主页请求以降低风控，但会导致作者长期停在「未核查」，故按预算逐步补齐。

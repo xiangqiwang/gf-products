@@ -88,6 +88,7 @@ class CrawlerStartRequest(BaseModel):
     peer_emoji_threshold: int = 3
     monitor_mode: bool = False
     enable_insurance_sales_check: bool = False
+    collect_source: str = ""
 
 
 class CrawlerStatusResponse(BaseModel):
