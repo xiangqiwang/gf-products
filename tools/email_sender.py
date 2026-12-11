@@ -634,7 +634,7 @@ def render_task_report_html(
         url = html.escape(str(note.get("note_url") or "#"), quote=True)
         cards_html += f"""
         <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:14px;margin-bottom:10px;">
-            <a href="{url}" target="_blank" style="display:block;font-size:16px;font-weight:700;color:#111827;text-decoration:none;line-height:1.45;">{idx}. {title}</a>
+            <a href="{url}" target="_blank" style="display:block;font-size:18px;font-weight:800;color:#111827;text-decoration:none;line-height:1.4;">{idx}. {title}</a>
             <div style="margin-top:6px;font-size:11px;color:#9ca3af;">博主 {author} · 👍 {liked}</div>
         </div>
         """
@@ -901,8 +901,40 @@ def _affluence_style(score: int) -> Optional[tuple]:
     return None
 
 
+def _affluence_grade(score: int) -> Optional[tuple]:
+    """经济条件推测等级 S/A/B/C/D（bg, fg, border, 等级）。"""
+    if score >= 80:
+        return ("#fee2e2", "#b91c1c", "#fecaca", "S")
+    if score >= 60:
+        return ("#ffedd5", "#c2410c", "#fed7aa", "A")
+    if score >= 40:
+        return ("#fef9c3", "#a16207", "#fde68a", "B")
+    if score >= 20:
+        return ("#e0f2fe", "#0369a1", "#bae6fd", "C")
+    if score >= 0:
+        return ("#f1f5f9", "#475569", "#e2e8f0", "D")
+    return None
+
+
+def _insurance_tag_html(raw: str, font_size: int = 11) -> str:
+    """相关险种：带底色的标签；未明确/非保险用灰色。"""
+    val = str(raw or "").strip()
+    if val in ("", "-", "—", "非保险"):
+        val = "未明确"
+    bg, fg, bd = "#f1f5f9", "#94a3b8", "#e2e8f0"
+    for name, style in _INSURANCE_TYPE_HTML_STYLES.items():
+        if val.startswith(name):
+            bg, fg, bd = style[0], style[1], style[2]
+            break
+    return (
+        f'<span style="display:inline-block;background:{bg};color:{fg};border:1px solid {bd};'
+        f'padding:1px 6px;border-radius:10px;font-size:{font_size}px;font-weight:600;white-space:nowrap;">'
+        f'{html.escape(val)}</span>'
+    )
+
+
 def _lookup_comment_affluence_map(db_path: Optional[Any], note_id: str) -> Dict[str, str]:
-    """取某条笔记下已评分的评论者消费实力：{昵称: '40（中）'}。"""
+    """取某条笔记下已评分的评论者经济条件等级：{昵称: 'A'}。"""
     if not db_path or not note_id:
         return {}
     try:
@@ -922,9 +954,9 @@ def _lookup_comment_affluence_map(db_path: Optional[Any], note_id: str) -> Dict[
 
     out: Dict[str, str] = {}
     for nickname, score in rows:
-        style = _affluence_style(int(score or 0))
-        if style:
-            out[str(nickname or "")] = f"{int(score)}（{style[3]}）"
+        grade = _affluence_grade(int(score or 0))
+        if grade:
+            out[str(nickname or "")] = grade[3]
     return out
 
 
@@ -1244,25 +1276,25 @@ def render_monitor_new_notes_html(
         aff_line = ""
         if use_affluence_col or use_ai_col:
             if card_aff_style:
+                _grade = _affluence_grade(card_aff_score)
                 aff_line = (
-                    f'<span style="color:#6b7280;">消费实力：</span>'
-                    f'<strong style="color:#111827;font-size:13px;">{card_aff_score}（{card_aff_style[3]}）</strong>'
+                    f'<span style="color:#6b7280;">经济条件推测：</span>'
+                    f'<span style="display:inline-block;background:{_grade[0]};color:{_grade[1]};'
+                    f'border:1px solid {_grade[2]};padding:1px 8px;border-radius:10px;'
+                    f'font-size:13px;font-weight:800;">{_grade[3]}</span>'
                 )
             else:
-                aff_line = '<span style="color:#6b7280;">消费实力：</span><strong style="color:#9ca3af;">—</strong>'
+                aff_line = '<span style="color:#6b7280;">经济条件推测：</span><span style="color:#cbd5e1;">—</span>'
 
         type_line = ""
         if use_insurance_type_col and ins_type_val and str(ins_type_val) != "非保险":
-            type_line = (
-                f'<span style="color:#6b7280;">相关险种：</span>'
-                f'<strong style="color:#111827;">{html.escape(str(ins_type_val))}</strong>'
-            )
+            type_line = f'<span style="color:#6b7280;">相关险种：</span>{_insurance_tag_html(str(ins_type_val))}' 
 
         reason_line = ""
         card_aff_reason = (n.get("affluence_reason") or "").strip()
         if (use_affluence_col or use_ai_col) and card_aff_reason:
             reason_line = (
-                f'<span style="color:#6b7280;">判断原因：</span>'
+                f'<span style="color:#6b7280;">经济条件推测原因：</span>'
                 f'<span style="color:#334155;">{html.escape(card_aff_reason)}</span>'
             )
 
@@ -1304,8 +1336,16 @@ def render_monitor_new_notes_html(
             meta_lines.append(reason_line)
 
         loc_cell = html.escape(loc_label) + (" ⚠️同行" if ins_flag_num == 1 else "")
-        type_cell = html.escape(str(ins_type_val)) if (use_insurance_type_col and ins_type_val and str(ins_type_val) != "非保险") else "—"
-        aff_cell = f"{card_aff_score}（{card_aff_style[3]}）" if card_aff_style else "—"
+        type_cell = _insurance_tag_html(
+            str(ins_type_val) if (use_insurance_type_col and ins_type_val) else "", font_size=10
+        )
+        _grade = _affluence_grade(card_aff_score)
+        aff_cell = (
+            f'<span style="display:inline-block;background:{_grade[0]};color:{_grade[1]};'
+            f'border:1px solid {_grade[2]};padding:1px 7px;border-radius:10px;'
+            f'font-size:12px;font-weight:800;">{_grade[3]}</span>'
+            if _grade else '<span style="color:#cbd5e1;">—</span>'
+        )
         table_rows_html += f"""
         <tr style="border-bottom:1px solid #f1f5f9;">
             <td style="padding:7px 4px;color:#9ca3af;vertical-align:top;">{idx}</td>
@@ -1313,7 +1353,7 @@ def render_monitor_new_notes_html(
                 <a href="{url}" target="_blank" style="color:#1d4ed8;text-decoration:none;font-weight:600;line-height:1.45;">{title}</a>
                 <span style="display:block;margin-top:2px;font-size:11px;color:#9ca3af;">↗ 点击查看原帖</span>
             </td>
-            <td style="padding:7px 4px;color:#4b5563;font-size:11px;line-height:1.3;vertical-align:top;">{loc_cell}</td>
+            <td style="padding:7px 4px;color:#4b5563;font-size:10.5px;line-height:1.3;vertical-align:top;">{loc_cell}</td>
             <td style="padding:7px 4px;color:#4b5563;white-space:nowrap;vertical-align:top;">{type_cell}</td>
             <td style="padding:7px 4px;color:#4b5563;white-space:nowrap;vertical-align:top;">{aff_cell}</td>
         </tr>
@@ -1329,7 +1369,8 @@ def render_monitor_new_notes_html(
                     continue
                 c_name = html.escape(str(vc.get("username") or "客户"))
                 c_ip = html.escape(str(vc.get("ip_location") or "未知"))
-                c_aff = c_aff_map.get(str(vc.get("username") or ""), "—")
+                _c_aff = c_aff_map.get(str(vc.get("username") or ""), "—")
+                c_aff = _c_aff if _c_aff == "—" else _c_aff
                 table_rows_html += f"""
         <tr style="border-bottom:1px solid #f7f8fa;">
             <td style="padding:6px 4px;color:#cbd5e1;vertical-align:top;">└</td>
@@ -1345,7 +1386,7 @@ def render_monitor_new_notes_html(
 
         notes_cards += f"""
         <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:14px;margin-bottom:10px;">
-            <a href="{url}" target="_blank" style="display:block;font-size:16px;font-weight:700;color:#111827;text-decoration:none;line-height:1.45;">{idx}. {title}<span style="display:block;margin-top:3px;font-size:11px;font-weight:400;color:#9ca3af;">↗ 点击查看原帖</span></a>
+            <a href="{url}" target="_blank" style="display:block;font-size:18px;font-weight:800;color:#111827;text-decoration:none;line-height:1.4;">{idx}. {title}<span style="display:block;margin-top:3px;font-size:11px;font-weight:400;color:#9ca3af;">↗ 点击查看原帖</span></a>
             <div style="margin-top:8px;font-size:12px;color:#4b5563;line-height:1.75;">{'<br>'.join(meta_lines)}</div>
             <div style="margin-top:6px;font-size:11px;color:#9ca3af;">博主 {author} · {html.escape(post_time_lbl)}</div>
             {sales_warn}
@@ -1404,14 +1445,14 @@ def render_monitor_new_notes_html(
             <div style="font-size: 12px; color: #6b7280; padding: 0 2px 14px;">{html.escape(str(check_time))} · {html.escape(platform_name.upper())}</div>
             <div style="font-size:15px;font-weight:800;color:#111827;padding:0 2px 8px;">📋 线索列表</div>
             <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:12px;margin-bottom:16px;">
-                <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;">
+                <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:13px;">
                     <thead>
                         <tr style="color:#6b7280;text-align:left;border-bottom:1px solid #e5e7eb;">
                             <th style="padding:6px 4px;font-weight:600;width:18px;">#</th>
                             <th style="padding:6px 4px;font-weight:600;">内容<span style="font-weight:400;color:#9ca3af;">（点击可跳转原帖）</span></th>
-                            <th style="padding:6px 4px;font-weight:600;width:76px;">线索位置</th>
-                            <th style="padding:6px 4px;font-weight:600;width:56px;white-space:nowrap;">相关险种</th>
-                            <th style="padding:6px 4px;font-weight:600;width:58px;white-space:nowrap;">消费实力</th>
+                            <th style="padding:6px 4px;font-weight:600;width:70px;">线索位置</th>
+                            <th style="padding:6px 4px;font-weight:600;width:62px;">相关险种</th>
+                            <th style="padding:6px 4px;font-weight:600;width:54px;">经济条件推测</th>
                         </tr>
                     </thead>
                     <tbody>{table_rows_html}</tbody>
