@@ -625,91 +625,42 @@ def render_task_report_html(
     end_time: str,
     sample_notes: Optional[List[Dict]] = None
 ) -> str:
-    """渲染一份美观现代的 MediaCrawler 爬取完成报告 HTML 邮件"""
-    rows_html = ""
-    if sample_notes:
-        for idx, note in enumerate(sample_notes[:10], 1):
-            title = html.escape(str(note.get("title", "无标题") or "无标题"))
-            author = html.escape(str(note.get("nickname", "未知") or "未知"))
-            liked = html.escape(str(note.get("liked_count", "0") or "0"))
-            url = html.escape(str(note.get("note_url", "#") or "#"), quote=True)
-            rows_html += f"""
-            <tr style="border-bottom: 1px solid #f1f5f9;">
-                <td style="padding: 10px 14px; text-align: center; color: #64748b; font-size: 13px;">{idx}</td>
-                <td style="padding: 10px 14px; font-weight: 500; color: #1e293b; font-size: 14px;">
-                    <a href="{url}" style="color: #2563eb; text-decoration: none;" target="_blank">{title}</a>
-                </td>
-                <td style="padding: 10px 14px; color: #475569; font-size: 13px;">{author}</td>
-                <td style="padding: 10px 14px; text-align: center; color: #ea580c; font-weight: 600; font-size: 13px;">👍 {liked}</td>
-            </tr>
-            """
-    else:
-        rows_html = '<tr><td colspan="4" style="text-align: center; padding: 20px; color: #94a3b8;">暂无详情样本</td></tr>'
+    """采集完成汇总邮件（与监控速报同一套移动端卡片风格）。"""
+    cards_html = ""
+    for idx, note in enumerate((sample_notes or [])[:10], 1):
+        title = html.escape(str(note.get("title") or note.get("desc") or "无标题"))
+        author = html.escape(str(note.get("nickname") or "未知"))
+        liked = html.escape(str(note.get("liked_count") or "0"))
+        url = html.escape(str(note.get("note_url") or "#"), quote=True)
+        cards_html += f"""
+        <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:14px;margin-bottom:10px;">
+            <a href="{url}" target="_blank" style="display:block;font-size:16px;font-weight:700;color:#111827;text-decoration:none;line-height:1.45;">{idx}. {title}</a>
+            <div style="margin-top:6px;font-size:11px;color:#9ca3af;">博主 {author} · 👍 {liked}</div>
+        </div>
+        """
+    if not cards_html:
+        cards_html = '<div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:14px;color:#9ca3af;font-size:13px;">本批暂无样本</div>'
 
     safe_platform = html.escape(str(platform_name or "").upper())
     safe_keyword = html.escape(str(keyword or ""))
     safe_total = html.escape(str(total_count))
     safe_start = html.escape(str(start_time or ""))
     safe_end = html.escape(str(end_time or ""))
+    shown = min(len(sample_notes or []), 10)
 
     return f"""
     <!DOCTYPE html>
     <html>
-    <head><meta charset="utf-8"></head>
-    <body style="margin: 0; padding: 24px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc;">
-        <div style="max-width: 680px; margin: 0 auto; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); overflow: hidden; border: 1px solid #e2e8f0;">
-            <div style="background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%); padding: 24px 30px; color: #ffffff;">
-                <h2 style="margin: 0; font-size: 20px; font-weight: 600;">📊 MediaCrawler 监测与爬取完成通知</h2>
-                <p style="margin: 6px 0 0; opacity: 0.85; font-size: 13px;">您的社交平台采集任务已顺利执行完毕，数据汇总如下：</p>
-            </div>
-            
-            <div style="padding: 24px 30px;">
-                <table style="width: 100%; border-collapse: separate; border-spacing: 12px 0; margin-bottom: 20px;">
-                    <tr>
-                        <td style="background: #f8fafc; border-radius: 8px; padding: 14px; text-align: center; border: 1px solid #e2e8f0;">
-                            <div style="font-size: 12px; color: #64748b;">目标平台</div>
-                            <div style="font-size: 16px; font-weight: 700; color: #1e293b; margin-top: 4px;">{safe_platform}</div>
-                        </td>
-                        <td style="background: #f8fafc; border-radius: 8px; padding: 14px; text-align: center; border: 1px solid #e2e8f0;">
-                            <div style="font-size: 12px; color: #64748b;">检索关键词</div>
-                            <div style="font-size: 16px; font-weight: 700; color: #2563eb; margin-top: 4px;">{safe_keyword}</div>
-                        </td>
-                        <td style="background: #f8fafc; border-radius: 8px; padding: 14px; text-align: center; border: 1px solid #e2e8f0;">
-                            <div style="font-size: 12px; color: #64748b;">采集总量</div>
-                            <div style="font-size: 18px; font-weight: 800; color: #16a34a; margin-top: 4px;">{safe_total} 条</div>
-                        </td>
-                    </tr>
-                </table>
-
-                <div style="font-size: 12px; color: #64748b; margin-bottom: 16px;">
-                    ⏱️ <strong>执行时间</strong>：{safe_start} ~ {safe_end}
-                </div>
-
-                <div style="margin-top: 24px;">
-                    <div style="font-size: 14px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">🌟 最新捕获样本预览 (Top 10)</div>
-                    <table style="width: 100%; border-collapse: collapse; text-align: left; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
-                        <thead>
-                            <tr style="background: #f1f5f9; color: #475569; font-size: 13px;">
-                                <th style="padding: 10px 14px; text-align: center; width: 40px;">#</th>
-                                <th style="padding: 10px 14px;">标题摘要</th>
-                                <th style="padding: 10px 14px; width: 110px;">作者</th>
-                                <th style="padding: 10px 14px; text-align: center; width: 70px;">互动</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {rows_html}
-                        </tbody>
-                    </table>
-                </div>
-
-                <div style="margin-top: 24px; padding: 14px; background: #eff6ff; border-radius: 8px; font-size: 13px; color: #1e40af; border-left: 4px solid #3b82f6;">
-                    📎 <strong>附件提醒</strong>：完整导出表格已打包随本邮件发送，您可以直接下载附件查阅或导入 Excel / 飞书多维表格。
-                </div>
-            </div>
-
-            <div style="padding: 16px 30px; background: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 12px; color: #94a3b8; text-align: center;">
-                本邮件由 MediaCrawler 自动调度系统发出，无需直接回复。
-            </div>
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    </head>
+    <body style="margin: 0; padding: 12px; background-color: #f6f7f9; font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-text-size-adjust: 100%;">
+        <div style="max-width: 600px; width: 100%; margin: 0 auto;">
+            <div style="font-size: 20px; font-weight: 800; color: #111827; line-height: 1.3; padding: 6px 2px 2px;">{safe_total} 条采集完成</div>
+            <div style="font-size: 12px; color: #6b7280; padding: 0 2px 14px;">{safe_start} ~ {safe_end} · {safe_platform}</div>
+            {cards_html}
+            <div style="font-size: 11px; color: #9ca3af; padding: 2px 2px 8px;">关键词 {safe_keyword} · 仅展示前 {shown} 条 · 明细见附件</div>
         </div>
     </body>
     </html>
