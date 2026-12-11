@@ -933,8 +933,8 @@ def _insurance_tag_html(raw: str, font_size: int = 11) -> str:
     )
 
 
-def _lookup_comment_affluence_map(db_path: Optional[Any], note_id: str) -> Dict[str, str]:
-    """取某条笔记下已评分的评论者经济条件等级：{昵称: 'A'}。"""
+def _lookup_comment_affluence_map(db_path: Optional[Any], note_id: str) -> Dict[str, Dict[str, Any]]:
+    """取某条笔记下已评分评论者的经济条件：{昵称: {"score": 40, "grade": "B", "reason": "…"}}。"""
     if not db_path or not note_id:
         return {}
     try:
@@ -943,7 +943,7 @@ def _lookup_comment_affluence_map(db_path: Optional[Any], note_id: str) -> Dict[
         conn = sqlite3.connect(str(db_path), timeout=5)
         try:
             rows = conn.execute(
-                "SELECT nickname, affluence_score FROM xhs_note_comment "
+                "SELECT nickname, affluence_score, affluence_reason FROM xhs_note_comment "
                 "WHERE note_id = ? AND affluence_score >= 0",
                 (str(note_id),),
             ).fetchall()
@@ -952,11 +952,17 @@ def _lookup_comment_affluence_map(db_path: Optional[Any], note_id: str) -> Dict[
     except Exception:
         return {}
 
-    out: Dict[str, str] = {}
-    for nickname, score in rows:
+    out: Dict[str, Dict[str, Any]] = {}
+    for nickname, score, reason in rows:
         grade = _affluence_grade(int(score or 0))
-        if grade:
-            out[str(nickname or "")] = grade[3]
+        if not grade:
+            continue
+        out[str(nickname or "")] = {
+            "score": int(score or 0),
+            "grade": grade[3],
+            "style": grade,
+            "reason": str(reason or "").strip(),
+        }
     return out
 
 
@@ -1194,6 +1200,8 @@ def render_monitor_new_notes_html(
             voice_time_td_html = f'<td style="padding: 10px 8px; font-size: 11px; line-height: 1.4; vertical-align: top;">{voice_time_cell}</td>'
 
         voice_comm_list = resolved_voice_comments[idx - 1]
+        # 评论者经济条件（等级 + 原因），卡片与汇总表共用，避免重复查询
+        c_aff_map = _lookup_comment_affluence_map(db_path_obj, str(n.get("note_id") or "")) if voice_comm_list else {}
         voice_comm_td_html = ""
         voice_comm_card_html = ""
         if use_voice_comments_col:
@@ -1308,18 +1316,38 @@ def render_monitor_new_notes_html(
             for vc in voice_comm_list[:2]:
                 u_name = html.escape(str(vc.get("username") or "客户"))
                 c_ip = html.escape(str(vc.get("ip_location") or "未知"))
-                c_time = html.escape(str(vc.get("time") or ""))
+                c_time_raw = str(vc.get("time") or "")
                 c_body = str(vc.get("content") or "").strip()
                 c_body = c_body[:90] + "…" if len(c_body) > 90 else c_body
+
+                time_html = (
+                    ' · <strong style="color:#dc2626;">' + html.escape(c_time_raw) + "</strong>"
+                    if c_time_raw else ""
+                )
+
+                _ci = c_aff_map.get(str(vc.get("username") or "")) or {}
+                if _ci.get("style"):
+                    _cs = _ci["style"]
+                    _reason = f' <span style="color:#94a3b8;">{html.escape(str(_ci.get("reason") or "")[:40])}</span>' if _ci.get("reason") else ""
+                    _aff_html = (
+                        '<span style="display:block;margin-top:3px;font-size:11px;color:#6b7280;">经济条件推测：'
+                        f'<span style="display:inline-block;background:{_cs[0]};color:{_cs[1]};border:1px solid {_cs[2]};'
+                        f'padding:0 6px;border-radius:9px;font-weight:800;">{_cs[3]}</span>{_reason}</span>'
+                    )
+                else:
+                    _aff_html = ""
+
                 items.append(
                     '<div style="margin-top:8px;font-size:13px;color:#111827;line-height:1.6;">'
                     f'<span style="color:#b91c1c;font-weight:600;">💬 {html.escape(c_body)}</span>'
-                    f'<span style="display:block;margin-top:2px;font-size:11px;color:#9ca3af;">{u_name} · {c_ip}{(" · " + c_time) if c_time else ""}</span>'
+                    '<span style="display:block;margin-top:2px;font-size:11px;color:#9ca3af;">'
+                    f'{u_name} · {c_ip}{time_html}</span>'
+                    f'{_aff_html}'
                     '</div>'
                 )
             voice_block = "".join(items)
         elif desc:
-            body_color = "#b91c1c" if has_voice == 1 else "#4b5563"
+            body_color = "#b91c1c" if has_voice == 1 else "#1d4ed8"
             body_weight = "600" if has_voice == 1 else "400"
             voice_block = (
                 f'<div style="margin-top:8px;font-size:13px;color:{body_color};font-weight:{body_weight};line-height:1.6;">{desc}</div>'
@@ -1361,7 +1389,6 @@ def render_monitor_new_notes_html(
 
         # 主帖下的真实客户评论各摘一行，缩进挂在主帖后面
         if voice_comm_list:
-            c_aff_map = _lookup_comment_affluence_map(db_path_obj, str(n.get("note_id") or ""))
             for vc in voice_comm_list[:3]:
                 c_text = " ".join(str(vc.get("content") or "").split())
                 c_text = c_text[:26] + "…" if len(c_text) > 26 else c_text
@@ -1369,18 +1396,26 @@ def render_monitor_new_notes_html(
                     continue
                 c_name = html.escape(str(vc.get("username") or "客户"))
                 c_ip = html.escape(str(vc.get("ip_location") or "未知"))
-                _c_aff = c_aff_map.get(str(vc.get("username") or ""), "—")
-                c_aff = _c_aff if _c_aff == "—" else _c_aff
+                _c_info = c_aff_map.get(str(vc.get("username") or "")) or {}
+                if _c_info.get("style"):
+                    _cs = _c_info["style"]
+                    c_aff_cell = (
+                        f'<span style="display:inline-block;background:{_cs[0]};color:{_cs[1]};'
+                        f'border:1px solid {_cs[2]};padding:1px 7px;border-radius:10px;'
+                        f'font-size:11px;font-weight:800;">{_cs[3]}</span>'
+                    )
+                else:
+                    c_aff_cell = '<span style="color:#cbd5e1;">—</span>'
                 table_rows_html += f"""
         <tr style="border-bottom:1px solid #f7f8fa;">
             <td style="padding:6px 4px;color:#cbd5e1;vertical-align:top;">└</td>
             <td style="padding:6px 4px 6px 16px;vertical-align:top;line-height:1.45;color:#475569;">
                 <span style="color:#b91c1c;font-weight:600;">💬 {html.escape(c_text)}</span>
-                <span style="display:block;margin-top:2px;font-size:11px;color:#b6bec9;">{c_name} · {c_ip}</span>
+                <span style="display:block;margin-top:2px;font-size:11px;color:#b6bec9;">{c_name} · {c_ip} · <strong style="color:#dc2626;">{html.escape(str(vc.get("time") or ""))}</strong></span>
             </td>
             <td style="padding:6px 4px;color:#6b7280;white-space:nowrap;vertical-align:top;">评论区</td>
             <td style="padding:6px 4px;color:#6b7280;white-space:nowrap;vertical-align:top;">{type_cell}</td>
-            <td style="padding:6px 4px;color:#6b7280;white-space:nowrap;vertical-align:top;">{html.escape(c_aff)}</td>
+            <td style="padding:6px 4px;white-space:nowrap;vertical-align:top;">{c_aff_cell}</td>
         </tr>
         """
 
@@ -1388,7 +1423,7 @@ def render_monitor_new_notes_html(
         <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:14px;margin-bottom:10px;">
             <a href="{url}" target="_blank" style="display:block;font-size:18px;font-weight:800;color:#111827;text-decoration:none;line-height:1.4;">{idx}. {title}<span style="display:block;margin-top:3px;font-size:11px;font-weight:400;color:#9ca3af;">↗ 点击查看原帖</span></a>
             <div style="margin-top:8px;font-size:12px;color:#4b5563;line-height:1.75;">{'<br>'.join(meta_lines)}</div>
-            <div style="margin-top:6px;font-size:11px;color:#9ca3af;">博主 {author} · {html.escape(post_time_lbl)}</div>
+            <div style="margin-top:6px;font-size:11px;color:#9ca3af;">博主 {author} · <strong style="color:#dc2626;">{html.escape(post_time_lbl)}</strong></div>
             {sales_warn}
             {voice_block}
         </div>
