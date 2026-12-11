@@ -916,9 +916,32 @@ def _affluence_grade(score: int) -> Optional[tuple]:
     return None
 
 
-# 邮件正文配色：普通内容统一蓝色，真实线索内容统一红色
+# 邮件正文配色：链接用蓝、正文用深灰、线索强调用红
 C_TEXT_NORMAL = "#2563eb"
 C_TEXT_LEAD = "#dc2626"
+
+
+def _short_time(text: str) -> str:
+    """把 2026-12-11 11:54 收敛成 12-11 11:54（同年省年份），降低小字噪音。"""
+    raw = str(text or "").strip()
+    if len(raw) >= 16 and raw[4] == "-" and raw[7] == "-":
+        return raw[5:16]
+    return raw
+
+
+def _role_pill(text: str, kind: str = "comment") -> str:
+    """昵称前的身份小标：博主 / 线索 / 评论（只用三色，避免花哨）。"""
+    palette = {
+        "author": ("#111827", "#ffffff", "#111827"),
+        "lead": ("#fef2f2", "#b91c1c", "#fecaca"),
+        "comment": ("#eff6ff", "#1d4ed8", "#dbeafe"),
+    }
+    bg, fg, bd = palette.get(kind, palette["comment"])
+    return (
+        f'<span style="display:inline-block;background:{bg};color:{fg};border:1px solid {bd};'
+        f'border-radius:3px;padding:0 4px;font-size:9.5px;font-weight:700;line-height:15px;'
+        f'vertical-align:1px;margin-right:4px;white-space:nowrap;">{text}</span>'
+    )
 
 
 def _body_preview(
@@ -949,27 +972,17 @@ def _body_preview(
         if remain <= 0:
             return "\n".join(kept).rstrip(), raw[pos:].lstrip("\n"), True
         cut = remain * chars_per_line
+        # 尽量在标点处断句，避免出现“空间够、油耗低，口…”这种半词
+        window = ln[:cut]
+        for punct in "。！？；，、,":
+            idx_p = window.rfind(punct)
+            if idx_p >= max(0, cut - 12):
+                cut = idx_p + 1
+                break
         kept.append(ln[:cut].rstrip() + "…")
         pos += cut
         return "\n".join(kept), raw[pos:].lstrip("\n"), True
     return "\n".join(kept), "", False
-
-
-def _insurance_tag_html(raw: str, font_size: int = 11) -> str:
-    """相关险种：带底色的标签；未明确/非保险用灰色。"""
-    val = str(raw or "").strip()
-    if val in ("", "-", "—", "非保险"):
-        val = "未明确"
-    bg, fg, bd = "#f1f5f9", "#94a3b8", "#e2e8f0"
-    for name, style in _INSURANCE_TYPE_HTML_STYLES.items():
-        if val.startswith(name):
-            bg, fg, bd = style[0], style[1], style[2]
-            break
-    return (
-        f'<span style="display:inline-block;background:{bg};color:{fg};border:1px solid {bd};'
-        f'padding:1px 6px;border-radius:10px;font-size:{font_size}px;font-weight:600;white-space:nowrap;">'
-        f'{html.escape(val)}</span>'
-    )
 
 
 def _lookup_comment_affluence_map(db_path: Optional[Any], note_id: str) -> Dict[str, Dict[str, Any]]:
@@ -1075,7 +1088,7 @@ def render_monitor_new_notes_html(
         use_voice_comments_col = bool(show_voice_comments_col)
 
     notes_cards = ""
-    table_rows_html = ""
+    index_rows_html = ""
     for idx, n in enumerate(new_notes, 1):
         title_raw = n.get("title") or "（无标题笔记）"
         desc_raw = (n.get("desc") or "").strip()
@@ -1125,199 +1138,20 @@ def render_monitor_new_notes_html(
                 or (has_voice not in (0, 1) and quality_tag == "real_user")
             )
         )
-        voice_td_html = ""
-        voice_card_badge = ""
-        ai_reason_html = ""
-        if use_ai_col:
-            voice_label = html.escape(format_real_user_voice_label(has_voice, voice_loc))
-            ai_reason_raw = (n.get("ai_tag_reason") or "").strip()
-
-            if has_voice == 1:
-                if "评论区" in voice_loc and "帖子" not in voice_loc:
-                    v_bg, v_fg, v_bd, v_icon = "#e0f2fe", "#0369a1", "#bae6fd", "💬"
-                else:
-                    v_bg, v_fg, v_bd, v_icon = "#dcfce7", "#15803d", "#bbf7d0", "🎯"
-                voice_cell = f'<span style="display: inline-block; background: {v_bg}; color: {v_fg}; border: 1px solid {v_bd}; padding: 2px 7px; border-radius: 4px; font-weight: 600; font-size: 11px; white-space: nowrap;">{v_icon} {voice_label}</span>'
-                voice_card_badge = f'<span style="font-size: 11px; background: {v_bg}; color: {v_fg}; padding: 2px 6px; border-radius: 4px; font-weight: 600; margin-right: 6px; border: 1px solid {v_bd};">{v_icon} 真实声音:{voice_label}</span>'
-            elif has_voice == 0:
-                voice_cell = '<span style="color: #64748b; font-size: 12px;">否</span>'
-            else:
-                voice_cell = '<span style="color: #94a3b8; font-size: 12px;">-</span>'
-
-            voice_td_html = f'<td style="padding: 10px 8px; text-align: center; font-size: 12px; vertical-align: top;">{voice_cell}</td>'
-            if ai_reason_raw:
-                ai_reason_html = f'<div style="font-size: 11px; color: #475569; background: #f8fafc; padding: 5px 9px; border-radius: 4px; margin-top: 6px; border-left: 3px solid #94a3b8; line-height: 1.45;">🤖 AI校验: {html.escape(ai_reason_raw)}</div>'
-
-        ins_type_td_html = ""
-        ins_type_card_badge = ""
-        if use_insurance_type_col:
-            ins_type_val = format_insurance_type_label(n.get("insurance_type"), has_voice)
-            ins_type_td_html = (
-                f'<td style="padding: 10px 8px; text-align: center; font-size: 12px; vertical-align: top;">'
-                f'{_render_insurance_type_pills(ins_type_val, is_card=False)}'
-                f'</td>'
-            )
-            ins_type_card_badge = _render_insurance_type_pills(ins_type_val, is_card=True)
-
-        ins_td_html = ""
-        ins_card_badge = ""
-        ins_reason_html = ""
-        if use_insurance_col:
-            ins_flag = _coerce_int_flag(n.get("creator_is_insurance_sales", -1))
-            ins_lbl = html.escape(format_insurance_sales_label(ins_flag))
-            ins_reason_raw = (n.get("creator_insurance_reason") or "").strip()
-            if ins_flag == 1:
-                ins_cell = f'<span style="display: inline-block; background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; padding: 2px 7px; border-radius: 4px; font-weight: 700; font-size: 11px; white-space: nowrap;">🚨 {ins_lbl}</span>'
-                ins_card_badge = '<span style="font-size: 11px; background: #fee2e2; color: #b91c1c; padding: 2px 6px; border-radius: 4px; font-weight: 700; margin-right: 6px; border: 1px solid #fecaca;">🚨 保险销售</span>'
-            elif ins_flag == 0:
-                ins_cell = f'<span style="color: #15803d; font-size: 12px; font-weight: 600; white-space: nowrap;">🟢 {ins_lbl}</span>'
-                ins_card_badge = '<span style="font-size: 11px; background: #f0fdf4; color: #15803d; padding: 2px 6px; border-radius: 4px; font-weight: 600; margin-right: 6px; border: 1px solid #bbf7d0;">🟢 非保险销售</span>'
-            else:
-                ins_cell = f'<span style="color: #94a3b8; font-size: 12px;">{ins_lbl}</span>'
-            ins_td_html = f'<td style="padding: 10px 8px; text-align: center; font-size: 12px; vertical-align: top;">{ins_cell}</td>'
-            if ins_reason_raw:
-                ins_reason_html = f'<div style="font-size: 11px; color: #9a3412; background: #fff7ed; padding: 5px 9px; border-radius: 4px; margin-top: 6px; border-left: 3px solid #f97316; line-height: 1.45;">🕵️ 作者画像: {html.escape(ins_reason_raw)}</div>'
-
-        aff_td_html = ""
-        aff_card_badge = ""
-        aff_reason_html = ""
-        if use_affluence_col:
-            aff_score = _coerce_int_flag(n.get("affluence_score", -1))
-            aff_reason_raw = (n.get("affluence_reason") or "").strip()
-            aff_style = None
-            if aff_score >= 80:
-                aff_style = ("#fee2e2", "#b91c1c", "#fecaca", "高")
-            elif aff_score >= 60:
-                aff_style = ("#ffedd5", "#c2410c", "#fed7aa", "较高")
-            elif aff_score >= 40:
-                aff_style = ("#fef9c3", "#a16207", "#fde68a", "中")
-            elif aff_score >= 0:
-                aff_style = ("#f1f5f9", "#475569", "#e2e8f0", "低")
-            if aff_style:
-                aff_bg, aff_fg, aff_bd, aff_level = aff_style
-                aff_cell = (
-                    f'<span title="{html.escape(aff_reason_raw)}" style="display: inline-block; background: {aff_bg}; '
-                    f'color: {aff_fg}; border: 1px solid {aff_bd}; padding: 2px 7px; border-radius: 4px; '
-                    f'font-weight: 700; font-size: 11px; white-space: nowrap;">💎 {aff_score} · {aff_level}</span>'
-                )
-                aff_card_badge = (
-                    f'<span style="font-size: 11px; background: {aff_bg}; color: {aff_fg}; padding: 2px 6px; '
-                    f'border-radius: 4px; font-weight: 700; margin-right: 6px; border: 1px solid {aff_bd};">'
-                    f'💎 消费潜力 {aff_score} · {aff_level}</span>'
-                )
-                if aff_reason_raw:
-                    aff_reason_html = (
-                        f'<div style="font-size: 11px; color: #9a3412; background: #fffbeb; padding: 5px 9px; '
-                        f'border-radius: 4px; margin-top: 6px; border-left: 3px solid #f59e0b; line-height: 1.45;">'
-                        f'💎 消费潜力依据: {html.escape(aff_reason_raw)}</div>'
-                    )
-            else:
-                aff_cell = '<span style="color: #94a3b8; font-size: 12px;" title="证据不足或未评估">—</span>'
-            aff_td_html = f'<td style="padding: 10px 8px; text-align: center; font-size: 12px; vertical-align: top;">{aff_cell}</td>'
-
-        voice_time_td_html = ""
-        voice_time_card_html = ""
-        if use_voice_time_col:
-            vt_raw = resolved_voice_times[idx - 1]
-            if vt_raw:
-                vt_lines = [ln.strip() for ln in vt_raw.splitlines() if ln.strip()]
-                vt_html_lines = []
-                for l_idx, ln in enumerate(vt_lines):
-                    safe_ln = html.escape(ln)
-                    if l_idx == 0:
-                        vt_html_lines.append(
-                            f'<div style="color: #dc2626; font-weight: 700; white-space: nowrap;">🕒 {safe_ln}</div>'
-                        )
-                    else:
-                        vt_html_lines.append(
-                            f'<div style="color: #dc2626; font-weight: 700; margin-top: 3px; white-space: nowrap;">{safe_ln}</div>'
-                        )
-                voice_time_cell = "".join(vt_html_lines)
-                voice_time_card_html = (
-                    '<div style="font-size: 11px; color: #dc2626; font-weight: 700; background: #fef2f2; '
-                    'padding: 6px 10px; border-radius: 5px; margin-bottom: 8px; '
-                    'border-left: 3px solid #dc2626; line-height: 1.5;">'
-                    f'🕒 <strong>真实客户发声时间</strong>:<br>{"<br>".join(html.escape(ln) for ln in vt_lines)}'
-                    '</div>'
-                )
-            else:
-                voice_time_cell = '<span style="color: #94a3b8; font-size: 12px;">-</span>'
-            voice_time_td_html = f'<td style="padding: 10px 8px; font-size: 11px; line-height: 1.4; vertical-align: top;">{voice_time_cell}</td>'
-
+        # ---------------- 版式元素 ----------------
         voice_comm_list = resolved_voice_comments[idx - 1]
-        # 评论者经济条件（等级 + 原因），卡片与汇总表共用，避免重复查询
         c_aff_map = (
             _lookup_comment_affluence_map(db_path_obj, str(n.get("note_id") or ""))
             if (voice_comm_list or "评论" in str(voice_loc)) else {}
         )
-        voice_comm_td_html = ""
-        voice_comm_card_html = ""
-        if use_voice_comments_col:
-            if voice_comm_list:
-                td_blocks = []
-                for c_idx, vc in enumerate(voice_comm_list[:3]):
-                    u_name = html.escape(str(vc.get("username") or "匿名用户"))
-                    c_ip = html.escape(str(vc.get("ip_location") or "未知"))
-                    c_time = html.escape(str(vc.get("time") or "未知时间"))
-                    c_body_raw = str(vc.get("content") or "")
-                    c_body_short = c_body_raw[:68] + "…" if len(c_body_raw) > 68 else c_body_raw
-                    c_body_td = html.escape(c_body_short)
-                    top_border = "border-top: 1px dashed #cbd5e1; padding-top: 5px; margin-top: 5px;" if c_idx > 0 else ""
-                    td_blocks.append(
-                        f'<div style="{top_border}">'
-                        f'<div style="font-size: 11px; line-height: 1.35; margin-bottom: 2px;">'
-                        f'<strong style="color: #0f172a;">👤 {u_name}</strong> '
-                        f'<span style="display: inline-block; background: #f1f5f9; color: #475569; padding: 0 4px; border-radius: 3px; font-size: 10px;">📍{c_ip}</span> '
-                        f'<span style="color: #dc2626; font-weight: 700; font-size: 10px;">{c_time}</span>'
-                        f'</div>'
-                        f'<div style="font-size: 12px; color: #1e293b; line-height: 1.45; word-break: break-word;">“{c_body_td}”</div>'
-                        f'</div>'
-                    )
-                if len(voice_comm_list) > 3:
-                    td_blocks.append(
-                        f'<div style="font-size: 10px; color: #0369a1; margin-top: 4px;">…共 {len(voice_comm_list)} 条真实评论，完整见下方卡片</div>'
-                    )
-                voice_comm_cell = "".join(td_blocks)
-
-                card_items_html = []
-                for vc in voice_comm_list:
-                    u_name = html.escape(str(vc.get("username") or "匿名用户"))
-                    c_ip = html.escape(str(vc.get("ip_location") or "未知"))
-                    c_time = html.escape(str(vc.get("time") or "未知时间"))
-                    c_body_full = html.escape(str(vc.get("content") or ""))
-                    card_items_html.append(
-                        '<div style="background: #ffffff; border: 1px solid #e0f2fe; border-radius: 6px; padding: 8px 10px; margin-top: 6px;">'
-                        '<div style="font-size: 12px; color: #334155; margin-bottom: 4px; line-height: 1.4;">'
-                        f'<strong style="color: #0f172a;">👤 {u_name}</strong>'
-                        f'<span style="display: inline-block; margin-left: 6px; background: #f1f5f9; color: #475569; padding: 1px 6px; border-radius: 4px; font-size: 11px;">📍 {c_ip}</span>'
-                        f'<span style="display: inline-block; margin-left: 6px; color: #dc2626; font-weight: 700; font-size: 11px;">🕒 {c_time}</span>'
-                        '</div>'
-                        f'<div style="font-size: 13px; color: #0f172a; line-height: 1.55; word-break: break-word;">{c_body_full}</div>'
-                        '</div>'
-                    )
-                voice_comm_card_html = (
-                    '<div style="background: #f0f9ff; border: 1px solid #bae6fd; border-left: 3px solid #0284c7; '
-                    'border-radius: 6px; padding: 8px 10px; margin-bottom: 8px;">'
-                    f'<div style="font-size: 12px; font-weight: 700; color: #0369a1;">💬 真实客户评论明细（{len(voice_comm_list)} 条真实需求 · 按时间倒序）</div>'
-                    + "".join(card_items_html)
-                    + '</div>'
-                )
-            else:
-                voice_comm_cell = '<span style="color: #94a3b8; font-size: 12px;">-</span>'
-            voice_comm_td_html = f'<td style="padding: 10px 8px; font-size: 12px; line-height: 1.45; vertical-align: top;">{voice_comm_cell}</td>'
-
-        post_time_meta_td = (
-            f'<span style="display: inline-block; margin-left: 6px; color: #dc2626; font-weight: 700;">🕒 发帖:{post_time_lbl}</span>'
-            if post_is_real_voice
-            else f'<span style="display: inline-block; margin-left: 6px; color: #64748b;">发帖:{post_time_lbl}</span>'
+        ins_type_val = (
+            format_insurance_type_label(n.get("insurance_type"), has_voice)
+            if use_insurance_type_col else ""
         )
-        post_time_meta_card = (
-            f'<strong style="color: #dc2626; font-weight: 700;">{post_time_lbl}</strong>'
-            if post_is_real_voice
-            else post_time_lbl
-        )
+        card_aff_score = _coerce_int_flag(n.get("affluence_score", -1))
+        card_aff_style = _affluence_style(card_aff_score)
+        grade = _affluence_grade(card_aff_score)
 
-        # —— 移动端卡片：标题可点，下面四行结构化信息，不再用宽表
         loc_label = "—"
         if has_voice == 1 or quality_tag == "real_user":
             if "帖子和评论区" in voice_loc:
@@ -1327,58 +1161,107 @@ def render_monitor_new_notes_html(
             else:
                 loc_label = "主帖"
 
-        card_aff_score = _coerce_int_flag(n.get("affluence_score", -1))
-        card_aff_style = _affluence_style(card_aff_score)
-        aff_line = ""
-        if use_affluence_col or use_ai_col:
-            if card_aff_style:
-                _grade = _affluence_grade(card_aff_score)
-                aff_line = (
-                    f'<span style="color:#6b7280;">经济条件推测：</span>'
-                    f'<span style="display:inline-block;background:{_grade[0]};color:{_grade[1]};'
-                    f'border:1px solid {_grade[2]};padding:1px 8px;border-radius:10px;'
-                    f'font-size:13px;font-weight:800;">{_grade[3]}</span>'
-                )
-            else:
-                aff_line = '<span style="color:#6b7280;">经济条件推测：</span><span style="color:#cbd5e1;">—</span>'
+        lead_bar = (
+            '<span style="display:inline-block;width:3px;height:13px;background:#dc2626;'
+            'border-radius:2px;vertical-align:-2px;margin-right:7px;"></span>'
+            if has_voice == 1
+            else '<span style="display:inline-block;width:3px;height:13px;background:#e2e8f0;'
+                 'border-radius:2px;vertical-align:-2px;margin-right:7px;"></span>'
+        )
+        grade_badge = (
+            f'<span style="display:inline-block;background:#eef1f5;color:#111827;border-radius:3px;'
+            f'padding:0 5px;font-size:11px;font-weight:800;line-height:16px;">{grade[3]}</span>'
+            if grade else '<span style="color:#c2c8d0;">—</span>'
+        )
+        ins_type_text = (
+            f'<span style="color:#111827;font-weight:600;">{html.escape(str(ins_type_val))}</span>'
+            if ins_type_val and str(ins_type_val) != "非保险"
+            else '<span style="color:#c2c8d0;">未明确</span>'
+        )
+        loc_text = f'<span style="color:#111827;font-weight:600;">{html.escape(loc_label)}</span>'
 
-        type_line = ""
-        if use_insurance_type_col and ins_type_val and str(ins_type_val) != "非保险":
-            type_line = f'<span style="color:#6b7280;">相关险种：</span>{_insurance_tag_html(str(ins_type_val))}' 
+        # ---------------- 线索列表（索引） ----------------
+        idx_comments_html = ""
+        for vc in voice_comm_list[:3]:
+            c_text = " ".join(str(vc.get("content") or "").split())
+            if not c_text:
+                continue
+            c_text = c_text[:40] + "…" if len(c_text) > 40 else c_text
+            c_name = html.escape(str(vc.get("username") or "匿名用户"))
+            c_ip = html.escape(str(vc.get("ip_location") or "未知"))
+            c_time = html.escape(_short_time(str(vc.get("time") or "")))
+            _ci = c_aff_map.get(str(vc.get("username") or "")) or {}
+            c_grade = (
+                f' · <span style="color:#4b5563;font-weight:700;">{_ci["style"][3]}</span>'
+                if _ci.get("style") else ""
+            )
+            idx_comments_html += (
+                '<div style="margin-top:8px;">'
+                '<div style="font-size:12px;color:#1f2937;line-height:1.55;">'
+                f'{_role_pill("线索", "lead")}<strong style="color:#111827;">{c_name}</strong>'
+                f'<span style="color:#c2c8d0;">：</span>{html.escape(c_text)}</div>'
+                '<div style="margin-top:2px;font-size:10.5px;color:#9aa3af;line-height:1.5;">'
+                f'{c_ip} · <span style="color:#dc2626;font-weight:700;">{c_time}</span>{c_grade}</div>'
+                '</div>'
+            )
 
-        reason_line = ""
+        index_rows_html += f"""
+        <div style="padding:12px 0;border-top:1px solid #f1f3f6;">
+            <div style="font-size:14px;font-weight:700;line-height:1.45;">
+                <span style="color:#c2c8d0;font-weight:800;margin-right:6px;">{idx:02d}</span><a href="{url}" target="_blank" style="color:{C_TEXT_NORMAL};text-decoration:none;">{title}</a>
+            </div>
+            <div style="margin-top:6px;font-size:11px;color:#9aa3af;line-height:1.7;">
+                线索位置：{loc_text} · 相关险种：{ins_type_text} · 经济条件推测：{grade_badge}
+            </div>
+            {idx_comments_html}
+        </div>
+        """
+
+        # ---------------- 详情卡 ----------------
+        post_time_short = html.escape(_short_time(post_time_lbl))
+        post_time_html = (
+            f'<strong style="color:#dc2626;font-weight:700;">{post_time_short}</strong>'
+            if post_is_real_voice else f'<span style="color:#4b5563;">{post_time_short}</span>'
+        )
+
+        reason_row = ""
         card_aff_reason = (n.get("affluence_reason") or "").strip()
         if (use_affluence_col or use_ai_col) and card_aff_reason:
-            reason_line = (
-                f'<span style="color:#6b7280;">经济条件推测原因：</span>'
-                f'<span style="color:#334155;">{html.escape(card_aff_reason)}</span>'
+            reason_row = (
+                '<div style="margin-top:4px;font-size:10.5px;color:#9aa3af;line-height:1.6;">'
+                f'推测依据：{html.escape(card_aff_reason)}</div>'
             )
 
         sales_warn = ""
         if ins_flag_num == 1:
-            sales_warn = '<div style="margin-top:8px;font-size:12px;color:#b91c1c;font-weight:700;">⚠️ 博主是保险销售（同行内容）</div>'
-
-        # 标题/文案/评论统一规则：普通内容蓝色，真实线索红色
-        title_color = C_TEXT_LEAD if has_voice == 1 else C_TEXT_NORMAL
+            sales_warn = (
+                '<div style="margin-top:10px;font-size:11.5px;color:#b91c1c;font-weight:700;">'
+                '⚠️ 博主为保险销售，本条为同行内容</div>'
+            )
 
         body_block = ""
         if desc:
-            body_color = C_TEXT_LEAD if post_is_real_voice else C_TEXT_NORMAL
-            body_weight = "600" if post_is_real_voice else "400"
-            body_style = f"font-size:13px;color:{body_color};font-weight:{body_weight};line-height:1.65;"
+            body_label = (
+                '<div style="margin-top:12px;font-size:10.5px;font-weight:700;color:#b91c1c;">'
+                '🎯 主帖真实发声</div>'
+                if post_is_real_voice else ""
+            )
+            body_style = (
+                "margin-top:" + ("5px" if post_is_real_voice else "12px") + ";"
+                "font-size:13.5px;line-height:1.72;color:#1f2937;"
+                + ("padding-left:11px;border-left:3px solid #fca5a5;" if post_is_real_voice else "")
+            )
             if desc_collapsed:
                 body_block = (
-                    f'<div style="margin-top:8px;{body_style}">{desc_preview}</div>'
+                    f'{body_label}<div style="{body_style}">{desc_preview}</div>'
                     '<details style="margin-top:2px;">'
-                    '<summary style="cursor:pointer;font-size:12px;color:#0369a1;font-weight:700;'
-                    'padding:3px 0;outline:none;">'
-                    f'▾ 展开全文（还有 {len(desc_tail_raw)} 字 / 共 {desc_total_len} 字）</summary>'
-                    f'<div style="margin-top:6px;padding-left:9px;border-left:3px solid #e5e7eb;{body_style}">'
-                    f'{desc_tail}</div>'
+                    '<summary style="cursor:pointer;font-size:11.5px;color:#2563eb;font-weight:700;'
+                    'padding:4px 0;outline:none;">▾ 展开全文（还有 ' + str(len(desc_tail_raw)) + ' 字）</summary>'
+                    f'<div style="{body_style}">{desc_tail}</div>'
                     '</details>'
                 )
             else:
-                body_block = f'<div style="margin-top:8px;{body_style}">{desc}</div>'
+                body_block = f'{body_label}<div style="{body_style}">{desc}</div>'
 
         voice_block = ""
         card_comments: List[Dict[str, Any]] = []
@@ -1391,121 +1274,60 @@ def render_monitor_new_notes_html(
             items = []
             for c in card_comments:
                 is_lead_comment = bool(c.get("is_voice"))
-                u_name = html.escape(str(c.get("username") or c.get("nickname") or "匿名用户"))
+                c_name = html.escape(str(c.get("username") or c.get("nickname") or "匿名用户"))
                 c_ip = html.escape(str(c.get("ip_location") or "未知"))
-                c_time_raw = str(c.get("time_str") or c.get("time") or "")
+                c_time_raw = _short_time(str(c.get("time_str") or c.get("time") or ""))
                 c_body = str(c.get("content") or "").strip()
                 c_body = c_body[:300] + "…" if len(c_body) > 300 else c_body
                 c_body = html.escape(c_body).replace("\n", "<br>")
 
-                c_color = C_TEXT_LEAD if is_lead_comment else C_TEXT_NORMAL
-                c_weight = "600" if is_lead_comment else "400"
-                c_icon = "🎯" if is_lead_comment else "💬"
-                time_html = (
-                    ' · <strong style="color:' + C_TEXT_LEAD + ';">' + html.escape(c_time_raw) + "</strong>"
-                    if c_time_raw else ""
-                )
-
                 _ci = c_aff_map.get(str(c.get("username") or c.get("nickname") or "")) or {}
-                if _ci.get("style"):
-                    _cs = _ci["style"]
-                    _reason = f' <span style="color:#94a3b8;">{html.escape(str(_ci.get("reason") or "")[:40])}</span>' if _ci.get("reason") else ""
-                    _aff_html = (
-                        '<span style="display:block;margin-top:3px;font-size:11px;color:#6b7280;">经济条件推测：'
-                        f'<span style="display:inline-block;background:{_cs[0]};color:{_cs[1]};border:1px solid {_cs[2]};'
-                        f'padding:0 6px;border-radius:9px;font-weight:800;">{_cs[3]}</span>{_reason}</span>'
+                meta_bits = [c_ip]
+                if c_time_raw:
+                    meta_bits.append(
+                        f'<span style="color:#dc2626;font-weight:700;">{html.escape(c_time_raw)}</span>'
                     )
-                else:
-                    _aff_html = ""
+                if _ci.get("style"):
+                    meta_bits.append(f'<span style="color:#4b5563;font-weight:700;">{_ci["style"][3]}</span>')
+                c_aff_reason = ""
+                if _ci.get("style") and _ci.get("reason"):
+                    c_aff_reason = (
+                        '<div style="margin-top:3px;font-size:10.5px;color:#9aa3af;line-height:1.55;">'
+                        f'经济条件推测依据：{html.escape(str(_ci.get("reason"))[:60])}</div>'
+                    )
 
                 items.append(
-                    '<div style="margin-top:8px;font-size:13px;line-height:1.6;">'
-                    f'<span style="color:{c_color};font-weight:{c_weight};">{c_icon} {c_body}</span>'
-                    '<span style="display:block;margin-top:2px;font-size:11px;color:#9ca3af;">'
-                    f'{u_name} · {c_ip}{time_html}</span>'
-                    f'{_aff_html}'
+                    '<div style="margin-top:11px;">'
+                    '<div style="font-size:11.5px;line-height:1.6;color:#9aa3af;">'
+                    f'{_role_pill("线索" if is_lead_comment else "评论", "lead" if is_lead_comment else "comment")}'
+                    f'<strong style="color:#111827;font-size:12.5px;">{c_name}</strong>'
+                    f' · {" · ".join(meta_bits)}</div>'
+                    f'<div style="margin-top:3px;font-size:12.5px;line-height:1.65;color:#1f2937;">{c_body}</div>'
+                    f'{c_aff_reason}'
                     '</div>'
                 )
-            header_hint = (
-                f'<div style="margin-top:10px;font-size:11px;color:#6b7280;">'
-                f'💬 评论区（{len(card_comments)} 条，真实线索 {voice_n} 条）</div>'
+            voice_block = (
+                '<div style="margin-top:14px;background:#f8fafc;border-radius:10px;padding:11px 13px 13px;">'
+                '<div style="font-size:10.5px;font-weight:700;color:#9aa3af;letter-spacing:.4px;">'
+                f'评论区 · {len(card_comments)} 条 · 其中真实线索 {voice_n} 条</div>'
+                + "".join(items)
+                + '</div>'
             )
-            voice_block = header_hint + "".join(items)
-
-        meta_lines = [
-            f'<span style="color:#6b7280;">线索位置：</span><strong style="color:#111827;">{html.escape(loc_label)}</strong>'
-        ]
-        if type_line:
-            meta_lines.append(type_line)
-        if aff_line:
-            meta_lines.append(aff_line)
-        if reason_line:
-            meta_lines.append(reason_line)
-
-        loc_cell = html.escape(loc_label) + (" ⚠️同行" if ins_flag_num == 1 else "")
-        type_cell = _insurance_tag_html(
-            str(ins_type_val) if (use_insurance_type_col and ins_type_val) else "", font_size=10
-        )
-        _grade = _affluence_grade(card_aff_score)
-        aff_cell = (
-            f'<span style="display:inline-block;background:{_grade[0]};color:{_grade[1]};'
-            f'border:1px solid {_grade[2]};padding:1px 7px;border-radius:10px;'
-            f'font-size:12px;font-weight:800;">{_grade[3]}</span>'
-            if _grade else '<span style="color:#cbd5e1;">—</span>'
-        )
-        table_rows_html += f"""
-        <tr style="border-bottom:1px solid #f1f5f9;">
-            <td style="padding:7px 4px;color:#9ca3af;vertical-align:top;">{idx}</td>
-            <td style="padding:7px 4px;vertical-align:top;">
-                <a href="{url}" target="_blank" style="color:{title_color};text-decoration:none;font-weight:600;line-height:1.45;">{title}</a>
-                <span style="display:block;margin-top:2px;font-size:11px;color:#9ca3af;">↗ 点击查看原帖</span>
-            </td>
-            <td style="padding:7px 4px;color:#4b5563;font-size:10.5px;line-height:1.3;vertical-align:top;">{loc_cell}</td>
-            <td style="padding:7px 4px;color:#4b5563;white-space:nowrap;vertical-align:top;">{type_cell}</td>
-            <td style="padding:7px 4px;color:#4b5563;white-space:nowrap;vertical-align:top;">{aff_cell}</td>
-        </tr>
-        """
-
-        # 主帖下的真实客户评论各摘一行，缩进挂在主帖后面
-        if voice_comm_list:
-            for vc in voice_comm_list[:3]:
-                c_text = " ".join(str(vc.get("content") or "").split())
-                c_text = c_text[:26] + "…" if len(c_text) > 26 else c_text
-                if not c_text:
-                    continue
-                c_name = html.escape(str(vc.get("username") or "客户"))
-                c_ip = html.escape(str(vc.get("ip_location") or "未知"))
-                _c_info = c_aff_map.get(str(vc.get("username") or "")) or {}
-                if _c_info.get("style"):
-                    _cs = _c_info["style"]
-                    c_aff_cell = (
-                        f'<span style="display:inline-block;background:{_cs[0]};color:{_cs[1]};'
-                        f'border:1px solid {_cs[2]};padding:1px 7px;border-radius:10px;'
-                        f'font-size:11px;font-weight:800;">{_cs[3]}</span>'
-                    )
-                else:
-                    c_aff_cell = '<span style="color:#cbd5e1;">—</span>'
-                table_rows_html += f"""
-        <tr style="border-bottom:1px solid #f7f8fa;">
-            <td style="padding:6px 4px;color:#cbd5e1;vertical-align:top;">└</td>
-            <td style="padding:6px 4px 6px 16px;vertical-align:top;line-height:1.45;color:#475569;">
-                <span style="color:{C_TEXT_LEAD};font-weight:600;">🎯 {html.escape(c_text)}</span>
-                <span style="display:block;margin-top:2px;font-size:11px;color:#b6bec9;">{c_name} · {c_ip} · <strong style="color:#dc2626;">{html.escape(str(vc.get("time") or ""))}</strong></span>
-            </td>
-            <td style="padding:6px 4px;color:#6b7280;white-space:nowrap;vertical-align:top;">评论区</td>
-            <td style="padding:6px 4px;color:#6b7280;white-space:nowrap;vertical-align:top;">{type_cell}</td>
-            <td style="padding:6px 4px;white-space:nowrap;vertical-align:top;">{c_aff_cell}</td>
-        </tr>
-        """
 
         notes_cards += f"""
-        <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:14px;margin-bottom:10px;">
-            <a href="{url}" target="_blank" style="display:block;font-size:18px;font-weight:800;color:{title_color};text-decoration:none;line-height:1.4;">{idx}. {title}<span style="display:block;margin-top:3px;font-size:11px;font-weight:400;color:#9ca3af;">↗ 点击查看原帖</span></a>
-            <div style="margin-top:8px;font-size:12px;color:#4b5563;line-height:1.75;">{'<br>'.join(meta_lines)}</div>
-            <div style="margin-top:6px;font-size:11px;color:#9ca3af;">博主 {author} · <strong style="color:#dc2626;">{html.escape(post_time_lbl)}</strong></div>
+        <div style="background:#ffffff;border:1px solid #e8ebf0;border-radius:12px;padding:16px 15px;margin-bottom:12px;">
+            <a href="{url}" target="_blank" style="display:block;font-size:17px;font-weight:800;color:{C_TEXT_NORMAL};text-decoration:none;line-height:1.42;">{lead_bar}{idx}. {title}</a>
+            <div style="margin-top:10px;font-size:11.5px;color:#9aa3af;line-height:1.7;">
+                {_role_pill("博主", "author")}<strong style="color:#111827;">{author}</strong> · {ip_loc} · {post_time_html}
+            </div>
+            <div style="margin-top:10px;padding-top:9px;border-top:1px solid #f1f3f6;font-size:11.5px;color:#9aa3af;line-height:1.9;">
+                线索位置：{loc_text} · 相关险种：{ins_type_text} · 经济条件推测：{grade_badge}
+                {reason_row}
+            </div>
             {sales_warn}
             {body_block}
             {voice_block}
+            <div style="margin-top:13px;font-size:11.5px;"><a href="{url}" target="_blank" style="color:{C_TEXT_NORMAL};text-decoration:none;font-weight:600;">查看原帖 ↗</a></div>
         </div>
         """
 
@@ -1556,26 +1378,15 @@ def render_monitor_new_notes_html(
     <body style="margin: 0; padding: 12px; background-color: #f6f7f9; font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-text-size-adjust: 100%;">
         {preheader_html}
         <div style="max-width: 600px; width: 100%; margin: 0 auto;">
-            <div style="font-size: 20px; font-weight: 800; color: #111827; line-height: 1.3; padding: 6px 2px 2px;">{html.escape(header_title)}</div>
-            <div style="font-size: 12px; color: #6b7280; padding: 0 2px 14px;">{html.escape(str(check_time))} · {html.escape(platform_name.upper())}</div>
-            <div style="font-size:15px;font-weight:800;color:#111827;padding:0 2px 8px;">📋 线索列表</div>
-            <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:12px;margin-bottom:16px;">
-                <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:13px;">
-                    <thead>
-                        <tr style="color:#6b7280;text-align:left;border-bottom:1px solid #e5e7eb;">
-                            <th style="padding:6px 4px;font-weight:600;width:18px;">#</th>
-                            <th style="padding:6px 4px;font-weight:600;">内容<span style="font-weight:400;color:#9ca3af;">（点击可跳转原帖）</span></th>
-                            <th style="padding:6px 4px;font-weight:600;width:70px;">线索位置</th>
-                            <th style="padding:6px 4px;font-weight:600;width:62px;">相关险种</th>
-                            <th style="padding:6px 4px;font-weight:600;width:54px;">经济条件推测</th>
-                        </tr>
-                    </thead>
-                    <tbody>{table_rows_html}</tbody>
-                </table>
+            <div style="font-size:20px;font-weight:800;color:#111827;line-height:1.3;letter-spacing:-.2px;">{html.escape(header_title)}</div>
+            <div style="margin-top:5px;font-size:11px;color:#9aa3af;">{html.escape(str(check_time))} · {html.escape(platform_name.upper())} · 关键词 {html.escape(str(keyword or "—"))}</div>
+            <div style="margin-top:20px;font-size:10.5px;font-weight:700;color:#9aa3af;letter-spacing:.6px;">线索列表</div>
+            <div style="margin-top:8px;background:#ffffff;border:1px solid #e8ebf0;border-radius:12px;padding:2px 15px 6px;">
+                {index_rows_html}
             </div>
-            <div style="font-size:15px;font-weight:800;color:#111827;padding:0 2px 8px;">📝 线索详情</div>
-            {notes_cards}
-            <div style="font-size: 11px; color: #9ca3af; padding: 2px 2px 8px;">{html.escape(footnote)}</div>
+            <div style="margin-top:24px;font-size:10.5px;font-weight:700;color:#9aa3af;letter-spacing:.6px;">线索详情</div>
+            <div style="margin-top:8px;">{notes_cards}</div>
+            <div style="margin-top:6px;font-size:10.5px;color:#b6bcc6;text-align:center;padding-bottom:8px;">{html.escape(footnote)}</div>
         </div>
     </body>
     </html>

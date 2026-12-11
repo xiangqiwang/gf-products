@@ -280,7 +280,7 @@ async def test_dispatch_tick_ongoing_chunk():
         call_kwargs = mock_send.call_args[1]
         assert call_kwargs["subject"] == "1条线索-1st-上海 上门喂猫"
         assert "条线索" in call_kwargs["content_html"]
-        assert "点击查看原帖" in call_kwargs["content_html"]
+        assert "查看原帖" in call_kwargs["content_html"]
         assert call_kwargs.get("attachments") and len(call_kwargs["attachments"]) == 1
         from pathlib import Path
         att_path = Path(call_kwargs["attachments"][0])
@@ -344,7 +344,7 @@ async def test_dispatch_tick_completed_round():
         call_kwargs = mock_send.call_args[1]
         assert call_kwargs["subject"] == "1条线索-2nd-上海 上门喂猫"
         assert "条线索" in call_kwargs["content_html"]
-        assert "点击查看原帖" in call_kwargs["content_html"]
+        assert "查看原帖" in call_kwargs["content_html"]
         for p in call_kwargs.get("attachments") or []:
             from pathlib import Path
             Path(p).unlink(missing_ok=True)

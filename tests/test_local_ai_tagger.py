@@ -829,7 +829,7 @@ async def test_insurance_sales_creator_cache_and_equivalence(tmp_path):
         show_ai_voice_col=True,
         show_insurance_col=True,
     )
-    assert "⚠️ 博主是保险销售" in html_out
+    assert "博主为保险销售" in html_out
     assert "评论" in html_out
 
     xlsx_path = tmp_path / "ins_export.xlsx"
@@ -1147,7 +1147,7 @@ async def test_real_user_voice_times_extraction_sorting_email_and_excel(tmp_path
     # 评论者信息与发声时间都保留在卡片里（昵称 · IP · 时间）
     assert "打工人阿强" in html_out
     assert "浙江" in html_out
-    assert fmt(ts_buyer_2) in html_out
+    assert fmt(ts_buyer_2)[5:] in html_out
     assert "焦虑妈妈" in html_out
     assert "上海" in html_out
     assert "家里老人有高血压能买吗求推荐" in html_out
@@ -1558,8 +1558,8 @@ def test_voice_first_then_latest_time_sort_and_red_bold_styling(tmp_path):
         show_ai_voice_col=True,
     )
     assert "共 " in html_out
-    assert fmt(t_07) in html_out
-    assert fmt(t_13) in html_out
+    assert fmt(t_07)[5:] in html_out
+    assert fmt(t_13)[5:] in html_out
 
     xlsx_path = tmp_path / "sorted_red_times.xlsx"
     build_notes_excel(items=sorted_notes, file_path=xlsx_path, include_ai_cols=True)

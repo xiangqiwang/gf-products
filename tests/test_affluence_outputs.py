@@ -35,7 +35,7 @@ def test_email_html_contains_affluence():
         show_affluence_col=True,
     )
     assert "经济条件推测：" in html and ">A<" in html
-    assert "经济条件推测原因" in html
+    assert "推测依据" in html
     assert "第二套房装修记录" in html
 
 
