@@ -1233,9 +1233,9 @@ def render_monitor_new_notes_html(
         loc_label = "—"
         if has_voice == 1 or quality_tag == "real_user":
             if "帖子和评论区" in voice_loc:
-                loc_label = "主帖和评论"
+                loc_label = "主帖和评论区"
             elif "评论区" in voice_loc:
-                loc_label = "评论"
+                loc_label = "评论区"
             else:
                 loc_label = "主帖"
 
@@ -1244,18 +1244,27 @@ def render_monitor_new_notes_html(
         aff_line = ""
         if use_affluence_col or use_ai_col:
             if card_aff_style:
-                aff_line = f"消费实力：<strong>{card_aff_score}（{card_aff_style[3]}）</strong>"
+                aff_line = (
+                    f'<span style="color:#6b7280;">消费实力：</span>'
+                    f'<strong style="color:#111827;font-size:13px;">{card_aff_score}（{card_aff_style[3]}）</strong>'
+                )
             else:
-                aff_line = "消费实力：—"
+                aff_line = '<span style="color:#6b7280;">消费实力：</span><strong style="color:#9ca3af;">—</strong>'
 
         type_line = ""
         if use_insurance_type_col and ins_type_val and str(ins_type_val) != "非保险":
-            type_line = f"相关险种：{html.escape(str(ins_type_val))}"
+            type_line = (
+                f'<span style="color:#6b7280;">相关险种：</span>'
+                f'<strong style="color:#111827;">{html.escape(str(ins_type_val))}</strong>'
+            )
 
         reason_line = ""
         card_aff_reason = (n.get("affluence_reason") or "").strip()
         if (use_affluence_col or use_ai_col) and card_aff_reason:
-            reason_line = f"判断原因：{html.escape(card_aff_reason)}"
+            reason_line = (
+                f'<span style="color:#6b7280;">判断原因：</span>'
+                f'<span style="color:#334155;">{html.escape(card_aff_reason)}</span>'
+            )
 
         sales_warn = ""
         if ins_flag_num == 1:
@@ -1272,15 +1281,21 @@ def render_monitor_new_notes_html(
                 c_body = c_body[:90] + "…" if len(c_body) > 90 else c_body
                 items.append(
                     '<div style="margin-top:8px;font-size:13px;color:#111827;line-height:1.6;">'
-                    f'💬 {html.escape(c_body)}'
+                    f'<span style="color:#b91c1c;font-weight:600;">💬 {html.escape(c_body)}</span>'
                     f'<span style="display:block;margin-top:2px;font-size:11px;color:#9ca3af;">{u_name} · {c_ip}{(" · " + c_time) if c_time else ""}</span>'
                     '</div>'
                 )
             voice_block = "".join(items)
         elif desc:
-            voice_block = f'<div style="margin-top:8px;font-size:13px;color:#4b5563;line-height:1.6;">{desc}</div>'
+            body_color = "#b91c1c" if has_voice == 1 else "#4b5563"
+            body_weight = "600" if has_voice == 1 else "400"
+            voice_block = (
+                f'<div style="margin-top:8px;font-size:13px;color:{body_color};font-weight:{body_weight};line-height:1.6;">{desc}</div>'
+            )
 
-        meta_lines = [f"线索位置：{html.escape(loc_label)}"]
+        meta_lines = [
+            f'<span style="color:#6b7280;">线索位置：</span><strong style="color:#111827;">{html.escape(loc_label)}</strong>'
+        ]
         if type_line:
             meta_lines.append(type_line)
         if aff_line:
@@ -1298,7 +1313,7 @@ def render_monitor_new_notes_html(
                 <a href="{url}" target="_blank" style="color:#1d4ed8;text-decoration:none;font-weight:600;line-height:1.45;">{title}</a>
                 <span style="display:block;margin-top:2px;font-size:11px;color:#9ca3af;">↗ 点击查看原帖</span>
             </td>
-            <td style="padding:7px 4px;color:#4b5563;white-space:nowrap;vertical-align:top;">{loc_cell}</td>
+            <td style="padding:7px 4px;color:#4b5563;font-size:11px;line-height:1.3;vertical-align:top;">{loc_cell}</td>
             <td style="padding:7px 4px;color:#4b5563;white-space:nowrap;vertical-align:top;">{type_cell}</td>
             <td style="padding:7px 4px;color:#4b5563;white-space:nowrap;vertical-align:top;">{aff_cell}</td>
         </tr>
@@ -1319,10 +1334,10 @@ def render_monitor_new_notes_html(
         <tr style="border-bottom:1px solid #f7f8fa;">
             <td style="padding:6px 4px;color:#cbd5e1;vertical-align:top;">└</td>
             <td style="padding:6px 4px 6px 16px;vertical-align:top;line-height:1.45;color:#475569;">
-                <span style="color:#64748b;">💬 {html.escape(c_text)}</span>
+                <span style="color:#b91c1c;font-weight:600;">💬 {html.escape(c_text)}</span>
                 <span style="display:block;margin-top:2px;font-size:11px;color:#b6bec9;">{c_name} · {c_ip}</span>
             </td>
-            <td style="padding:6px 4px;color:#6b7280;white-space:nowrap;vertical-align:top;">评论</td>
+            <td style="padding:6px 4px;color:#6b7280;white-space:nowrap;vertical-align:top;">评论区</td>
             <td style="padding:6px 4px;color:#6b7280;white-space:nowrap;vertical-align:top;">{type_cell}</td>
             <td style="padding:6px 4px;color:#6b7280;white-space:nowrap;vertical-align:top;">{html.escape(c_aff)}</td>
         </tr>
@@ -1387,21 +1402,22 @@ def render_monitor_new_notes_html(
         <div style="max-width: 600px; width: 100%; margin: 0 auto;">
             <div style="font-size: 20px; font-weight: 800; color: #111827; line-height: 1.3; padding: 6px 2px 2px;">{html.escape(header_title)}</div>
             <div style="font-size: 12px; color: #6b7280; padding: 0 2px 14px;">{html.escape(str(check_time))} · {html.escape(platform_name.upper())}</div>
-            <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:12px;margin-bottom:12px;">
-                <div style="font-size:11px;color:#9ca3af;padding:0 4px 6px;line-height:1.5;">位置＝潜客出现在哪里，可能是主帖、评论，或两者都有</div>
+            <div style="font-size:15px;font-weight:800;color:#111827;padding:0 2px 8px;">📋 线索列表</div>
+            <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:12px;margin-bottom:16px;">
                 <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;">
                     <thead>
                         <tr style="color:#6b7280;text-align:left;border-bottom:1px solid #e5e7eb;">
                             <th style="padding:6px 4px;font-weight:600;width:18px;">#</th>
                             <th style="padding:6px 4px;font-weight:600;">内容<span style="font-weight:400;color:#9ca3af;">（点击可跳转原帖）</span></th>
-                            <th style="padding:6px 4px;font-weight:600;width:52px;white-space:nowrap;">位置</th>
-                            <th style="padding:6px 4px;font-weight:600;width:52px;white-space:nowrap;">相关险种</th>
-                            <th style="padding:6px 4px;font-weight:600;width:52px;white-space:nowrap;">消费实力</th>
+                            <th style="padding:6px 4px;font-weight:600;width:76px;">线索位置</th>
+                            <th style="padding:6px 4px;font-weight:600;width:56px;white-space:nowrap;">相关险种</th>
+                            <th style="padding:6px 4px;font-weight:600;width:58px;white-space:nowrap;">消费实力</th>
                         </tr>
                     </thead>
                     <tbody>{table_rows_html}</tbody>
                 </table>
             </div>
+            <div style="font-size:15px;font-weight:800;color:#111827;padding:0 2px 8px;">📝 线索详情</div>
             {notes_cards}
             <div style="font-size: 11px; color: #9ca3af; padding: 2px 2px 8px;">{html.escape(footnote)}</div>
         </div>
