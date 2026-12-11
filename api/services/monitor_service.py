@@ -529,6 +529,75 @@ class MonitorService:
             "source": "default",
         }
 
+    async def load_sales_keywords_config(self) -> Dict[str, Any]:
+        """读取可编辑的保险销售识别词表（hard 直判 / weak 交模型裁决）。"""
+        from tools.local_ai_tagger import (
+            SALES_KEYWORDS_CONFIG_FILENAME,
+            _sales_keywords_config_path,
+            load_sales_keyword_config,
+        )
+
+        cfg = load_sales_keyword_config()
+        path = _sales_keywords_config_path()
+        updated_at = ""
+        if path.exists():
+            try:
+                meta = json.loads(path.read_text(encoding="utf-8"))
+                updated_at = str(meta.get("updated_at") or "")
+            except Exception:
+                updated_at = ""
+        return {
+            "hard_keywords": list(cfg["hard"]),
+            "weak_keywords": list(cfg["weak"]),
+            "config_file": str(path),
+            "config_filename": SALES_KEYWORDS_CONFIG_FILENAME,
+            "updated_at": updated_at,
+        }
+
+    async def save_sales_keywords_config(
+        self,
+        hard_keywords: Any = None,
+        weak_keywords: Any = None,
+    ) -> Dict[str, Any]:
+        """保存销售识别词表到配置文件；tagger 按 mtime 自动热加载，无需重启。"""
+        from tools.local_ai_tagger import _sales_keywords_config_path
+
+        def _norm(items: Any) -> List[str]:
+            if items is None:
+                return []
+            if isinstance(items, str):
+                items = re.split(r"[,，\n\r]+", items)
+            out: List[str] = []
+            for it in items:
+                text = str(it).strip()
+                if text and text not in out:
+                    out.append(text)
+            return out[:500]
+
+        hard_list = _norm(hard_keywords)
+        weak_list = [w for w in _norm(weak_keywords) if w not in set(hard_list)]
+        if not hard_list and not weak_list:
+            return {"success": False, "msg": "词表不能为空"}
+
+        cfg_path = _sales_keywords_config_path()
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": 1,
+            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "hard_keywords": hard_list,
+            "weak_keywords": weak_list,
+        }
+        cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        return {
+            "success": True,
+            "hard_keywords": hard_list,
+            "weak_keywords": weak_list,
+            "config_file": str(cfg_path),
+            "updated_at": payload["updated_at"],
+            "msg": f"已保存词表（硬特征 {len(hard_list)} 个，弱特征 {len(weak_list)} 个），运行中的监控会自动热加载",
+        }
+
     async def save_receiver_config(
         self,
         super_receiver_emails: Any,

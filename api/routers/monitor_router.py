@@ -23,6 +23,11 @@ class ReceiverConfigRequest(BaseModel):
     receiver_rules: Optional[List[ReceiverRuleItem]] = None
 
 
+class SalesKeywordsConfigRequest(BaseModel):
+    hard_keywords: Optional[List[str]] = None
+    weak_keywords: Optional[List[str]] = None
+
+
 class EnvCheckRequest(BaseModel):
     probe_detail: Optional[bool] = True
     keywords: Optional[str] = "猫咪"
@@ -159,6 +164,24 @@ async def save_receiver_config(request: ReceiverConfigRequest):
         classified_exclude_keywords=request.classified_exclude_keywords or "",
         apply_to_running=True,
     )
+
+
+@router.get("/sales_keywords_config")
+async def get_sales_keywords_config():
+    """读取保险销售识别词表（hard=直判 / weak=疑似信号交模型裁决）"""
+    return await monitor_service.load_sales_keywords_config()
+
+
+@router.post("/sales_keywords_config")
+async def save_sales_keywords_config(request: SalesKeywordsConfigRequest):
+    """保存保险销售识别词表；运行中的监控按文件 mtime 自动热加载"""
+    res = await monitor_service.save_sales_keywords_config(
+        hard_keywords=request.hard_keywords,
+        weak_keywords=request.weak_keywords,
+    )
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("msg", "保存失败"))
+    return res
 
 
 @router.get("/records")

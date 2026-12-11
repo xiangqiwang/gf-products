@@ -10,7 +10,9 @@ from fastapi.testclient import TestClient
 from api.main import app
 from api.routers.data import get_sqlite_db_path
 from tools.local_ai_tagger import (
+    classify_sales_keyword_hit,
     has_insurance_homepage_signal,
+    load_sales_keyword_config,
     match_obvious_insurance_sales_profile,
 )
 
@@ -55,11 +57,60 @@ def _seed_mark_note() -> int:
     return now_ms
 
 
-def test_rule_matches_oral_insurance_nickname():
-    """“讲保险”这类口语把式昵称以前匹配不到“讲险”，现在必须命中。"""
+def test_rule_matches_hard_keyword_nickname():
+    """硬特征词（机构/身份）零 token 直判；弱特征词不再直判，降级为疑似信号交模型裁决。"""
+    # “讲保险”命中弱词「讲保」：不直判，但分级结果可见
     hit, reason = match_obvious_insurance_sales_profile(nickname="婷婷饮茶讲保险")
-    assert hit is True
-    assert "讲保" in reason
+    assert hit is False
+    level, kw = classify_sales_keyword_hit(nickname="婷婷饮茶讲保险")
+    assert (level, kw) == ("weak", "讲保")
+
+    # 机构/身份类硬词仍直判
+    hit2, reason2 = match_obvious_insurance_sales_profile(nickname="明亚保险经纪小李")
+    assert hit2 is True
+    assert ("明亚" in reason2) or ("保险经纪" in reason2)
+    level_hard, _ = classify_sales_keyword_hit(nickname="明亚保险经纪小李")
+    assert level_hard == "hard"
+
+    # 「规划师」这类易误伤词同样只是弱信号
+    level2, kw2 = classify_sales_keyword_hit(nickname="深圳二胎宝妈理财规划师")
+    assert (level2, kw2) == ("weak", "规划师")
+
+
+def test_editable_keyword_config_hot_reload(tmp_path, monkeypatch):
+    """词表来自可编辑配置文件：写入后按 mtime 热加载，缺失时回退内置默认。"""
+    cfg_file = tmp_path / "keywords.json"
+    cfg_file.write_text(
+        '{"hard_keywords": ["测试机构"], "weak_keywords": ["测试疑似"]}', encoding="utf-8"
+    )
+    monkeypatch.setenv("XQE_SALES_KEYWORDS_PATH", str(cfg_file))
+
+    from tools import local_ai_tagger
+
+    local_ai_tagger._sales_keyword_config_cache["mtime_ns"] = None
+    cfg = load_sales_keyword_config()
+    assert cfg["hard"] == ["测试机构"]
+    assert classify_sales_keyword_hit(nickname="测试机构专员") == ("hard", "测试机构")
+    assert classify_sales_keyword_hit(nickname="测试疑似用户") == ("weak", "测试疑似")
+
+    # 修改文件后无需重启即可生效
+    import json as _json
+
+    time.sleep(0.01)
+    cfg_file.write_text(
+        _json.dumps({"hard_keywords": ["另一家"], "weak_keywords": []}), encoding="utf-8"
+    )
+    cfg2 = load_sales_keyword_config()
+    assert cfg2["hard"] == ["另一家"]
+    assert classify_sales_keyword_hit(nickname="测试机构专员") == ("", "")
+
+    # 文件损坏时回退默认词表，不抛异常
+    time.sleep(0.01)
+    cfg_file.write_text("{ not json", encoding="utf-8")
+    fallback = load_sales_keyword_config()
+    assert "明亚" in fallback["hard"]
+
+    monkeypatch.delenv("XQE_SALES_KEYWORDS_PATH")
 
 
 def test_homepage_signal_detects_single_insurance_title():

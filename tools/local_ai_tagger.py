@@ -386,8 +386,9 @@ COMM_JSON_SCHEMA: Dict[str, Any] = {
     ],
 }
 
-INSURANCE_CACHE_TTL_SALES_MS = 30 * 24 * 3600 * 1000
-INSURANCE_CACHE_TTL_NON_SALES_MS = 7 * 24 * 3600 * 1000
+# 作者判定缓存刻意保持短周期：一次误判最多影响几天，而不是一个月
+INSURANCE_CACHE_TTL_SALES_MS = 5 * 24 * 3600 * 1000
+INSURANCE_CACHE_TTL_NON_SALES_MS = 2 * 24 * 3600 * 1000
 
 # 消费潜力：保守评分（宁可把有钱人判成普通人，也不把普通人判成有钱人）
 AFFLUENCE_CACHE_TTL_MS = 90 * 24 * 3600 * 1000
@@ -474,82 +475,99 @@ def apply_affluence_policy(
     return score, reason
 
 
-OBVIOUS_INSURANCE_SALES_KEYWORDS = (
-    "保险经纪",
-    "保险代理",
-    "保险顾问",
-    "保险规划师",
-    "规划师",
-    "风险管理师",
-    "保单规划",
-    "保单托管",
-    "保单整理",
-    "理赔顾问",
-    "理赔规划",
-    "家庭保障规划",
-    "全险规划",
-    "核保顾问",
-    "保险团队招募",
-    "招募保险",
-    "保险科普",
-    "保保笔记",
-    "保咨询",
-    "保险人",
-    "理赔实录",
-    "保二代",
-    "销冠",
-    "说险",
-    "配险",
-    "聊险",
-    "讲险",
-    "选险",
-    "懂险",
-    "险同学",
-    "保同学",
-    "保笔记",
-    "保藏笔记",
-    "历险记",
-    "探保",
-    "说保",
-    "聊保",
-    "明亚",
-    "大童",
-    "永达理",
-    "永达",
-    "慧择",
-    "泛华",
-    "手回",
-    "水滴经纪",
-    "mdrt",
-    "百万圆桌",
-    "平安人寿",
-    "平安产险",
-    "友邦保险",
-    "友邦aia",
-    "友邦",
-    "中国人寿",
-    "太平洋保险",
-    "太平洋人寿",
-    "泰康人寿",
-    "新华保险",
-    "新华人寿",
-    "阳光人寿",
-    "中宏保险",
-    "招商信诺",
-    "复星保德信",
-    "众安在线",
-    "众安保险",
-    "众安尊享",
-    "直属代理",
-    "直屬代理",
-    # 口语化“讲保险”类命名与简介（“讲险”匹配不到“讲保险”，需补“讲保”）
-    "讲保",
-    "保险测评",
-    "保险评测",
-    "保险知识",
-    "投保攻略",
-    "保险攻略",
+# ---------------------------------------------------------------------------
+# 保险销售作者识别关键词表（可在 config/insurance_sales_keywords.json 编辑，热加载）
+#   hard：昵称/简介命中即零 token 直判为销售（机构名、明确从业身份）
+#   weak：疑似信号，不单独定罪；作为证据交给作者模型裁决，需反证才可判非销售
+# ---------------------------------------------------------------------------
+DEFAULT_HARD_SALES_KEYWORDS: Tuple[str, ...] = (
+    "保险经纪", "保险代理", "保险顾问", "保险规划师", "保险团队招募", "招募保险",
+    "保二代", "保险人", "直属代理", "直屬代理", "销冠", "核保顾问", "理赔顾问",
+    "mdrt", "百万圆桌",
+    "明亚", "大童", "永达理", "永达", "慧择", "泛华", "手回", "水滴经纪",
+    "平安人寿", "平安产险", "友邦保险", "友邦aia", "友邦", "中国人寿",
+    "太平洋保险", "太平洋人寿", "泰康人寿", "新华保险", "新华人寿", "阳光人寿",
+    "中宏保险", "招商信诺", "复星保德信", "众安在线", "众安保险", "众安尊享",
 )
+
+DEFAULT_WEAK_SALES_KEYWORDS: Tuple[str, ...] = (
+    "规划师", "风险管理师", "保单规划", "保单托管", "保单整理", "理赔规划",
+    "家庭保障规划", "全险规划", "保险科普", "保险知识",
+    "保保笔记", "保咨询", "保笔记", "保藏笔记", "理赔实录", "历险记", "探保",
+    "说险", "说保", "配险", "聊险", "聊保", "讲险", "讲保", "选险", "懂险",
+    "险同学", "保同学", "保险测评", "保险评测", "投保攻略", "保险攻略",
+)
+
+SALES_KEYWORDS_CONFIG_FILENAME = "insurance_sales_keywords.json"
+
+# 兼容旧引用：默认词表并集（hard + weak）
+OBVIOUS_INSURANCE_SALES_KEYWORDS: Tuple[str, ...] = (
+    DEFAULT_HARD_SALES_KEYWORDS + DEFAULT_WEAK_SALES_KEYWORDS
+)
+
+_sales_keyword_config_cache: Dict[str, Any] = {
+    "mtime_ns": None,
+    "hard": list(DEFAULT_HARD_SALES_KEYWORDS),
+    "weak": list(DEFAULT_WEAK_SALES_KEYWORDS),
+}
+
+
+def _sales_keywords_config_path() -> Path:
+    """词表配置文件路径：优先环境变量，其次项目 config/ 目录。"""
+    env_path = os.getenv("XQE_SALES_KEYWORDS_PATH", "").strip()
+    if env_path:
+        return Path(env_path).expanduser().resolve()
+    return Path(__file__).resolve().parents[1] / "config" / SALES_KEYWORDS_CONFIG_FILENAME
+
+
+def load_sales_keyword_config() -> Dict[str, List[str]]:
+    """读取可编辑的销售识别词表；文件缺失/损坏时回退内置默认，并按 mtime 热重载。"""
+    path = _sales_keywords_config_path()
+    try:
+        stat = path.stat()
+        mtime_ns = stat.st_mtime_ns
+    except OSError:
+        return {"hard": list(DEFAULT_HARD_SALES_KEYWORDS), "weak": list(DEFAULT_WEAK_SALES_KEYWORDS)}
+
+    cache = _sales_keyword_config_cache
+    if cache.get("mtime_ns") == mtime_ns and cache.get("hard") is not None:
+        return {"hard": list(cache["hard"]), "weak": list(cache["weak"])}
+
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        hard = [str(x).strip() for x in (raw.get("hard_keywords") or []) if str(x).strip()]
+        weak = [str(x).strip() for x in (raw.get("weak_keywords") or []) if str(x).strip()]
+        if not hard and not weak:
+            raise ValueError("empty keyword config")
+    except Exception:
+        return {"hard": list(DEFAULT_HARD_SALES_KEYWORDS), "weak": list(DEFAULT_WEAK_SALES_KEYWORDS)}
+
+    # 去重并剔除空串；同一词同时出现在两级时以 hard 为准
+    hard_dedup = list(dict.fromkeys(hard))
+    weak_dedup = [w for w in dict.fromkeys(weak) if w not in set(hard_dedup)]
+    cache.update({"mtime_ns": mtime_ns, "hard": hard_dedup, "weak": weak_dedup})
+    return {"hard": list(hard_dedup), "weak": list(weak_dedup)}
+
+
+def classify_sales_keyword_hit(nickname: str = "", bio_desc: str = "") -> Tuple[str, str]:
+    """返回 (level, keyword)：level ∈ {'hard', 'weak', ''}。
+
+    hard 命中可零 token 直判销售；weak 仅作疑似信号，须由作者模型结合主页作品裁决。
+    """
+    nick_clean = (nickname or "").strip()
+    bio_clean = _clean_topic_tags(str(bio_desc or ""))
+    combined_lower = f"{nick_clean}\n{bio_clean}".lower()
+    if not combined_lower.strip():
+        return "", ""
+    cfg = load_sales_keyword_config()
+    for kw in cfg["hard"]:
+        if kw.lower() in combined_lower:
+            return "hard", kw
+    for kw in cfg["weak"]:
+        if kw.lower() in combined_lower:
+            return "weak", kw
+    return "", ""
+
 
 OBVIOUS_COMMENTER_ONLY_NICK_KEYWORDS = (
     "风险管理",
@@ -1039,15 +1057,13 @@ def is_creator_insurance_cache_valid(
 
 
 def match_obvious_insurance_sales_profile(nickname: str = "", bio_desc: str = "") -> Tuple[bool, str]:
-    """Zero-token deterministic rule for unmistakable insurance practitioners in nickname/bio."""
-    nick_clean = (nickname or "").strip()
-    bio_clean = _clean_topic_tags(str(bio_desc or ""))
-    combined_lower = f"{nick_clean}\n{bio_clean}".lower()
-    if not combined_lower.strip():
-        return False, ""
-    for kw in OBVIOUS_INSURANCE_SALES_KEYWORDS:
-        if kw.lower() in combined_lower:
-            return True, f"昵称/主页简介包含明显保险从业特征词「{kw}」"
+    """Zero-token deterministic rule for unmistakable insurance practitioners in nickname/bio.
+
+    仅 hard 级词命中才返回 True；weak 级疑似信号交由作者模型裁决（见 classify_sales_keyword_hit）。
+    """
+    level, kw = classify_sales_keyword_hit(nickname=nickname, bio_desc=bio_desc)
+    if level == "hard":
+        return True, f"昵称/主页简介包含明确保险从业特征词「{kw}」"
     return False, ""
 
 
@@ -2565,8 +2581,13 @@ class LocalOllamaTagger:
         nickname: str,
         bio_desc: str,
         recent_titles: Optional[List[str]] = None,
+        extra_hint: str = "",
     ) -> Dict[str, Any]:
-        """Classify whether an author is an insurance sales agent in ONE local Ollama call."""
+        """Classify whether an author is an insurance sales agent in ONE local Ollama call.
+
+        `extra_hint` 用于传入弱特征词等"疑似从业信号"：模型需结合主页作品裁决，
+        有反证才可判非销售，避免仅凭一个词就误伤普通用户。
+        """
         titles_clean = [
             _clean_topic_tags(str(t or ""))[:40]
             for t in (recent_titles or [])[:20]
@@ -2579,6 +2600,8 @@ class LocalOllamaTagger:
             f"主页简介：{bio_clean}\n"
             f"近期作品标题({len(titles_clean)}篇)：\n{titles_block}"
         )
+        if extra_hint:
+            prompt += f"\n补充线索：{extra_hint}（该线索仅为疑似信号，判定非销售必须给出具体反证；若无反证请维持销售判定）"
         res = await self._chat_json(
             client,
             INSURANCE_CREATOR_SYSTEM_PROMPT,
@@ -2790,9 +2813,11 @@ async def tag_notes_batch_serially(
                             }
                             continue
 
-                        # 1b. Deterministic nickname/bio strong-rule match (0 LLM calls)
-                        hit_rule, rule_reason = match_obvious_insurance_sales_profile(nickname, bio_desc)
-                        if hit_rule:
+                        # 1b. 词表分级：hard 零 token 直判；weak 只作为疑似信号交模型裁决
+                        kw_level, kw_hit = classify_sales_keyword_hit(nickname, bio_desc)
+                        weak_hint = ""
+                        if kw_level == "hard":
+                            rule_reason = f"昵称/主页简介包含明确保险从业特征词「{kw_hit}」"
                             verdict = {
                                 "is_insurance_sales": 1,
                                 "reason": rule_reason,
@@ -2808,10 +2833,13 @@ async def tag_notes_batch_serially(
                             )
                             await _emit(f"🛡️ [作者直判] {nickname or uid} => 是保险销售 ({rule_reason})", "info")
                             continue
+                        if kw_level == "weak":
+                            weak_hint = f"昵称/主页简介含疑似保险从业特征词「{kw_hit}」"
 
                         # 1c. Homepage list evaluation (0ms skip if totally clean, else 1 Ollama call)
+                        # 注意：命中 weak 词时不走"主页干净即非销售"的短路，必须让模型看到该线索后裁决
                         if bio_desc or recent_titles:
-                            if not has_insurance_homepage_signal(nickname, bio_desc, recent_titles):
+                            if not weak_hint and not has_insurance_homepage_signal(nickname, bio_desc, recent_titles):
                                 clean_reason = f"主页简介与近期 {len(recent_titles)} 篇作品均无保险相关内容"
                                 verdict = {
                                     "is_insurance_sales": 0,
@@ -2831,7 +2859,8 @@ async def tag_notes_batch_serially(
                             t_creator = time.time()
                             try:
                                 ai_creator = await tagger.classify_creator_insurance_sales(
-                                    client, nickname=nickname, bio_desc=bio_desc, recent_titles=recent_titles
+                                    client, nickname=nickname, bio_desc=bio_desc,
+                                    recent_titles=recent_titles, extra_hint=weak_hint,
                                 )
                                 consecutive_failures = 0
                                 verdict = {
