@@ -2759,10 +2759,11 @@ class MonitorService:
         """归纳整批线索的主题（邮件标题后缀）。同一批只调用一次模型。"""
         import hashlib
 
-        # 缓存签名基于原始批次，保证同一批只算一次
+        # 缓存签名只基于批次内容，不含关键词：同一批线索无论被哪个关键词目标发信，
+        # 主题都保持一致（避免同批邮件标题不一致），且全局只调用一次模型。
         note_ids = ",".join(sorted(str(n.get("note_id") or "") for n in notes if n.get("note_id")))
         titles = "|".join(sorted(" ".join(str(n.get("title") or "").split())[:40] for n in notes[:8]))
-        signature = hashlib.sha1(f"{keyword}|{note_ids}|{titles}".encode("utf-8")).hexdigest()
+        signature = hashlib.sha1(f"{note_ids}|{titles}".encode("utf-8")).hexdigest()
         cached = self._batch_theme_cache.get(signature)
         if cached is not None:
             return cached

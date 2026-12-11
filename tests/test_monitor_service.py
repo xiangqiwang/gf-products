@@ -3325,10 +3325,12 @@ async def test_batch_theme_called_once_per_signature():
 
         first = await svc._resolve_batch_theme(notes_a, "猫看病贵")
         second = await svc._resolve_batch_theme(list(reversed(notes_a)), "猫看病贵")
-        third = await svc._resolve_batch_theme(notes_b, "二手车车险")
+        # 同一批线索挂到另一个关键词目标下，主题必须一致且不再调用模型
+        third = await svc._resolve_batch_theme(list(reversed(notes_a)), "狗子手术费")
+        fourth = await svc._resolve_batch_theme(notes_b, "二手车车险")
 
-    assert (first, second, third) == ("宠物险", "宠物险", "车险")
-    assert mock_theme.await_count == 2  # 同批只算一次
+    assert (first, second, third, fourth) == ("宠物险", "宠物险", "宠物险", "车险")
+    assert mock_theme.await_count == 2  # 同批只算一次，与关键词无关
 
 
 @pytest.mark.asyncio
