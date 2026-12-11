@@ -861,60 +861,30 @@ def build_monitor_email_subject_and_preview(
 
     seq_num = max(1, int(send_seq if send_seq is not None else batch_num or 1))
     ordinal_str = _format_ordinal(seq_num)
-    subject = f"{real_cnt}条UGC声音-{ordinal_str}-{kw_short}"
-    stage_label = f"进行中·第{batch_num}批" if is_ongoing else "抓取完成·汇总"
+    # 标题只给数量与批次，不再堆关键词（手机上标题会被截断）
+    subject = f"{total}条线索-{ordinal_str}"
     time_label = check_time or "本次巡检"
 
     if real_cnt > 0:
         from tools.local_ai_tagger import resolve_note_voice_comments_list
 
-        lead_items = []
         text_lines = []
         for idx, n in enumerate(real_notes[:3], 1):
-            loc_val = n.get("real_user_voice_location") or ""
-            loc_tag = f"[{loc_val}]" if (ai_used_strict and loc_val) else ""
-            snippet = _compact_email_snippet(n.get("title") or n.get("desc") or "无标题", max_len=22)
-            lead_items.append(f"{idx}.{loc_tag}{snippet}")
-            text_lines.append(f"  {idx}.{loc_tag}{snippet}")
-            top_comms = resolve_note_voice_comments_list(n)[:2]
-            for vc in top_comms:
-                c_txt = _compact_email_snippet(vc.get("content") or "", max_len=60)
-                text_lines.append(
-                    f"     💬 {vc.get('username') or '客户'}（IP:{vc.get('ip_location') or '未知'} · {vc.get('time') or '未知时间'}）: {c_txt}"
-                )
-        leads_joined = "；".join(lead_items)
-        preheader = (
-            f"【真实信息 {real_cnt} 条{loc_summary}｜{stage_label}】重点关注：{leads_joined}"
-            f"（共新增 {total} 条笔记，已置顶排序并附明细表）"
-        )
+            loc_val = n.get("real_user_voice_location") or "主帖"
+            snippet = _compact_email_snippet(n.get("title") or n.get("desc") or "无标题", max_len=24)
+            text_lines.append(f"{idx}. [{loc_val}] {snippet}")
+            for vc in resolve_note_voice_comments_list(n)[:1]:
+                c_txt = _compact_email_snippet(vc.get("content") or "", max_len=50)
+                text_lines.append(f"   💬 {vc.get('username') or '客户'}: {c_txt}")
+        preheader = f"{real_cnt} 条真实发声 · {total} 条线索 · {time_label}"
         content_text = (
-            f"【关注提醒】{time_label} 发现 {real_cnt} 条真实用户信息{loc_summary}"
-            f"（{stage_label}，共新增 {total} 条笔记，关键词：{kw_short}）：\n"
+            f"{total} 条线索（其中真实发声 {real_cnt} 条，{time_label}）：\n"
             + "\n".join(text_lines)
-            + "\n完整内容与 Excel 表格已随邮件附件发送，请查看详情。"
+            + "\n\n邮件正文点击标题即可打开原帖。"
         )
     else:
-        sample_items = [
-            f"{i}.{_compact_email_snippet(n.get('title') or n.get('desc') or '无标题', max_len=20)}"
-            for i, n in enumerate(notes[:2], 1)
-        ]
-        sample_joined = "；".join(sample_items) or "无"
-        if ai_used_strict:
-            preheader = (
-                f"【AI 校验暂无真实信息｜{stage_label}】本批新增 {total} 条笔记（疑似营销 {mkt_cnt} 条），"
-                f"样本：{sample_joined}"
-            )
-            content_text = (
-                f"{DEFAULT_BRAND_NAME} 在 {time_label} 捕获 {total} 条小红书新笔记（关键词：{kw_short}，{stage_label}），"
-                f"经本地 AI 校验暂未发现真实用户声音（疑似营销 {mkt_cnt} 条）。"
-                f"首条样本：{sample_joined}。完整明细表格已随附件导出。"
-            )
-        else:
-            preheader = f"【新增 {total} 条笔记｜{stage_label}】关键词“{kw_short}”速览：{sample_joined}（已附完整明细表）"
-            content_text = (
-                f"{DEFAULT_BRAND_NAME} 在 {time_label} 捕获到 {total} 条小红书新笔记（关键词：{kw_short}，{stage_label}），"
-                f"速览：{sample_joined}。表格已随附件导出，请登录邮箱查看详情。"
-            )
+        preheader = f"{total} 条线索 · {time_label}"
+        content_text = f"{total} 条线索，本批暂未识别出真实客户发声，可到控制台查看明细。"
 
     return {
         "subject": subject,
@@ -964,6 +934,19 @@ def _render_insurance_type_pills(ins_type_val: str, is_card: bool = False) -> st
                 f'white-space: nowrap; margin: 1px 2px;">{prefix}{html.escape(part)}</span>'
             )
     return "".join(pills)
+
+
+def _affluence_style(score: int) -> Optional[tuple]:
+    """消费潜力档位样式（bg, fg, border, 档位文字）。"""
+    if score >= 80:
+        return ("#fee2e2", "#b91c1c", "#fecaca", "高")
+    if score >= 60:
+        return ("#ffedd5", "#c2410c", "#fed7aa", "较高")
+    if score >= 40:
+        return ("#fef9c3", "#a16207", "#fde68a", "中")
+    if score >= 0:
+        return ("#f1f5f9", "#475569", "#e2e8f0", "低")
+    return None
 
 
 def render_monitor_new_notes_html(
@@ -1039,8 +1022,9 @@ def render_monitor_new_notes_html(
     for idx, n in enumerate(new_notes, 1):
         title_raw = n.get("title") or "（无标题笔记）"
         desc_raw = (n.get("desc") or "").strip()
-        if len(desc_raw) > 160:
-            desc_raw = desc_raw[:160] + "..."
+        # 手机端一屏能读完的长度，避免正文占满整屏
+        if len(desc_raw) > 90:
+            desc_raw = desc_raw[:90] + "…"
         author_raw = n.get("nickname") or "匿名用户"
         ip_loc_raw = n.get("ip_location") or "未知"
         liked_raw = str(n.get("liked_count") or "0")
@@ -1266,90 +1250,82 @@ def render_monitor_new_notes_html(
             else post_time_lbl
         )
 
-        row_bg = "#ffffff" if idx % 2 == 1 else "#f8fafc"
-        table_rows += f"""
-        <tr style="background: {row_bg}; border-bottom: 1px solid #e2e8f0;">
-            <td style="padding: 10px 6px; text-align: center; color: #64748b; font-size: 12px; font-weight: 600; vertical-align: top;">{idx}</td>
-            <td style="padding: 10px 10px; vertical-align: top;">
-                <div style="font-size: 13px; font-weight: 700; line-height: 1.4; margin-bottom: 5px;">
-                    <a href="{url}" target="_blank" style="color: #1d4ed8; text-decoration: none;">{title}</a>
-                </div>
-                <div style="font-size: 11px; color: #64748b; line-height: 1.5;">
-                    {quality_pill_sm}
-                    <span style="display: inline-block; margin-left: 4px; color: #475569;">#{kw_label}</span>
-                    <span style="display: inline-block; margin-left: 6px;">👤 {author}({ip_loc})</span>
-                    {post_time_meta_td}
-                    <span style="display: inline-block; margin-left: 6px; color: #ea580c;">👍 {liked} 💬 {comments_cnt}</span>
-                </div>
-            </td>
-            {voice_td_html}
-            {ins_type_td_html}
-            {voice_time_td_html}
-            {voice_comm_td_html}
-            {ins_td_html}
-            {aff_td_html}
-            <td style="padding: 10px 8px; text-align: center; font-size: 12px; white-space: nowrap; vertical-align: top;">
-                <a href="{url}" target="_blank" style="display: inline-block; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 3px 8px; border-radius: 4px; font-weight: 600; text-decoration: none;">查看</a>
-            </td>
-        </tr>
-        """
+        # —— 移动端卡片：标题可点，下面四行结构化信息，不再用宽表
+        loc_label = "—"
+        if has_voice == 1 or quality_tag == "real_user":
+            if "帖子和评论区" in voice_loc:
+                loc_label = "主帖 + 评论区"
+            elif "评论区" in voice_loc:
+                loc_label = "评论区"
+            else:
+                loc_label = "主帖"
 
-        card_accent = "#10b981" if (has_voice == 1 or quality_tag == "real_user") else ("#f59e0b" if quality_tag == "peer_marketing" else "#cbd5e1")
-        desc_block_html = (
-            f'<div style="font-size: 13px; color: #475569; background: #f8fafc; padding: 8px 10px; border-radius: 6px; line-height: 1.55; margin-bottom: 6px;">'
-            f'<span style="color: #64748b; font-size: 11px; font-weight: 600;">原帖正文摘要：</span>{desc}'
-            f'</div>'
-            if desc
-            else ""
-        )
+        aff_line = ""
+        if use_affluence_col or use_ai_col:
+            card_aff_score = _coerce_int_flag(n.get("affluence_score", -1))
+            card_aff_style = _affluence_style(card_aff_score)
+            if card_aff_style:
+                aff_line = f"消费潜力：<strong>{card_aff_score}（{card_aff_style[3]}）</strong>"
+            else:
+                aff_line = "消费潜力：—"
+
+        type_line = ""
+        if use_insurance_type_col and ins_type_val and str(ins_type_val) != "非保险":
+            type_line = f"险种：{html.escape(str(ins_type_val))}"
+
+        reason_line = ""
+        card_aff_reason = (n.get("affluence_reason") or "").strip()
+        if (use_affluence_col or use_ai_col) and card_aff_reason:
+            reason_line = f"潜力判断原因：{html.escape(card_aff_reason)}"
+
+        sales_warn = ""
+        if ins_flag_num == 1:
+            sales_warn = '<div style="margin-top:8px;font-size:12px;color:#b91c1c;font-weight:700;">⚠️ 博主是保险销售（同行内容）</div>'
+
+        voice_block = ""
+        if voice_comm_list:
+            items = []
+            for vc in voice_comm_list[:2]:
+                u_name = html.escape(str(vc.get("username") or "客户"))
+                c_ip = html.escape(str(vc.get("ip_location") or "未知"))
+                c_time = html.escape(str(vc.get("time") or ""))
+                c_body = str(vc.get("content") or "").strip()
+                c_body = c_body[:90] + "…" if len(c_body) > 90 else c_body
+                items.append(
+                    '<div style="margin-top:8px;font-size:13px;color:#111827;line-height:1.6;">'
+                    f'💬 {html.escape(c_body)}'
+                    f'<span style="display:block;margin-top:2px;font-size:11px;color:#9ca3af;">{u_name} · {c_ip}{(" · " + c_time) if c_time else ""}</span>'
+                    '</div>'
+                )
+            voice_block = "".join(items)
+        elif desc:
+            voice_block = f'<div style="margin-top:8px;font-size:13px;color:#4b5563;line-height:1.6;">{desc}</div>'
+
+        meta_lines = [f"线索位置：{html.escape(loc_label)}"]
+        if type_line:
+            meta_lines.append(type_line)
+        if aff_line:
+            meta_lines.append(aff_line)
+        if reason_line:
+            meta_lines.append(reason_line)
+
         notes_cards += f"""
-        <div style="margin-bottom: 14px; padding: 14px 16px; background: #ffffff; border: 1px solid #e2e8f0; border-left: 4px solid {card_accent}; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.03);">
-            <table style="width: 100%; border-collapse: collapse; margin-bottom: 8px;">
-                <tr>
-                    <td style="padding: 0; vertical-align: top; line-height: 1.5;">
-                        <div style="margin-bottom: 4px;">{quality_badge}{voice_card_badge}{ins_type_card_badge}{ins_card_badge}{aff_card_badge}</div>
-                        <div style="font-size: 15px; font-weight: 700; color: #0f172a;">
-                            <a href="{url}" target="_blank" style="color: #0f172a; text-decoration: none;">{idx}. {title}</a>
-                        </div>
-                    </td>
-                    <td style="padding: 0 0 0 10px; vertical-align: top; text-align: right; white-space: nowrap;">
-                        <span style="display: inline-block; font-size: 12px; color: #ea580c; background: #fff7ed; border: 1px solid #fed7aa; padding: 3px 8px; border-radius: 4px; font-weight: 600;">
-                            👍 {liked} · 💬 {comments_cnt}
-                        </span>
-                    </td>
-                </tr>
-            </table>
-            <div style="font-size: 12px; color: #64748b; margin-bottom: 8px; line-height: 1.5;">
-                👤 博主: <strong style="color: #334155;">{author}</strong> ({ip_loc}) &nbsp;·&nbsp; 🏷️ #{kw_label} &nbsp;·&nbsp; 📅 原帖发布: {post_time_meta_card}
-            </div>
-            {voice_time_card_html}
-            {voice_comm_card_html}
-            {desc_block_html}
-            {ai_reason_html}
-            {ins_reason_html}
-            {aff_reason_html}
-            <div style="margin-top: 8px; text-align: right;">
-                <a href="{url}" target="_blank" style="color: #2563eb; text-decoration: none; font-weight: 600; font-size: 12px;">打开笔记原文 ➔</a>
-            </div>
+        <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:14px;margin-bottom:10px;">
+            <a href="{url}" target="_blank" style="display:block;font-size:16px;font-weight:700;color:#111827;text-decoration:none;line-height:1.45;">{idx}. {title}</a>
+            <div style="margin-top:8px;font-size:12px;color:#4b5563;line-height:1.75;">{'<br>'.join(meta_lines)}</div>
+            <div style="margin-top:6px;font-size:11px;color:#9ca3af;">博主 {author} · {html.escape(post_time_lbl)}</div>
+            {sales_warn}
+            {voice_block}
         </div>
         """
 
-    if is_ongoing:
-        header_gradient = "linear-gradient(135deg, #0284c7 0%, #0369a1 100%)"
-        sub_title = f"⏳ 任务进行中 · 第 {batch_num} 批分段提前送达"
-        status_banner = f"""
-        <div style="margin: 0 24px 14px; padding: 11px 15px; background: #f0f9ff; border-left: 4px solid #0284c7; border-radius: 6px; font-size: 13px; color: #0369a1; line-height: 1.5;">
-            📢 <strong>分段提前推送提醒</strong>：当前小红书抓取任务仍在后台稳步进行中。为保障最新信息的时效性，系统已按照预定时间窗口，准时为您提前派送本批次捕获的 <strong>{len(new_notes)}</strong> 条新帖；剩余尚未爬取的内容将在后续周期持续送达。
-        </div>
-        """
-    else:
-        header_gradient = "linear-gradient(135deg, #059669 0%, #047857 100%)"
-        sub_title = "✅ 阶段全部完成 · 最终汇总速报"
-        status_banner = f"""
-        <div style="margin: 0 24px 14px; padding: 11px 15px; background: #f0fdf4; border-left: 4px solid #16a34a; border-radius: 6px; font-size: 13px; color: #166534; line-height: 1.5;">
-            🎉 <strong>阶段抓取完成</strong>：本次爬虫巡检已全部执行完毕，本批共汇总 <strong>{len(new_notes)}</strong> 条增量新帖。
-        </div>
-        """
+    notes_total = len(new_notes or [])
+    real_cnt = sum(1 for n in (new_notes or []) if _coerce_int_flag(n.get("has_real_user_voice", -1)) == 1)
+    header_title = (
+        f"{notes_total} 条线索 · 第 {max(1, int(batch_num or 1))} 批"
+        if is_ongoing
+        else f"{notes_total} 条线索 · 汇总"
+    )
 
     has_excel_voice_times = (
         any(bool(((n or {}).get("real_user_voice_times") or "").strip()) for n in (new_notes or []))
@@ -1357,24 +1333,6 @@ def render_monitor_new_notes_html(
     )
     has_excel_voice_comms = any(bool(vc) for vc in resolved_voice_comments)
     has_excel_insurance_type = bool(use_insurance_type_col)
-    excel_col_cnt = (
-        22
-        + (2 if use_ai_col else 0)
-        + (2 if use_insurance_col else 0)
-        + (1 if has_excel_voice_times else 0)
-        + (1 if has_excel_voice_comms else 0)
-        + (1 if has_excel_insurance_type else 0)
-        + (2 if use_affluence_col else 0)
-    )
-    attachment_banner = ""
-    if attachment_filename:
-        safe_fname = html.escape(str(attachment_filename))
-        attachment_banner = f"""
-        <div style="margin: 0 24px 14px; padding: 11px 15px; background: #eff6ff; border-left: 4px solid #3b82f6; border-radius: 6px; font-size: 13px; color: #1e40af; line-height: 1.5;">
-            📎 <strong>自动导出表格附件</strong>：本批完整 {excel_col_cnt} 列 Excel 表格（<strong>{safe_fname}</strong>，含正文、真实客户评论、发布时间、判定依据与链接）已随本邮件作为附件发送，请查收下载。
-        </div>
-        """
-
     summary_stats = _summarize_monitor_notes(new_notes, keyword, enable_ai_tag=use_ai_col)
     effective_preheader = preheader_text or build_monitor_email_subject_and_preview(
         new_notes=new_notes,
@@ -1392,51 +1350,11 @@ def render_monitor_new_notes_html(
         f'</div>'
     )
 
-    real_voice_banner = ""
-    if summary_stats["real_cnt"] > 0:
-        real_voice_banner = f"""
-        <div style="margin: 0 24px 14px; padding: 11px 15px; background: #ecfdf5; border: 1px solid #a7f3d0; border-left: 4px solid #059669; border-radius: 6px; font-size: 13px; color: #065f46; line-height: 1.55;">
-            🎯 <strong>重点线索关注</strong>：本批发现 <strong>{summary_stats["real_cnt"]}</strong> 条真实用户信息{html.escape(summary_stats["loc_summary"])}，已自动置顶排在最前，请优先查看！
-        </div>
-        """
-    elif summary_stats["ai_used_strict"]:
-        real_voice_banner = f"""
-        <div style="margin: 0 24px 14px; padding: 11px 15px; background: #fffbeb; border: 1px solid #fde68a; border-left: 4px solid #d97706; border-radius: 6px; font-size: 13px; color: #92400e; line-height: 1.55;">
-            📢 <strong>AI 预筛结果</strong>：本批 {summary_stats["total"]} 条新帖经本地模型逐条校验，暂未发现真实用户声音（其中疑似营销 {summary_stats["mkt_cnt"]} 条）。
-        </div>
-        """
-
-    voice_th_html = '<th style="padding: 10px 8px; text-align: center; width: 102px; white-space: nowrap;">是否含有真实用户声音</th>' if use_ai_col else ""
-    ins_type_th_html = '<th style="padding: 10px 8px; text-align: center; width: 96px; white-space: nowrap;">保险类型</th>' if use_insurance_type_col else ""
-    voice_time_th_html = '<th style="padding: 10px 8px; width: 168px; white-space: nowrap;">真实客户发声时间</th>' if use_voice_time_col else ""
-    voice_comm_th_html = '<th style="padding: 10px 8px; width: 255px; white-space: nowrap;">真实客户评论内容</th>' if use_voice_comments_col else ""
-    ins_th_html = '<th style="padding: 10px 8px; text-align: center; width: 96px; white-space: nowrap;">博主是否保险销售</th>' if use_insurance_col else ""
-    aff_th_html = '<th style="padding: 10px 8px; text-align: center; width: 92px; white-space: nowrap;">消费潜力</th>' if use_affluence_col else ""
-    summary_table_html = f"""
-    <div style="margin: 0 24px 20px;">
-        <div style="font-size: 14px; font-weight: 700; color: #1e293b; margin-bottom: 10px;">📊 本批新帖汇总一览表（共 {len(new_notes)} 条{' · 已按真实用户声音与时效优先排序' if (use_ai_col or use_insurance_col) else ''}）</div>
-        <div style="overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid #cbd5e1; border-radius: 8px;">
-            <table style="width: 100%; border-collapse: collapse; text-align: left; background: #ffffff;">
-                <thead>
-                    <tr style="background: #1e293b; color: #ffffff; font-size: 12px;">
-                        <th style="padding: 10px 6px; text-align: center; width: 34px; white-space: nowrap;">#</th>
-                        <th style="padding: 10px 10px; min-width: 210px;">笔记标题 / 博主 / 标签</th>
-                        {voice_th_html}
-                        {ins_type_th_html}
-                        {voice_time_th_html}
-                        {voice_comm_th_html}
-                        {ins_th_html}
-                        {aff_th_html}
-                        <th style="padding: 10px 8px; text-align: center; width: 54px; white-space: nowrap;">详情</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {table_rows}
-                </tbody>
-            </table>
-        </div>
-    </div>
-    """
+    footnote = f"共 {notes_total} 条"
+    if real_cnt:
+        footnote += f" · 真实发声 {real_cnt} 条"
+    if attachment_filename:
+        footnote += " · 明细见附件"
 
     return f"""
     <!DOCTYPE html>
@@ -1444,34 +1362,14 @@ def render_monitor_new_notes_html(
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <style>
-            @media only screen and (max-width: 680px) {{
-                .mc-wrap {{ padding: 8px !important; }}
-                .mc-card-pad {{ padding-left: 12px !important; padding-right: 12px !important; }}
-            }}
-        </style>
     </head>
-    <body class="mc-wrap" style="margin: 0; padding: 18px; font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f1f5f9;">
+    <body style="margin: 0; padding: 12px; background-color: #f6f7f9; font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-text-size-adjust: 100%;">
         {preheader_html}
-        <div style="max-width: 980px; width: 100%; margin: 0 auto; background: #ffffff; border-radius: 12px; overflow: hidden; border: 1px solid #e2e8f0; box-shadow: 0 4px 14px rgba(15,23,42,0.06);">
-            <div style="background: {header_gradient}; padding: 20px 24px; color: #ffffff;">
-                <div style="font-size: 13px; opacity: 0.92; margin-bottom: 4px;">📡 {DEFAULT_BRAND_NAME} ({sub_title})</div>
-                <h2 style="margin: 0; font-size: 20px; font-weight: 700; line-height: 1.35;">发现 {len(new_notes)} 条与“{html.escape(str(keyword))}”相关的最新笔记！</h2>
-            </div>
-            <div class="mc-card-pad" style="padding: 14px 24px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 13px; color: #64748b; margin-bottom: 14px;">
-                🎯 监控平台: <strong>{html.escape(platform_name.upper())}</strong> &nbsp;|&nbsp; ⏱️ 巡检时间: <strong>{html.escape(str(check_time))}</strong>
-            </div>
-            {real_voice_banner}
-            {status_banner}
-            {attachment_banner}
-            {summary_table_html}
-            <div class="mc-card-pad" style="padding: 0 24px 20px; background: #ffffff;">
-                <div style="font-size: 14px; font-weight: 700; color: #1e293b; margin-bottom: 12px;">📝 详细内容与真实客户评论卡片</div>
-                {notes_cards}
-            </div>
-            <div style="padding: 16px 24px; background: #f8fafc; border-top: 1px solid #e2e8f0; text-align: center; font-size: 12px; color: #94a3b8;">
-                {DEFAULT_BRAND_NAME} · 24小时自动化监控服务
-            </div>
+        <div style="max-width: 600px; width: 100%; margin: 0 auto;">
+            <div style="font-size: 20px; font-weight: 800; color: #111827; line-height: 1.3; padding: 6px 2px 2px;">{html.escape(header_title)}</div>
+            <div style="font-size: 12px; color: #6b7280; padding: 0 2px 14px;">{html.escape(str(check_time))} · {html.escape(platform_name.upper())}</div>
+            {notes_cards}
+            <div style="font-size: 11px; color: #9ca3af; padding: 2px 2px 8px;">{html.escape(footnote)}</div>
         </div>
     </body>
     </html>

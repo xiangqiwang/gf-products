@@ -36,8 +36,8 @@ def test_monitor_html_renderers():
     )
     assert "上海专业上门喂猫" in html_ongoing
     assert "阿花" in html_ongoing
-    assert "第 1 批分段提前送达" in html_ongoing
-    assert "分段提前推送提醒" in html_ongoing
+    assert "第 1 批" in html_ongoing
+    assert "线索位置：" in html_ongoing
 
     # 2. 测试阶段完成汇总速报
     html_completed = render_monitor_new_notes_html(
@@ -47,7 +47,7 @@ def test_monitor_html_renderers():
         check_time="2026-11-24 14:05:00",
         is_ongoing=False
     )
-    assert "阶段全部完成 · 最终汇总速报" in html_completed
+    assert "汇总" in html_completed
 
     # 3. 测试登录失效告警
     html_expired = render_auth_expired_html(
@@ -106,8 +106,9 @@ def test_api_monitor_test_email():
                 html_parts.append(part.get_payload(decode=True).decode("utf-8", errors="ignore"))
 
         joined_html = "\n".join(html_parts)
-        assert "<table" in joined_html
-        assert data["attachment_filename"] in joined_html
+        assert "条线索" in joined_html
+        # 新版邮件不再展示附件文件名，只在页脚提示"明细见附件"
+        assert "明细见附件" in joined_html
         assert data["attachment_filename"] in attachment_names
 
 
@@ -277,9 +278,9 @@ async def test_dispatch_tick_ongoing_chunk():
         assert monitor_service.batch_count == 1
         assert mock_send.called
         call_kwargs = mock_send.call_args[1]
-        assert call_kwargs["subject"] == "0条UGC声音-1st-上海 上门喂猫"
-        assert "分段提前推送" in call_kwargs["content_html"]
-        assert "<table" in call_kwargs["content_html"]
+        assert call_kwargs["subject"] == "1条线索-1st"
+        assert "条线索" in call_kwargs["content_html"]
+        assert "<table" not in call_kwargs["content_html"]
         assert call_kwargs.get("attachments") and len(call_kwargs["attachments"]) == 1
         from pathlib import Path
         att_path = Path(call_kwargs["attachments"][0])
@@ -341,9 +342,9 @@ async def test_dispatch_tick_completed_round():
         assert monitor_service.batch_count == 0
         assert mock_send.called
         call_kwargs = mock_send.call_args[1]
-        assert call_kwargs["subject"] == "0条UGC声音-2nd-上海 上门喂猫"
-        assert "阶段全部完成" in call_kwargs["content_html"]
-        assert "<table" in call_kwargs["content_html"]
+        assert call_kwargs["subject"] == "1条线索-2nd"
+        assert "条线索" in call_kwargs["content_html"]
+        assert "<table" not in call_kwargs["content_html"]
         for p in call_kwargs.get("attachments") or []:
             from pathlib import Path
             Path(p).unlink(missing_ok=True)
@@ -450,7 +451,7 @@ async def test_dispatch_tick_strict_deduplication():
         # 验证：发信只发了唯一的全新 C 帖子，A 和 B 均被拦截
         assert mock_send.called
         call_kwargs = mock_send.call_args[1]
-        assert call_kwargs["subject"] == "0条UGC声音-1st-美女"
+        assert call_kwargs["subject"] == "1条线索-1st"
         assert "全新C帖子" in call_kwargs["content_html"]
         assert "A帖子" not in call_kwargs["content_html"]
         assert "B帖子" not in call_kwargs["content_html"]
@@ -1963,7 +1964,7 @@ async def test_classified_inbox_keyword_routing_and_empty_keywords_all_content()
         assert "重疾健康险怎么配置" in by_rec["box1@126.com"]["html"]
         assert "百万医疗险理赔问题" in by_rec["box1@126.com"]["html"]
         assert "汽车保险续保报价对比" not in by_rec["box1@126.com"]["html"]
-        assert "健康险,医疗险" in by_rec["box1@126.com"]["subject"]
+        assert "2条线索" in by_rec["box1@126.com"]["subject"]
         wb_box1 = openpyxl.load_workbook(by_rec["box1@126.com"]["attachments"][0])
         assert wb_box1.active.max_row == 3  # 1 表头 + 2 行数据
 

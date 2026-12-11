@@ -104,9 +104,10 @@ def test_email_sender_verify_auth_decodes_550_gbk():
         check_time="2026-11-25 20:55:00",
         attachment_filename="monitor_20261125_test.xlsx",
     )
-    assert "<table" in html_out
-    assert "本批新帖汇总一览表" in html_out
-    assert "monitor_20261125_test.xlsx" in html_out
+    # 新版邮件是移动端卡片，不再用宽表
+    assert "<table" not in html_out
+    assert "线索位置：" in html_out
+    assert "明细见附件" in html_out
 
 
 def test_build_monitor_email_subject_and_preview_variants():
@@ -162,10 +163,9 @@ def test_build_monitor_email_subject_and_preview_variants():
         check_time="2026-11-30 10:00:00",
         send_seq=1,
     )
-    assert meta_real["subject"] == "2条UGC声音-1st-上海 上门喂猫"
-    assert "真实信息 2 条" in meta_real["preheader"]
-    assert "帖子+评论区 1" in meta_real["preheader"]
-    assert "评论区 1" in meta_real["preheader"]
+    assert meta_real["subject"] == "3条线索-1st"
+    assert "2 条真实发声" in meta_real["preheader"]
+    assert "3 条线索" in meta_real["preheader"]
     assert "徐汇喂猫服务分享" in meta_real["content_text"]
 
     html_real = render_monitor_new_notes_html(
@@ -177,8 +177,8 @@ def test_build_monitor_email_subject_and_preview_variants():
         preheader_text=meta_real["preheader"],
     )
     assert "display:none" in html_real
-    assert "真实信息 2 条" in html_real
-    assert "重点线索关注" in html_real
+    assert "2 条真实发声" in html_real
+    assert "线索位置：" in html_real
 
     # 2. AI 校验全为营销 / 无真实声音 -> 填 0：0条UGC声音-2nd-关键词
     notes_no_real = [
@@ -206,8 +206,9 @@ def test_build_monitor_email_subject_and_preview_variants():
         check_time="2026-11-30 10:05:00",
         send_seq=2,
     )
-    assert meta_zero["subject"] == "0条UGC声音-2nd-上海 上门喂猫"
-    assert "AI 校验暂无真实信息" in meta_zero["preheader"]
+    assert meta_zero["subject"] == "2条线索-2nd"
+    assert "2 条线索" in meta_zero["preheader"]
+    assert "暂未识别出真实客户发声" in meta_zero["content_text"]
 
     html_zero = render_monitor_new_notes_html(
         keyword="上海 上门喂猫",
@@ -218,8 +219,8 @@ def test_build_monitor_email_subject_and_preview_variants():
         batch_num=2,
         show_ai_voice_col=True,
     )
-    assert "AI 预筛结果" in html_zero
-    assert "暂未发现真实用户声音" in html_zero
+    assert "2 条线索" in html_zero
+    assert "共 2 条" in html_zero
 
     # 3. 关闭 AI 校验：规则命中 real_user 计数 1；普通内容未抓到真实声音填 0
     meta_rule_real = build_monitor_email_subject_and_preview(
@@ -229,7 +230,7 @@ def test_build_monitor_email_subject_and_preview_variants():
         enable_ai_tag=False,
         send_seq=3,
     )
-    assert meta_rule_real["subject"] == "1条UGC声音-3rd-上门喂猫"
+    assert meta_rule_real["subject"] == "1条线索-3rd"
 
     meta_normal = build_monitor_email_subject_and_preview(
         new_notes=[{"title": "静安猫咪日常记录", "quality_tag": "normal"}],
@@ -238,7 +239,7 @@ def test_build_monitor_email_subject_and_preview_variants():
         enable_ai_tag=False,
         send_seq=11,
     )
-    assert meta_normal["subject"] == "0条UGC声音-11th-上门喂猫"
+    assert meta_normal["subject"] == "1条线索-11th"
 
 
 def test_email_sender_pool_rotation_and_rate_limit_failover():
@@ -356,9 +357,7 @@ def test_render_monitor_email_includes_insurance_type_column():
         check_time="2026-12-07 09:30:00",
         show_ai_voice_col=True,
     )
-    assert "保险类型" in html_out
-    assert "💰 投资保险" in html_out
-    assert "☂️ 寿险" in html_out
-    assert "险种:投资保险" in html_out
-    assert "险种:寿险" in html_out
+    assert "险种：" in html_out
+    assert "投资保险" in html_out
+    assert "寿险" in html_out
 

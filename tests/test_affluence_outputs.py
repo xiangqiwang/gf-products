@@ -34,9 +34,8 @@ def test_email_html_contains_affluence():
         check_time="2026-12-10 22:00",
         show_affluence_col=True,
     )
-    assert "消费潜力" in html
-    assert "60 · 较高" in html
-    assert "消费潜力依据" in html
+    assert "消费潜力：<strong>60（较高）</strong>" in html
+    assert "潜力判断原因" in html
     assert "第二套房装修记录" in html
 
 
@@ -50,7 +49,8 @@ def test_email_html_hides_affluence_when_absent():
         new_notes=[note],
         check_time="2026-12-10 22:00",
     )
-    assert "消费潜力" not in html
+    # AI 打标开启时始终展示该行，没有证据就显示 —，避免用户以为漏字段
+    assert "消费潜力：—" in html
 
 
 def test_excel_attachment_contains_affluence(tmp_path):

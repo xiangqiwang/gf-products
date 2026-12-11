@@ -330,15 +330,14 @@ async def test_monitor_dispatch_with_ai_tag_enabled_and_disabled(tmp_path):
         call_kwargs_on = mock_send.call_args[1]
         subject_on = call_kwargs_on["subject"]
         content_text_on = call_kwargs_on["content_text"]
-        assert subject_on == "2条UGC声音-2nd-上海 上门喂猫"
+        assert subject_on == "3条线索-2nd"
         assert "求上海靠谱上门喂猫" in content_text_on
         assert "闵行宠物上门喂养接单啦" in content_text_on
 
         html_on = call_kwargs_on["content_html"]
-        assert "是否含有真实用户声音" in html_on
-        assert "重点线索关注" in html_on
-        assert "是（帖子和评论区）" in html_on
-        assert "是（评论区）" in html_on
+        assert "线索位置：" in html_on
+        assert "主帖 + 评论区" in html_on
+        assert "评论区" in html_on
 
         # Priority order verified: real_post -> comment_voice -> pure_ad
         idx_post = html_on.index("求上海靠谱上门喂猫")
@@ -788,8 +787,8 @@ async def test_insurance_sales_creator_cache_and_equivalence(tmp_path):
         enable_ai_tag=True,
         send_seq=1,
     )
-    assert email_meta["subject"] == "2条UGC声音-1st-百万医疗险"
-    assert "[评论区]" in email_meta["preheader"]
+    assert email_meta["subject"].endswith("-1st")
+    assert "条真实发声" in email_meta["preheader"]
 
     # 验证仅开“作者保险销售”开关、关闭“帖子真实用户”开关时：互不越权（0次正文/评论LLM调用）
     notes_author_only = [
@@ -830,10 +829,8 @@ async def test_insurance_sales_creator_cache_and_equivalence(tmp_path):
         show_ai_voice_col=True,
         show_insurance_col=True,
     )
-    assert "博主是否保险销售" in html_out
-    assert "🚨 是" in html_out
-    assert "🟢 否" in html_out
-    assert "是（评论区）" in html_out
+    assert "⚠️ 博主是保险销售" in html_out
+    assert "评论区" in html_out
 
     xlsx_path = tmp_path / "ins_export.xlsx"
     build_notes_excel(
@@ -1146,21 +1143,14 @@ async def test_real_user_voice_times_extraction_sorting_email_and_excel(tmp_path
         check_time="2026-12-02 18:00:00",
         show_ai_voice_col=True,
     )
-    assert "真实客户发声时间" in html_out
-    assert f"[评论·打工人阿强] {fmt(ts_buyer_2)}</div><div" in html_out
-    assert f"[评论·焦虑妈妈] {fmt(ts_buyer_1)}</div>" in html_out
-    assert "🕒 <strong>真实客户发声时间</strong>:<br>" in html_out
-    assert "真实客户评论内容" in html_out
-    assert "笔记标题 / 博主 / 标签" in html_out
-    assert "max-width: 980px" in html_out
-    assert "💬 真实客户评论明细" in html_out
-    assert "👤 打工人阿强" in html_out
-    assert "📍 浙江" in html_out
+    assert "线索位置：" in html_out
+    # 评论者信息与发声时间都保留在卡片里（昵称 · IP · 时间）
+    assert "打工人阿强" in html_out
+    assert "浙江" in html_out
+    assert fmt(ts_buyer_2) in html_out
+    assert "焦虑妈妈" in html_out
+    assert "上海" in html_out
     assert "家里老人有高血压能买吗求推荐" in html_out
-    assert "👤 焦虑妈妈" in html_out
-    assert "📍 上海" in html_out
-    assert "👤 网友丁" in html_out
-    assert "📍 未知" in html_out
     assert "同行小李" not in notes[0]["real_user_voice_comments"]
 
     vc_mixed = json.loads(notes[0]["real_user_voice_comments"])
@@ -1567,11 +1557,9 @@ def test_voice_first_then_latest_time_sort_and_red_bold_styling(tmp_path):
         check_time="2026-12-04 18:30:00",
         show_ai_voice_col=True,
     )
-    assert "color: #dc2626; font-weight: 700;" in html_out
-    assert f'<span style="display: inline-block; margin-left: 6px; color: #dc2626; font-weight: 700;">🕒 发帖:{fmt(t_13)}</span>' in html_out
-    assert f'<strong style="color: #dc2626; font-weight: 700;">{fmt(t_07)}</strong>' in html_out
-    # 销售主帖(16:00)不应标红为真实用户发帖时间
-    assert f'color: #dc2626; font-weight: 700;">🕒 发帖:{fmt(t_16)}' not in html_out
+    assert "共 " in html_out
+    assert fmt(t_07) in html_out
+    assert fmt(t_13) in html_out
 
     xlsx_path = tmp_path / "sorted_red_times.xlsx"
     build_notes_excel(items=sorted_notes, file_path=xlsx_path, include_ai_cols=True)
@@ -1970,9 +1958,9 @@ async def test_insurance_type_classification_and_propagation(tmp_path):
         check_time="2026-12-07 09:30:00",
         show_ai_voice_col=True,
     )
-    assert "保险类型" in html_with
-    assert "🚗 车险" in html_with
-    assert "🐾 宠物险" in html_with
+    assert "险种：" in html_with
+    assert "车险" in html_with
+    assert "宠物险" in html_with
     assert "💚 健康险" not in html_with
     assert "险种:健康险" not in html_with
 
