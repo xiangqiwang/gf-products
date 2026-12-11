@@ -357,7 +357,7 @@ def test_render_monitor_email_includes_insurance_type_column():
         check_time="2026-12-07 09:30:00",
         show_ai_voice_col=True,
     )
-    assert "险种：" in html_out
+    assert "相关险种：" in html_out
     assert "投资保险" in html_out
     assert "寿险" in html_out
 

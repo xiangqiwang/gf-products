@@ -901,6 +901,33 @@ def _affluence_style(score: int) -> Optional[tuple]:
     return None
 
 
+def _lookup_comment_affluence_map(db_path: Optional[Any], note_id: str) -> Dict[str, str]:
+    """取某条笔记下已评分的评论者消费实力：{昵称: '40（中）'}。"""
+    if not db_path or not note_id:
+        return {}
+    try:
+        import sqlite3
+
+        conn = sqlite3.connect(str(db_path), timeout=5)
+        try:
+            rows = conn.execute(
+                "SELECT nickname, affluence_score FROM xhs_note_comment "
+                "WHERE note_id = ? AND affluence_score >= 0",
+                (str(note_id),),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        return {}
+
+    out: Dict[str, str] = {}
+    for nickname, score in rows:
+        style = _affluence_style(int(score or 0))
+        if style:
+            out[str(nickname or "")] = f"{int(score)}（{style[3]}）"
+    return out
+
+
 def render_monitor_new_notes_html(
     keyword: str,
     platform_name: str,
@@ -1206,9 +1233,9 @@ def render_monitor_new_notes_html(
         loc_label = "—"
         if has_voice == 1 or quality_tag == "real_user":
             if "帖子和评论区" in voice_loc:
-                loc_label = "主帖 + 评论区"
+                loc_label = "主帖和评论"
             elif "评论区" in voice_loc:
-                loc_label = "评论区"
+                loc_label = "评论"
             else:
                 loc_label = "主帖"
 
@@ -1217,18 +1244,18 @@ def render_monitor_new_notes_html(
         aff_line = ""
         if use_affluence_col or use_ai_col:
             if card_aff_style:
-                aff_line = f"消费潜力：<strong>{card_aff_score}（{card_aff_style[3]}）</strong>"
+                aff_line = f"消费实力：<strong>{card_aff_score}（{card_aff_style[3]}）</strong>"
             else:
-                aff_line = "消费潜力：—"
+                aff_line = "消费实力：—"
 
         type_line = ""
         if use_insurance_type_col and ins_type_val and str(ins_type_val) != "非保险":
-            type_line = f"险种：{html.escape(str(ins_type_val))}"
+            type_line = f"相关险种：{html.escape(str(ins_type_val))}"
 
         reason_line = ""
         card_aff_reason = (n.get("affluence_reason") or "").strip()
         if (use_affluence_col or use_ai_col) and card_aff_reason:
-            reason_line = f"潜力判断原因：{html.escape(card_aff_reason)}"
+            reason_line = f"判断原因：{html.escape(card_aff_reason)}"
 
         sales_warn = ""
         if ins_flag_num == 1:
@@ -1274,6 +1301,30 @@ def render_monitor_new_notes_html(
             <td style="padding:7px 4px;color:#4b5563;white-space:nowrap;vertical-align:top;">{loc_cell}</td>
             <td style="padding:7px 4px;color:#4b5563;white-space:nowrap;vertical-align:top;">{type_cell}</td>
             <td style="padding:7px 4px;color:#4b5563;white-space:nowrap;vertical-align:top;">{aff_cell}</td>
+        </tr>
+        """
+
+        # 主帖下的真实客户评论各摘一行，缩进挂在主帖后面
+        if voice_comm_list:
+            c_aff_map = _lookup_comment_affluence_map(db_path_obj, str(n.get("note_id") or ""))
+            for vc in voice_comm_list[:3]:
+                c_text = " ".join(str(vc.get("content") or "").split())
+                c_text = c_text[:26] + "…" if len(c_text) > 26 else c_text
+                if not c_text:
+                    continue
+                c_name = html.escape(str(vc.get("username") or "客户"))
+                c_ip = html.escape(str(vc.get("ip_location") or "未知"))
+                c_aff = c_aff_map.get(str(vc.get("username") or ""), "—")
+                table_rows_html += f"""
+        <tr style="border-bottom:1px solid #f7f8fa;">
+            <td style="padding:6px 4px;color:#cbd5e1;vertical-align:top;">└</td>
+            <td style="padding:6px 4px 6px 16px;vertical-align:top;line-height:1.45;color:#475569;">
+                <span style="color:#64748b;">💬 {html.escape(c_text)}</span>
+                <span style="display:block;margin-top:2px;font-size:11px;color:#b6bec9;">{c_name} · {c_ip}</span>
+            </td>
+            <td style="padding:6px 4px;color:#6b7280;white-space:nowrap;vertical-align:top;">评论</td>
+            <td style="padding:6px 4px;color:#6b7280;white-space:nowrap;vertical-align:top;">{type_cell}</td>
+            <td style="padding:6px 4px;color:#6b7280;white-space:nowrap;vertical-align:top;">{html.escape(c_aff)}</td>
         </tr>
         """
 
@@ -1337,14 +1388,15 @@ def render_monitor_new_notes_html(
             <div style="font-size: 20px; font-weight: 800; color: #111827; line-height: 1.3; padding: 6px 2px 2px;">{html.escape(header_title)}</div>
             <div style="font-size: 12px; color: #6b7280; padding: 0 2px 14px;">{html.escape(str(check_time))} · {html.escape(platform_name.upper())}</div>
             <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:12px;margin-bottom:12px;">
+                <div style="font-size:11px;color:#9ca3af;padding:0 4px 6px;line-height:1.5;">位置＝潜客出现在哪里，可能是主帖、评论，或两者都有</div>
                 <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;">
                     <thead>
                         <tr style="color:#6b7280;text-align:left;border-bottom:1px solid #e5e7eb;">
                             <th style="padding:6px 4px;font-weight:600;width:18px;">#</th>
-                            <th style="padding:6px 4px;font-weight:600;">内容</th>
-                            <th style="padding:6px 4px;font-weight:600;width:58px;white-space:nowrap;">位置</th>
-                            <th style="padding:6px 4px;font-weight:600;width:50px;white-space:nowrap;">险种</th>
-                            <th style="padding:6px 4px;font-weight:600;width:54px;white-space:nowrap;">潜力</th>
+                            <th style="padding:6px 4px;font-weight:600;">内容<span style="font-weight:400;color:#9ca3af;">（点击可跳转原帖）</span></th>
+                            <th style="padding:6px 4px;font-weight:600;width:52px;white-space:nowrap;">位置</th>
+                            <th style="padding:6px 4px;font-weight:600;width:52px;white-space:nowrap;">相关险种</th>
+                            <th style="padding:6px 4px;font-weight:600;width:52px;white-space:nowrap;">消费实力</th>
                         </tr>
                     </thead>
                     <tbody>{table_rows_html}</tbody>

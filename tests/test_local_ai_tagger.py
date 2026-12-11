@@ -336,8 +336,8 @@ async def test_monitor_dispatch_with_ai_tag_enabled_and_disabled(tmp_path):
 
         html_on = call_kwargs_on["content_html"]
         assert "线索位置：" in html_on
-        assert "主帖 + 评论区" in html_on
-        assert "评论区" in html_on
+        assert "主帖和评论" in html_on
+        assert "评论" in html_on
 
         # Priority order verified: real_post -> comment_voice -> pure_ad
         idx_post = html_on.index("求上海靠谱上门喂猫")
@@ -830,7 +830,7 @@ async def test_insurance_sales_creator_cache_and_equivalence(tmp_path):
         show_insurance_col=True,
     )
     assert "⚠️ 博主是保险销售" in html_out
-    assert "评论区" in html_out
+    assert "评论" in html_out
 
     xlsx_path = tmp_path / "ins_export.xlsx"
     build_notes_excel(
@@ -1958,7 +1958,7 @@ async def test_insurance_type_classification_and_propagation(tmp_path):
         check_time="2026-12-07 09:30:00",
         show_ai_voice_col=True,
     )
-    assert "险种：" in html_with
+    assert "相关险种：" in html_with
     assert "车险" in html_with
     assert "宠物险" in html_with
     assert "💚 健康险" not in html_with
