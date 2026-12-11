@@ -796,6 +796,7 @@ def build_monitor_email_subject_and_preview(
     enable_ai_tag: Optional[bool] = None,
     check_time: str = "",
     send_seq: Optional[int] = None,
+    batch_theme: Optional[str] = None,
 ) -> Dict[str, str]:
     """
     生成适合手机邮箱客户端阅读的精炼邮件标题 (Subject)、隐藏首行摘要 (Preheader) 与纯文本正文。
@@ -813,8 +814,9 @@ def build_monitor_email_subject_and_preview(
 
     seq_num = max(1, int(send_seq if send_seq is not None else batch_num or 1))
     ordinal_str = _format_ordinal(seq_num)
-    # 标题只给数量与批次，不再堆关键词（手机上标题会被截断）
-    subject = f"{total}条线索-{ordinal_str}-{kw_short}"
+    # 主题后缀优先用整批归纳出的主题；为空时回退到第一个关键词
+    theme_label = " ".join(str(batch_theme or "").split())[:16] or kw_short
+    subject = f"{total}条线索-{ordinal_str}-{theme_label}"
     time_label = check_time or "本次巡检"
 
     if real_cnt > 0:
@@ -1034,6 +1036,7 @@ def render_monitor_new_notes_html(
     db_path: Optional[Any] = None,
     show_insurance_type_col: Optional[bool] = None,
     show_affluence_col: Optional[bool] = None,
+    batch_theme: Optional[str] = None,
 ) -> str:
     """渲染实时监控发现新笔记的速报邮件 (高可读性宽屏汇总表 + 真实客户评论卡片 + Excel 附件提示)"""
     from pathlib import Path
@@ -1317,6 +1320,7 @@ def render_monitor_new_notes_html(
         batch_num=batch_num,
         enable_ai_tag=use_ai_col,
         check_time=check_time,
+        batch_theme=batch_theme,
     )["preheader"]
     preheader_html = (
         f'<div style="display:none;font-size:1px;line-height:1px;max-height:0px;max-width:0px;'

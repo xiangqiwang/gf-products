@@ -223,6 +223,16 @@ async def test_monitor_migrated_filter_parameters():
     client.post("/api/monitor/stop")
 
 
+@pytest.fixture(autouse=True)
+def _no_batch_theme_model(monkeypatch):
+    """测试默认不真正调用本地模型归纳批次主题，保证断言可重复。"""
+
+    async def _fake_infer(*args, **kwargs):
+        return ""
+
+    monkeypatch.setattr("api.services.monitor_service.infer_batch_theme", _fake_infer)
+
+
 @pytest.mark.asyncio
 async def test_dispatch_tick_ongoing_chunk():
     """测试场景：爬虫仍在运行，5分钟周期到达，提前发送第1批速报"""
@@ -256,6 +266,7 @@ async def test_dispatch_tick_ongoing_chunk():
 
     with patch("api.services.monitor_service.get_session") as mock_session_ctx, \
          patch("api.services.monitor_service.crawler_manager") as mock_cm, \
+         patch("api.services.monitor_service.infer_batch_theme", new=AsyncMock(return_value="")), \
          patch("api.services.monitor_service.EmailSender.send") as mock_send:
         
         # 爬虫模拟活跃
@@ -370,6 +381,7 @@ async def test_auth_expired_handling():
 
     with patch("api.services.monitor_service.get_session") as mock_session_ctx, \
          patch("api.services.monitor_service.crawler_manager") as mock_cm, \
+         patch("api.services.monitor_service.infer_batch_theme", new=AsyncMock(return_value="")), \
          patch("api.services.monitor_service.EmailSender.send") as mock_send:
         
         mock_cm.stop = AsyncMock()
@@ -433,6 +445,7 @@ async def test_dispatch_tick_strict_deduplication():
 
     with patch("api.services.monitor_service.get_session") as mock_session_ctx, \
          patch("api.services.monitor_service.crawler_manager") as mock_cm, \
+         patch("api.services.monitor_service.infer_batch_theme", new=AsyncMock(return_value="")), \
          patch("api.services.monitor_service.EmailSender.send") as mock_send, \
          patch.object(monitor_service, "_run_crawler_worker", new_callable=AsyncMock):
 
@@ -3288,3 +3301,25 @@ async def test_xhs_login_missing_qr_and_captcha_boundary_detection():
         with pytest.raises(RiskControlError):
             await login_obj.login_by_qrcode()
 
+
+
+@pytest.mark.asyncio
+async def test_batch_theme_called_once_per_signature():
+    """同一批线索只调用一次模型归纳主题；相同签名命中缓存，不同批次各自一次。"""
+    from api.services.monitor_service import monitor_service as svc
+
+    svc._batch_theme_cache.clear()
+    notes_a = [{"note_id": "t1", "title": "猫看病贵"}, {"note_id": "t2", "title": "狗子手术费"}]
+    notes_b = [{"note_id": "u1", "title": "二手车车险怎么买"}]
+
+    with patch("api.services.monitor_service.crawler_manager") as mock_cm, \
+         patch("api.services.monitor_service.infer_batch_theme",
+               new=AsyncMock(side_effect=["宠物险", "车险"])) as mock_theme:
+        mock_cm.add_system_log = AsyncMock()
+
+        first = await svc._resolve_batch_theme(notes_a, "猫看病贵")
+        second = await svc._resolve_batch_theme(list(reversed(notes_a)), "猫看病贵")
+        third = await svc._resolve_batch_theme(notes_b, "二手车车险")
+
+    assert (first, second, third) == ("宠物险", "宠物险", "车险")
+    assert mock_theme.await_count == 2  # 同批只算一次

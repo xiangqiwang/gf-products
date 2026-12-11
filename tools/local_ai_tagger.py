@@ -1274,6 +1274,72 @@ def format_voice_comments_plain_text(comments_list: Optional[List[Dict[str, Any]
     return "\n".join(lines)
 
 
+BATCH_THEME_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {"theme": {"type": "string"}},
+    "required": ["theme"],
+}
+
+_BATCH_THEME_SYSTEM_PROMPT = (
+    "你是保险线索运营助手。给定一批小红书笔记的标题和搜索关键词，"
+    "用一个短主题概括这批线索共同关心的保障需求。\n"
+    "要求：\n"
+    "1. 输出 2~8 个汉字，必须是具体保障品类或场景（例如：宠物险、车险、百万医疗、家庭财产险、少儿意外险）。\n"
+    "2. 不要输出“保险”“保障”这类泛词；不要带标点、空格或引号。\n"
+    "3. 如果内容杂乱无法归纳，选覆盖笔记最多的那个主题。\n"
+    "只输出 JSON。"
+)
+
+
+async def infer_batch_theme(
+    new_notes: Optional[List[Dict[str, Any]]],
+    keyword: str = "",
+    model: str = DEFAULT_AI_MODEL,
+    keep_alive: str = DEFAULT_KEEP_ALIVE,
+    base_url: str = DEFAULT_OLLAMA_URL,
+    timeout_seconds: float = 60.0,
+) -> str:
+    """用本地模型给“一整批”线索归纳一个短主题（邮件标题后缀），失败时返回空串由调用方回退关键词。
+
+    设计上每批只调用一次；调用方负责按批次签名缓存，避免同一批重复请求。
+    """
+    notes = [n for n in (new_notes or []) if isinstance(n, dict)]
+    if not notes:
+        return ""
+    import httpx
+
+    lines = []
+    for i, n in enumerate(notes[:8], 1):
+        title = " ".join(str(n.get("title") or n.get("desc") or "").split())[:40]
+        if title:
+            lines.append(f"{i}. {title}")
+    if not lines:
+        return ""
+    user_prompt = (
+        f"搜索关键词：{str(keyword or '').strip() or '（未指定）'}\n"
+        f"本批笔记标题（共 {len(notes)} 条）：\n" + "\n".join(lines)
+    )
+    tagger = LocalOllamaTagger(model=model, base_url=base_url, keep_alive=keep_alive)
+    is_loopback = ("127.0.0.1" in tagger.base_url) or ("localhost" in tagger.base_url)
+    try:
+        async with httpx.AsyncClient(timeout=timeout_seconds, trust_env=not is_loopback) as client:
+            result = await tagger._chat_json(
+                client,
+                _BATCH_THEME_SYSTEM_PROMPT,
+                user_prompt,
+                BATCH_THEME_SCHEMA,
+                max_predict=32,
+            )
+    except Exception as exc:  # 模型不可用/超时 -> 静默回退关键词
+        utils.logger.warning(f"[BatchTheme] 主题归纳失败，回退关键词: {exc}")
+        return ""
+    raw_theme = str((result or {}).get("theme") or "").replace("\"", "").replace("'", "")
+    theme = " ".join(raw_theme.split())
+    if not theme or len(theme) > 12:
+        return ""
+    return theme
+
+
 def _comment_match_key(item: Dict[str, Any]) -> Tuple[str, str]:
     """昵称 + 正文前 32 字的归一化键，用于跨列表匹配同一条评论。"""
     nick = str(item.get("username") or item.get("nickname") or "").strip().lower()

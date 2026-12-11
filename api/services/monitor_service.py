@@ -48,6 +48,7 @@ from tools.email_sender import (
 from tools.local_ai_tagger import (
     DEFAULT_AI_MODEL,
     DEFAULT_KEEP_ALIVE,
+    infer_batch_theme,
     is_real_user_voice_note,
     sort_notes_by_real_user_voice,
     tag_notes_batch_serially,
@@ -391,6 +392,8 @@ class MonitorService:
         self.recent_notes: List[Dict] = []
         self.monitor_start_ts: int = 0
         self.consecutive_risk_count: int = 0
+        # 每批线索的“主题”只让本地模型归纳一次，按批次签名缓存，避免重复调用
+        self._batch_theme_cache: Dict[str, str] = {}
         self._completion_dispatch_is_timeout: bool = False
         self._count_poll_seconds: float = 5.0
         self._count_wakeup_event: Optional[asyncio.Event] = None
@@ -2739,6 +2742,39 @@ class MonitorService:
             except Exception as e:
                 utils.logger.error(f"[MonitorService] Failed to mark notes pushed: {e}")
 
+    async def _resolve_batch_theme(self, notes: List[Dict[str, Any]], keyword: str) -> str:
+        """归纳整批线索的主题（邮件标题后缀）。同一批只调用一次模型。"""
+        import hashlib
+
+        note_ids = ",".join(sorted(str(n.get("note_id") or "") for n in notes if n.get("note_id")))
+        titles = "|".join(sorted(" ".join(str(n.get("title") or "").split())[:40] for n in notes[:8]))
+        signature = hashlib.sha1(f"{keyword}|{note_ids}|{titles}".encode("utf-8")).hexdigest()
+        cached = self._batch_theme_cache.get(signature)
+        if cached is not None:
+            return cached
+
+        ai_model = (self.current_config.get("ai_model") or DEFAULT_AI_MODEL).strip() or DEFAULT_AI_MODEL
+        ai_keep_alive = (self.current_config.get("ai_keep_alive") or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE
+        theme = ""
+        try:
+            theme = await infer_batch_theme(
+                new_notes=notes,
+                keyword=keyword,
+                model=ai_model,
+                keep_alive=ai_keep_alive,
+            )
+        except Exception as exc:
+            utils.logger.warning(f"[MonitorService] 批次主题归纳失败: {exc}")
+        if len(self._batch_theme_cache) > 50:
+            self._batch_theme_cache.clear()
+        self._batch_theme_cache[signature] = theme
+        if theme:
+            await crawler_manager.add_system_log(
+                f"🏷️ [批次主题] 本批 {len(notes)} 条线索归纳为「{theme}」",
+                "info",
+            )
+        return theme
+
     async def _deliver_target_batch(
         self,
         pool: EmailSenderPool,
@@ -2759,6 +2795,7 @@ class MonitorService:
         target_kw = target["keyword_display"]
         target_emails = target["emails"]
 
+        batch_theme = await self._resolve_batch_theme(target_notes, target_kw)
         email_meta = build_monitor_email_subject_and_preview(
             new_notes=target_notes,
             keyword=target_kw,
@@ -2767,6 +2804,7 @@ class MonitorService:
             enable_ai_tag=enable_ai_tag,
             check_time=self.last_run_time,
             send_seq=send_seq,
+            batch_theme=batch_theme,
         )
 
         attachments_list: List[str] = []
@@ -2827,6 +2865,7 @@ class MonitorService:
             show_insurance_col=enable_insurance_check,
             db_path=sqlite_db_config.get("db_path"),
             show_insurance_type_col=(None if enable_ai_tag else False),
+            batch_theme=batch_theme,
         )
         send_res = await asyncio.to_thread(
             pool.send_with_failover,

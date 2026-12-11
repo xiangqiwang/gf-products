@@ -87,6 +87,16 @@ def test_system_resource_snapshot_and_swap_alert_formatting():
     assert "SwapOut +20页" in msg
 
 
+@pytest.fixture(autouse=True)
+def _no_batch_theme_model(monkeypatch):
+    """测试默认不真正调用本地模型归纳批次主题，保证断言可重复。"""
+
+    async def _fake_infer(*args, **kwargs):
+        return ""
+
+    monkeypatch.setattr("api.services.monitor_service.infer_batch_theme", _fake_infer)
+
+
 @pytest.mark.asyncio
 async def test_local_ai_tagger_serial_execution_and_think_false():
     notes_batch_1 = [

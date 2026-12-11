@@ -361,3 +361,30 @@ def test_render_monitor_email_includes_insurance_type_column():
     assert "投资保险" in html_out
     assert "寿险" in html_out
 
+
+
+def test_subject_uses_batch_theme():
+    """邮件标题后缀用整批归纳出的主题，没给主题时回退第一个关键词。"""
+    from tools.email_sender import build_monitor_email_subject_and_preview
+
+    notes = [
+        {"note_id": str(i), "title": t, "has_real_user_voice": 1,
+         "real_user_voice_location": "主帖", "quality_tag": "real_user"}
+        for i, t in enumerate([
+            "猫看病花了八千，求问有没有能报销的保险",
+            "猫咪尿闭住院两天，账单快一万了",
+            "狗子骨折手术费用大概多少",
+        ], 1)
+    ]
+    meta = build_monitor_email_subject_and_preview(
+        new_notes=notes, keyword="猫看病贵", is_ongoing=True, batch_num=1,
+        enable_ai_tag=True, check_time="2026-12-12 15:00", send_seq=1,
+        batch_theme="宠物险",
+    )
+    assert meta["subject"] == "3条线索-1st-宠物险"
+
+    meta_fallback = build_monitor_email_subject_and_preview(
+        new_notes=notes, keyword="猫看病贵", is_ongoing=True, batch_num=1,
+        enable_ai_tag=True, check_time="2026-12-12 15:00", send_seq=1,
+    )
+    assert meta_fallback["subject"] == "3条线索-1st-猫看病贵"
