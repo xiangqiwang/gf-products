@@ -388,7 +388,7 @@ class XiaoHongShuCrawler(AbstractCrawler):
             if kw_idx > 0:
                 kw_sleep = self._calc_human_delay("page")
                 utils.logger.info(
-                    f"[XiaoHongShuCrawler.search] 切换第 {kw_idx + 1}/{total_keywords} 个关键词「{keyword}」，模拟真人停顿 {kw_sleep} 秒..."
+                    f"[WAIT] stage=keyword secs={kw_sleep} kw={keyword} {kw_idx + 1}/{total_keywords} | 切换关键词，拟人停顿"
                 )
                 await asyncio.sleep(kw_sleep)
 
@@ -454,7 +454,7 @@ class XiaoHongShuCrawler(AbstractCrawler):
                             # 随机浏览节奏：每采集随机 4~9 条笔记后，模拟人类不规律长停顿
                             if kw_valid_count >= next_rest_at and kw_valid_count < target_count:
                                 batch_pause = self._calc_human_delay("batch_pause")
-                                utils.logger.info(f"[XiaoHongShuCrawler.search] 模拟真人随机浏览节奏，不规律小憩 {batch_pause} 秒...")
+                                utils.logger.info(f"[WAIT] stage=batch_pause secs={batch_pause} | 随机小憩，模拟真人浏览节奏")
                                 await asyncio.sleep(batch_pause)
                                 next_rest_at = kw_valid_count + random.randint(4, 9)
                                 
@@ -580,7 +580,12 @@ class XiaoHongShuCrawler(AbstractCrawler):
                             kw_valid_count += 1
                             total_valid_count += 1
                             page_valid_count += 1
-                            utils.logger.info(f"[PROGRESS] Xiaohongshu [{keyword}] item \033[32m{kw_valid_count}/{target_count}\033[0m (round total: {total_valid_count}) collected: {note_detail.get('title') or note_detail.get('desc', '')[:20]}...")
+                            _q_tag = note_detail.get("quality_tag") or "normal"
+                            utils.logger.info(
+                                f"[PROGRESS] Xiaohongshu [{keyword}] item \033[32m{kw_valid_count}/{target_count}\033[0m "
+                                f"(round total: {total_valid_count}) collected: {note_detail.get('title') or note_detail.get('desc', '')[:20]}... "
+                                f"| note={note_detail.get('note_id')} q={_q_tag}"
+                            )
                             
                             if kw_valid_count >= target_count:
                                 break
@@ -616,7 +621,7 @@ class XiaoHongShuCrawler(AbstractCrawler):
                         if page <= max_search_pages:
                             # 翻页模拟浏览停顿（拉大随机范围，模拟真人翻看搜索列表）
                             page_sleep = self._calc_human_delay("page")
-                            utils.logger.info(f"[XiaoHongShuCrawler.search] 翻页模拟真人停顿 {page_sleep} 秒...")
+                            utils.logger.info(f"[WAIT] stage=page secs={page_sleep} kw={keyword} page={page} | 翻页停顿")
                             await asyncio.sleep(page_sleep)
                         
                     except FATAL_CRAWL_ERRORS:
@@ -949,7 +954,7 @@ class XiaoHongShuCrawler(AbstractCrawler):
 
                 # 拟人化宽幅非均匀随机等待，模拟真人快划/停顿/精读多态节奏
                 sleep_sec = self._calc_human_delay("detail", getattr(config, "CRAWLER_SLEEP_SEC_MIN", 6))
-                utils.logger.info(f"[get_note_detail_async_task] 拟人化随机等待 {sleep_sec} 秒后抓取下一条 (防风控)...")
+                utils.logger.info(f"[WAIT] stage=detail secs={sleep_sec} note={note_id} | 抓下一篇前停顿（防风控）")
                 await asyncio.sleep(sleep_sec)
 
                 return note_detail
@@ -1253,7 +1258,7 @@ class XiaoHongShuCrawler(AbstractCrawler):
                 )
                 post_sleep = self._calc_human_delay("comment", base_interval)
                 await asyncio.sleep(post_sleep)
-                utils.logger.info(f"[XiaoHongShuCrawler.get_comments] 拟人化随机等待 {post_sleep} 秒后继续 (评论区已抓: {note_id})")
+                utils.logger.info(f"[WAIT] stage=comment secs={post_sleep} note={note_id} | 评论区抓完停顿")
             except FATAL_CRAWL_ERRORS:
                 raise
             except RetryError as retry_err:

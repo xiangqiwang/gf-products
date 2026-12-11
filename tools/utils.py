@@ -26,6 +26,8 @@ import threading
 import time
 import urllib.request
 import socket
+import sys
+from pathlib import Path
 
 from .crawler_util import *
 from .slider_util import *
@@ -153,12 +155,71 @@ class IPFilter(logging.Filter):
         record.ip = get_current_ip_nonblocking()
         return True
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_LEVEL_COLORS = {
+    "DEBUG": "\033[90m",
+    "INFO": "\033[36m",
+    "WARNING": "\033[33m",
+    "ERROR": "\033[31m",
+    "CRITICAL": "\033[1;31m",
+}
+_RESET = "\033[0m"
+_BOLD = "\033[1m"
+_DIM = "\033[90m"
+
+# 关键字段高亮：进度 n/m、note_id、风控/失败、成功
+_HL_RULES = [
+    (re.compile(r"\b(\d+/\d+)\b"), "\033[1;33m"),
+    (re.compile(r"\bnote[=: ]([0-9a-f]{6,})"), "\033[36m"),
+    (re.compile(r"(风控|滑块|验证码|登录失效|ERROR|FAILED|失败|错误|超时)"), "\033[31m"),
+    (re.compile(r"(成功|已完成|已发信|已推送|命中)"), "\033[32m"),
+]
+_USE_COLOR = bool(getattr(sys.stdout, "isatty", lambda: False)())
+
+
+def _short_tag(record: logging.LogRecord) -> str:
+    stem = Path(record.pathname).stem
+    mapping = {
+        "core": "crawler",
+        "client": "http",
+        "local_ai_tagger": "tagger",
+        "monitor_service": "monitor",
+        "crawler_manager": "manager",
+        "topic_scheduler": "topic",
+        "data_filter": "filter",
+        "email_sender": "mail",
+        "utils": "utils",
+    }
+    return mapping.get(stem, stem[:10])
+
+
+def _highlight(text: str) -> str:
+    if not _USE_COLOR:
+        return text
+    out = text
+    for pattern, color in _HL_RULES:
+        out = pattern.sub(lambda m: f"{color}{m.group(0)}{_RESET}", out)
+    return out
+
+
+class CompactFormatter(logging.Formatter):
+    """紧凑可读日志：时间 级别 模块 [IP] 消息（终端带高亮，写文件时自动去色）。"""
+
+    def format(self, record: logging.LogRecord) -> str:
+        ts = self.formatTime(record, "%H:%M:%S")
+        level = record.levelname
+        tag = _short_tag(record)
+        ip = getattr(record, "ip", "") or "-"
+        msg = _highlight(record.getMessage())
+        if _USE_COLOR:
+            color = _LEVEL_COLORS.get(level, "")
+            return f"{_DIM}{ts}{_RESET} {color}{level:<7}{_RESET} {_BOLD}{tag:<9}{_RESET} {_DIM}[IP: {ip}]{_RESET} {msg}"
+        return f"{ts} {level:<7} {tag:<9} [IP: {ip}] {msg}"
+
+
 def init_loging_config():
     level = logging.INFO
-    formatter = logging.Formatter(
-        fmt="%(asctime)s %(name)s %(levelname)s [IP: %(ip)s] (%(filename)s:%(lineno)d) - %(message)s",
-        datefmt='%Y-%m-%d %H:%M:%S'
-    )
+    formatter = CompactFormatter()
     handler = logging.StreamHandler()
     handler.addFilter(IPFilter())
     handler.setFormatter(formatter)
