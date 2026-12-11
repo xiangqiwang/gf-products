@@ -1039,9 +1039,10 @@ def render_monitor_new_notes_html(
     for idx, n in enumerate(new_notes, 1):
         title_raw = n.get("title") or "（无标题笔记）"
         desc_raw = (n.get("desc") or "").strip()
-        # 手机端一屏能读完的长度，避免正文占满整屏
-        if len(desc_raw) > 90:
-            desc_raw = desc_raw[:90] + "…"
+        # 详情卡片要能看全文；仅对极端长文设上限，避免邮件体积失控
+        desc_overflow = len(desc_raw) > 1500
+        if desc_overflow:
+            desc_raw = desc_raw[:1500] + "……（完整内容请点击标题打开原帖）"
         author_raw = n.get("nickname") or "匿名用户"
         ip_loc_raw = n.get("ip_location") or "未知"
         liked_raw = str(n.get("liked_count") or "0")
@@ -1051,7 +1052,7 @@ def render_monitor_new_notes_html(
         _, post_time_str = _parse_ts_ms_and_str(n.get("create_time") or n.get("time"))
 
         title = html.escape(str(title_raw))
-        desc = html.escape(str(desc_raw))
+        desc = html.escape(str(desc_raw)).replace("\n", "<br>")
         author = html.escape(str(author_raw))
         ip_loc = html.escape(str(ip_loc_raw))
         liked = html.escape(liked_raw)
@@ -1318,7 +1319,8 @@ def render_monitor_new_notes_html(
                 c_ip = html.escape(str(vc.get("ip_location") or "未知"))
                 c_time_raw = str(vc.get("time") or "")
                 c_body = str(vc.get("content") or "").strip()
-                c_body = c_body[:90] + "…" if len(c_body) > 90 else c_body
+                c_body = c_body[:300] + "…" if len(c_body) > 300 else c_body
+                c_body = html.escape(c_body).replace("\n", "<br>")
 
                 time_html = (
                     ' · <strong style="color:#dc2626;">' + html.escape(c_time_raw) + "</strong>"
@@ -1339,7 +1341,7 @@ def render_monitor_new_notes_html(
 
                 items.append(
                     '<div style="margin-top:8px;font-size:13px;color:#111827;line-height:1.6;">'
-                    f'<span style="color:#b91c1c;font-weight:600;">💬 {html.escape(c_body)}</span>'
+                    f'<span style="color:#b91c1c;font-weight:600;">💬 {c_body}</span>'
                     '<span style="display:block;margin-top:2px;font-size:11px;color:#9ca3af;">'
                     f'{u_name} · {c_ip}{time_html}</span>'
                     f'{_aff_html}'

@@ -67,3 +67,21 @@ def test_excel_attachment_contains_affluence(tmp_path):
     reason_col = headers.index("消费潜力判断依据") + 1
     assert ws.cell(row=2, column=score_col).value == 60
     assert "第二套房装修记录" in str(ws.cell(row=2, column=reason_col).value)
+
+
+def test_detail_card_shows_full_body():
+    """详情卡片必须展示完整正文（保留换行），不再截断到 90 字。"""
+    tail = "3. 比亚迪宋PLUS配置最丰富，目前纠结荣放和宋PLUS，想听听开过五年的老车主意见。"
+    long_desc = ("老爹今年56了，还有几年退休，需要换车，想买个长期主义的高性价比车，预算二十万内。\n"
+                 "1. 丰田荣放，看中双擎技术，空间够油耗低。\n"
+                 "2. 本田CR-V，保值率高，混动略超预算。\n" + tail)
+    note = dict(NOTE)
+    note["desc"] = long_desc
+    html = render_monitor_new_notes_html(
+        keyword="车险", platform_name="小红书", new_notes=[note],
+        check_time="2026-12-11 12:40", show_affluence_col=True,
+    )
+    assert tail in html
+    assert "…（完整内容请点击标题打开原帖）" not in html
+    # 保留换行结构
+    assert "<br>" in html
