@@ -85,3 +85,33 @@ def test_detail_card_shows_full_body():
     assert "…（完整内容请点击标题打开原帖）" not in html
     # 保留换行结构
     assert "<br>" in html
+
+
+def test_detail_card_body_collapsed_to_five_lines():
+    """正文默认只露 5 行，其余放进可展开的 <details>。"""
+    lines = [f"第{i}行：这是一段比较长的正文内容，用来验证折叠行数是否正确生效。" for i in range(1, 12)]
+    note = dict(NOTE)
+    note["desc"] = "\n".join(lines)
+    html_out = render_monitor_new_notes_html(
+        keyword="车险", platform_name="小红书", new_notes=[note],
+        check_time="2026-12-11 12:40", show_affluence_col=True,
+    )
+    assert "<details" in html_out and "<summary" in html_out
+    assert "展开全文" in html_out
+    # 全文仍在邮件里（在 details 内部）
+    assert "第11行" in html_out
+    # 预览区不含后半段（第 6 行之后的内容应只在 details 里）
+    preview_part = html_out.split("<details", 1)[0]
+    assert "第3行" in preview_part
+    assert "第8行" not in preview_part
+
+
+def test_short_body_not_collapsed():
+    note = dict(NOTE)
+    note["desc"] = "短正文，两行以内。"
+    html_out = render_monitor_new_notes_html(
+        keyword="车险", platform_name="小红书", new_notes=[note],
+        check_time="2026-12-11 12:40", show_affluence_col=True,
+    )
+    assert "短正文，两行以内。" in html_out
+    assert "展开全文" not in html_out

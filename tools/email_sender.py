@@ -916,6 +916,30 @@ def _affluence_grade(score: int) -> Optional[tuple]:
     return None
 
 
+def _body_preview(text: str, max_lines: int = 5, chars_per_line: int = 24) -> Tuple[str, bool]:
+    """按手机卡片约 24 字/行估算，把正文截到 max_lines 行。
+
+    返回 (预览文本, 是否被折叠)。未被折叠时预览即全文，调用方可整段渲染。
+    """
+    raw = str(text or "")
+    if not raw.strip():
+        return "", False
+    kept: List[str] = []
+    used = 0
+    for ln in raw.split("\n"):
+        wrap = max(1, -(-max(len(ln.strip()), 1) // chars_per_line))
+        if used + wrap <= max_lines:
+            kept.append(ln)
+            used += wrap
+            continue
+        remain = max_lines - used
+        if remain <= 0:
+            return "\n".join(kept).rstrip() + "…", True
+        kept.append(ln[: remain * chars_per_line].rstrip() + "…")
+        return "\n".join(kept), True
+    return "\n".join(kept), False
+
+
 def _insurance_tag_html(raw: str, font_size: int = 11) -> str:
     """相关险种：带底色的标签；未明确/非保险用灰色。"""
     val = str(raw or "").strip()
@@ -1040,7 +1064,8 @@ def render_monitor_new_notes_html(
         title_raw = n.get("title") or "（无标题笔记）"
         desc_raw = (n.get("desc") or "").strip()
         # 详情卡片要能看全文；仅对极端长文设上限，避免邮件体积失控
-        desc_overflow = len(desc_raw) > 1500
+        desc_total_len = len(desc_raw)
+        desc_overflow = desc_total_len > 1500
         if desc_overflow:
             desc_raw = desc_raw[:1500] + "……（完整内容请点击标题打开原帖）"
         author_raw = n.get("nickname") or "匿名用户"
@@ -1053,6 +1078,8 @@ def render_monitor_new_notes_html(
 
         title = html.escape(str(title_raw))
         desc = html.escape(str(desc_raw)).replace("\n", "<br>")
+        desc_preview_raw, desc_collapsed = _body_preview(desc_raw, max_lines=5)
+        desc_preview = html.escape(desc_preview_raw).replace("\n", "<br>")
         author = html.escape(str(author_raw))
         ip_loc = html.escape(str(ip_loc_raw))
         liked = html.escape(liked_raw)
@@ -1311,6 +1338,25 @@ def render_monitor_new_notes_html(
         if ins_flag_num == 1:
             sales_warn = '<div style="margin-top:8px;font-size:12px;color:#b91c1c;font-weight:700;">⚠️ 博主是保险销售（同行内容）</div>'
 
+        body_block = ""
+        if desc:
+            body_color = "#b91c1c" if has_voice == 1 else "#1d4ed8"
+            body_weight = "600" if has_voice == 1 else "400"
+            body_style = f"font-size:13px;color:{body_color};font-weight:{body_weight};line-height:1.65;"
+            if desc_collapsed:
+                body_block = (
+                    f'<div style="margin-top:8px;{body_style}">{desc_preview}</div>'
+                    f'<details style="margin-top:4px;">'
+                    '<summary style="cursor:pointer;font-size:12px;color:#2563eb;font-weight:700;'
+                    'padding:3px 0;outline:none;">'
+                    f'▸ 展开全文（共 {desc_total_len} 字）</summary>'
+                    f'<div style="margin-top:6px;padding-left:9px;border-left:3px solid #e5e7eb;{body_style}">'
+                    f'{desc}</div>'
+                    '</details>'
+                )
+            else:
+                body_block = f'<div style="margin-top:8px;{body_style}">{desc}</div>'
+
         voice_block = ""
         if voice_comm_list:
             items = []
@@ -1348,12 +1394,6 @@ def render_monitor_new_notes_html(
                     '</div>'
                 )
             voice_block = "".join(items)
-        elif desc:
-            body_color = "#b91c1c" if has_voice == 1 else "#1d4ed8"
-            body_weight = "600" if has_voice == 1 else "400"
-            voice_block = (
-                f'<div style="margin-top:8px;font-size:13px;color:{body_color};font-weight:{body_weight};line-height:1.6;">{desc}</div>'
-            )
 
         meta_lines = [
             f'<span style="color:#6b7280;">线索位置：</span><strong style="color:#111827;">{html.escape(loc_label)}</strong>'
@@ -1427,6 +1467,7 @@ def render_monitor_new_notes_html(
             <div style="margin-top:8px;font-size:12px;color:#4b5563;line-height:1.75;">{'<br>'.join(meta_lines)}</div>
             <div style="margin-top:6px;font-size:11px;color:#9ca3af;">博主 {author} · <strong style="color:#dc2626;">{html.escape(post_time_lbl)}</strong></div>
             {sales_warn}
+            {body_block}
             {voice_block}
         </div>
         """
