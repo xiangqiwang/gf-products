@@ -761,7 +761,8 @@ def _summarize_monitor_notes(
         if lead_notes
         else "暂无内容"
     )
-    kw_short = _compact_email_snippet(keyword, max_len=24) or "监控任务"
+    first_kw = re.split(r"[,，]", str(keyword or ""))[0].strip()
+    kw_short = _compact_email_snippet(first_kw, max_len=16) or "监控任务"
 
     return {
         "notes": notes,
@@ -813,7 +814,7 @@ def build_monitor_email_subject_and_preview(
     seq_num = max(1, int(send_seq if send_seq is not None else batch_num or 1))
     ordinal_str = _format_ordinal(seq_num)
     # 标题只给数量与批次，不再堆关键词（手机上标题会被截断）
-    subject = f"{total}条线索-{ordinal_str}"
+    subject = f"{total}条线索-{ordinal_str}-{kw_short}"
     time_label = check_time or "本次巡检"
 
     if real_cnt > 0:
@@ -969,7 +970,7 @@ def render_monitor_new_notes_html(
         use_voice_comments_col = bool(show_voice_comments_col)
 
     notes_cards = ""
-    table_rows = ""
+    table_rows_html = ""
     for idx, n in enumerate(new_notes, 1):
         title_raw = n.get("title") or "（无标题笔记）"
         desc_raw = (n.get("desc") or "").strip()
@@ -1211,10 +1212,10 @@ def render_monitor_new_notes_html(
             else:
                 loc_label = "主帖"
 
+        card_aff_score = _coerce_int_flag(n.get("affluence_score", -1))
+        card_aff_style = _affluence_style(card_aff_score)
         aff_line = ""
         if use_affluence_col or use_ai_col:
-            card_aff_score = _coerce_int_flag(n.get("affluence_score", -1))
-            card_aff_style = _affluence_style(card_aff_score)
             if card_aff_style:
                 aff_line = f"消费潜力：<strong>{card_aff_score}（{card_aff_style[3]}）</strong>"
             else:
@@ -1260,9 +1261,25 @@ def render_monitor_new_notes_html(
         if reason_line:
             meta_lines.append(reason_line)
 
+        loc_cell = html.escape(loc_label) + (" ⚠️同行" if ins_flag_num == 1 else "")
+        type_cell = html.escape(str(ins_type_val)) if (use_insurance_type_col and ins_type_val and str(ins_type_val) != "非保险") else "—"
+        aff_cell = f"{card_aff_score}（{card_aff_style[3]}）" if card_aff_style else "—"
+        table_rows_html += f"""
+        <tr style="border-bottom:1px solid #f1f5f9;">
+            <td style="padding:7px 4px;color:#9ca3af;vertical-align:top;">{idx}</td>
+            <td style="padding:7px 4px;vertical-align:top;">
+                <a href="{url}" target="_blank" style="color:#1d4ed8;text-decoration:none;font-weight:600;line-height:1.45;">{title}</a>
+                <span style="display:block;margin-top:2px;font-size:11px;color:#9ca3af;">↗ 点击查看原帖</span>
+            </td>
+            <td style="padding:7px 4px;color:#4b5563;white-space:nowrap;vertical-align:top;">{loc_cell}</td>
+            <td style="padding:7px 4px;color:#4b5563;white-space:nowrap;vertical-align:top;">{type_cell}</td>
+            <td style="padding:7px 4px;color:#4b5563;white-space:nowrap;vertical-align:top;">{aff_cell}</td>
+        </tr>
+        """
+
         notes_cards += f"""
         <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:14px;margin-bottom:10px;">
-            <a href="{url}" target="_blank" style="display:block;font-size:16px;font-weight:700;color:#111827;text-decoration:none;line-height:1.45;">{idx}. {title}</a>
+            <a href="{url}" target="_blank" style="display:block;font-size:16px;font-weight:700;color:#111827;text-decoration:none;line-height:1.45;">{idx}. {title}<span style="display:block;margin-top:3px;font-size:11px;font-weight:400;color:#9ca3af;">↗ 点击查看原帖</span></a>
             <div style="margin-top:8px;font-size:12px;color:#4b5563;line-height:1.75;">{'<br>'.join(meta_lines)}</div>
             <div style="margin-top:6px;font-size:11px;color:#9ca3af;">博主 {author} · {html.escape(post_time_lbl)}</div>
             {sales_warn}
@@ -1319,6 +1336,20 @@ def render_monitor_new_notes_html(
         <div style="max-width: 600px; width: 100%; margin: 0 auto;">
             <div style="font-size: 20px; font-weight: 800; color: #111827; line-height: 1.3; padding: 6px 2px 2px;">{html.escape(header_title)}</div>
             <div style="font-size: 12px; color: #6b7280; padding: 0 2px 14px;">{html.escape(str(check_time))} · {html.escape(platform_name.upper())}</div>
+            <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:12px;margin-bottom:12px;">
+                <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;">
+                    <thead>
+                        <tr style="color:#6b7280;text-align:left;border-bottom:1px solid #e5e7eb;">
+                            <th style="padding:6px 4px;font-weight:600;width:18px;">#</th>
+                            <th style="padding:6px 4px;font-weight:600;">内容</th>
+                            <th style="padding:6px 4px;font-weight:600;width:58px;white-space:nowrap;">位置</th>
+                            <th style="padding:6px 4px;font-weight:600;width:50px;white-space:nowrap;">险种</th>
+                            <th style="padding:6px 4px;font-weight:600;width:54px;white-space:nowrap;">潜力</th>
+                        </tr>
+                    </thead>
+                    <tbody>{table_rows_html}</tbody>
+                </table>
+            </div>
             {notes_cards}
             <div style="font-size: 11px; color: #9ca3af; padding: 2px 2px 8px;">{html.escape(footnote)}</div>
         </div>

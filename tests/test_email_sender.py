@@ -105,7 +105,7 @@ def test_email_sender_verify_auth_decodes_550_gbk():
         attachment_filename="monitor_20261125_test.xlsx",
     )
     # 新版邮件是移动端卡片，不再用宽表
-    assert "<table" not in html_out
+    assert "<table" in html_out  # 汇总表回来了
     assert "线索位置：" in html_out
     assert "明细见附件" in html_out
 
@@ -163,7 +163,7 @@ def test_build_monitor_email_subject_and_preview_variants():
         check_time="2026-11-30 10:00:00",
         send_seq=1,
     )
-    assert meta_real["subject"] == "3条线索-1st"
+    assert meta_real["subject"] == "3条线索-1st-上海 上门喂猫"
     assert "2 条真实发声" in meta_real["preheader"]
     assert "3 条线索" in meta_real["preheader"]
     assert "徐汇喂猫服务分享" in meta_real["content_text"]
@@ -206,7 +206,7 @@ def test_build_monitor_email_subject_and_preview_variants():
         check_time="2026-11-30 10:05:00",
         send_seq=2,
     )
-    assert meta_zero["subject"] == "2条线索-2nd"
+    assert meta_zero["subject"] == "2条线索-2nd-上海 上门喂猫"
     assert "2 条线索" in meta_zero["preheader"]
     assert "暂未识别出真实客户发声" in meta_zero["content_text"]
 
@@ -230,7 +230,7 @@ def test_build_monitor_email_subject_and_preview_variants():
         enable_ai_tag=False,
         send_seq=3,
     )
-    assert meta_rule_real["subject"] == "1条线索-3rd"
+    assert meta_rule_real["subject"] == "1条线索-3rd-上门喂猫"
 
     meta_normal = build_monitor_email_subject_and_preview(
         new_notes=[{"title": "静安猫咪日常记录", "quality_tag": "normal"}],
@@ -239,7 +239,7 @@ def test_build_monitor_email_subject_and_preview_variants():
         enable_ai_tag=False,
         send_seq=11,
     )
-    assert meta_normal["subject"] == "1条线索-11th"
+    assert meta_normal["subject"] == "1条线索-11th-上门喂猫"
 
 
 def test_email_sender_pool_rotation_and_rate_limit_failover():

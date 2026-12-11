@@ -278,9 +278,9 @@ async def test_dispatch_tick_ongoing_chunk():
         assert monitor_service.batch_count == 1
         assert mock_send.called
         call_kwargs = mock_send.call_args[1]
-        assert call_kwargs["subject"] == "1条线索-1st"
+        assert call_kwargs["subject"] == "1条线索-1st-上海 上门喂猫"
         assert "条线索" in call_kwargs["content_html"]
-        assert "<table" not in call_kwargs["content_html"]
+        assert "点击查看原帖" in call_kwargs["content_html"]
         assert call_kwargs.get("attachments") and len(call_kwargs["attachments"]) == 1
         from pathlib import Path
         att_path = Path(call_kwargs["attachments"][0])
@@ -342,9 +342,9 @@ async def test_dispatch_tick_completed_round():
         assert monitor_service.batch_count == 0
         assert mock_send.called
         call_kwargs = mock_send.call_args[1]
-        assert call_kwargs["subject"] == "1条线索-2nd"
+        assert call_kwargs["subject"] == "1条线索-2nd-上海 上门喂猫"
         assert "条线索" in call_kwargs["content_html"]
-        assert "<table" not in call_kwargs["content_html"]
+        assert "点击查看原帖" in call_kwargs["content_html"]
         for p in call_kwargs.get("attachments") or []:
             from pathlib import Path
             Path(p).unlink(missing_ok=True)
@@ -451,7 +451,7 @@ async def test_dispatch_tick_strict_deduplication():
         # 验证：发信只发了唯一的全新 C 帖子，A 和 B 均被拦截
         assert mock_send.called
         call_kwargs = mock_send.call_args[1]
-        assert call_kwargs["subject"] == "1条线索-1st"
+        assert call_kwargs["subject"] == "1条线索-1st-美女"
         assert "全新C帖子" in call_kwargs["content_html"]
         assert "A帖子" not in call_kwargs["content_html"]
         assert "B帖子" not in call_kwargs["content_html"]

@@ -330,7 +330,7 @@ async def test_monitor_dispatch_with_ai_tag_enabled_and_disabled(tmp_path):
         call_kwargs_on = mock_send.call_args[1]
         subject_on = call_kwargs_on["subject"]
         content_text_on = call_kwargs_on["content_text"]
-        assert subject_on == "3条线索-2nd"
+        assert subject_on == "3条线索-2nd-上海 上门喂猫"
         assert "求上海靠谱上门喂猫" in content_text_on
         assert "闵行宠物上门喂养接单啦" in content_text_on
 
@@ -787,7 +787,7 @@ async def test_insurance_sales_creator_cache_and_equivalence(tmp_path):
         enable_ai_tag=True,
         send_seq=1,
     )
-    assert email_meta["subject"].endswith("-1st")
+    assert email_meta["subject"].endswith("-1st-百万医疗险")
     assert "条真实发声" in email_meta["preheader"]
 
     # 验证仅开“作者保险销售”开关、关闭“帖子真实用户”开关时：互不越权（0次正文/评论LLM调用）
