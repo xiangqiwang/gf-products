@@ -1281,10 +1281,11 @@ BATCH_THEME_SCHEMA: Dict[str, Any] = {
 }
 
 _BATCH_THEME_SYSTEM_PROMPT = (
-    "你是保险线索运营助手。给定一批小红书笔记的标题和搜索关键词，"
-    "用一个短主题概括这批线索共同关心的保障需求。\n"
+    "你是保险线索运营助手。请根据下面这批小红书笔记的标题，归纳一个最贴切的保障主题。\n"
+    "重要：必须以笔记标题本身的内容为准；搜索关键词只是检索用的词，可能与正文主题不一致，"
+    "如果两者冲突，完全忽略关键词。\n"
     "要求：\n"
-    "1. 输出 2~8 个汉字，必须是具体保障品类或场景（例如：宠物险、车险、百万医疗、家庭财产险、少儿意外险）。\n"
+    "1. 输出 2~8 个汉字，必须是具体保障品类或场景（例如：宠物险、车险、百万医疗、养老保险、家庭财产险、少儿意外险）。\n"
     "2. 不要输出“保险”“保障”这类泛词；不要带标点、空格或引号。\n"
     "3. 如果内容杂乱无法归纳，选覆盖笔记最多的那个主题。\n"
     "只输出 JSON。"
@@ -1310,14 +1311,21 @@ async def infer_batch_theme(
 
     lines = []
     for i, n in enumerate(notes[:8], 1):
-        title = " ".join(str(n.get("title") or n.get("desc") or "").split())[:40]
-        if title:
-            lines.append(f"{i}. {title}")
+        title = " ".join(str(n.get("title") or "").split()).strip()
+        desc = " ".join(str(n.get("desc") or "").split()).strip()
+        snippet = (title + " " + desc)[:60] if title else desc[:60]
+        if snippet:
+            lines.append(f"{i}. {snippet}")
     if not lines:
         return ""
+    keyword_text = str(keyword or "").strip()
     user_prompt = (
-        f"搜索关键词：{str(keyword or '').strip() or '（未指定）'}\n"
-        f"本批笔记标题（共 {len(notes)} 条）：\n" + "\n".join(lines)
+        "笔记标题如下：\n" + "\n".join(lines) + "\n"
+        + (
+            f"（附：这些笔记是通过搜索词“{keyword_text}”召回的，仅供背景参考，"
+            "若与标题主题不符请忽略该词）"
+            if keyword_text else ""
+        )
     )
     tagger = LocalOllamaTagger(model=model, base_url=base_url, keep_alive=keep_alive)
     is_loopback = ("127.0.0.1" in tagger.base_url) or ("localhost" in tagger.base_url)

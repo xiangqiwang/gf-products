@@ -2694,6 +2694,19 @@ class MonitorService:
         if not notes_to_tag:
             return sort_notes_by_real_user_voice(notes)
 
+        # 主题只基于“真实发声线索”，被归档/未判真/同行内容一律不参与归纳
+        theme_notes = [
+            n for n in notes
+            if is_real_user_voice_note(n) and (
+                str(n.get("title") or "").strip()
+                or str(n.get("desc") or "").strip()
+            )
+        ] or [
+            n for n in notes
+            if str(n.get("title") or "").strip() or str(n.get("desc") or "").strip()
+        ]
+        notes = theme_notes
+
         ai_model = (self.current_config.get("ai_model") or DEFAULT_AI_MODEL).strip() or DEFAULT_AI_MODEL
         ai_keep_alive = (self.current_config.get("ai_keep_alive") or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE
         raw_db = sqlite_db_config.get("db_path")
@@ -2745,6 +2758,17 @@ class MonitorService:
     async def _resolve_batch_theme(self, notes: List[Dict[str, Any]], keyword: str) -> str:
         """归纳整批线索的主题（邮件标题后缀）。同一批只调用一次模型。"""
         import hashlib
+
+        # 主题必须由「真实声音」归纳：被剔除的营销/普通笔记不参与总结。
+        # 只统计真实线索，避免出现"个人养老金"被总结成"财产险"这类串题。
+        voice_notes = [
+            n
+            for n in notes
+            if is_real_user_voice_note(n)
+            and (str(n.get("title") or "").strip() or str(n.get("desc") or "").strip())
+        ]
+        if voice_notes:
+            notes = voice_notes
 
         note_ids = ",".join(sorted(str(n.get("note_id") or "") for n in notes if n.get("note_id")))
         titles = "|".join(sorted(" ".join(str(n.get("title") or "").split())[:40] for n in notes[:8]))

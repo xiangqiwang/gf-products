@@ -3323,3 +3323,28 @@ async def test_batch_theme_called_once_per_signature():
 
     assert (first, second, third) == ("宠物险", "宠物险", "车险")
     assert mock_theme.await_count == 2  # 同批只算一次
+
+
+@pytest.mark.asyncio
+async def test_batch_theme_ignores_non_real_notes():
+    """主题归纳只看真实发声线索，被归档/未判真的笔记不能参与。"""
+    from api.services.monitor_service import monitor_service as svc
+
+    svc._batch_theme_cache.clear()
+    real_note = {"note_id": "r1", "title": "猫看病花了八千",
+                 "has_real_user_voice": 1, "real_user_voice_location": "主帖",
+                 "quality_tag": "real_user"}
+    archived = {"note_id": "a1", "title": "年终节税应该选哪种（销售引流）",
+                "has_real_user_voice": 0, "real_user_voice_location": "",
+                "quality_tag": "normal"}
+
+    with patch("api.services.monitor_service.crawler_manager") as mock_cm, \
+         patch("api.services.monitor_service.infer_batch_theme",
+               new=AsyncMock(return_value="")) as mock_theme:
+        mock_cm.add_system_log = AsyncMock()
+        await svc._resolve_batch_theme([archived, real_note], "家财险")
+
+    sent_titles = mock_theme.await_args.kwargs["new_notes"] if mock_theme.await_args.kwargs else \
+        mock_theme.await_args.args[0]
+    assert [n["note_id"] for n in sent_titles] == ["r1"]
+
