@@ -696,7 +696,7 @@ async def clear_database():
 
     try:
         await crawler_manager.add_system_log(
-            "Clearing collected data (author profile table xhs_creator is preserved)...", "warning"
+            "Clearing collected data (xhs_creator + xhs_note_meta_cache are preserved)...", "warning"
         )
         result = await asyncio.to_thread(_clear_keep_creators)
         _MIGRATED_SQLITE_PATHS.clear()
