@@ -143,6 +143,18 @@
                                 <input type="hidden" id="search_sort_type" name="search_sort_type" value="latest,general,popular">
                             </div>
                             <div class="form-group" style="margin-top: 14px;">
+                                <label>融合搜索</label>
+                                <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; font-weight: 500; font-size: 0.9rem; line-height: 1.45;">
+                                    <input type="checkbox" id="enable_author_fusion" name="enable_author_fusion" checked
+                                           style="width: 17px; height: 17px; margin-top: 2px; accent-color: var(--accent-color); cursor: pointer;">
+                                    <span>🔎 同时匹配同名作者的作品
+                                        <span style="color:#64748b;font-weight:400;font-size:0.82rem;display:block;margin-top:2px;">
+                                            例：搜「红旗」除了内容含红旗的笔记，还会补采昵称叫「红旗 / 一汽红旗」的博主近期作品（每位作者最多 5 篇，会多出少量请求）
+                                        </span>
+                                    </span>
+                                </label>
+                            </div>
+                            <div class="form-group" style="margin-top: 14px;">
                                 <label>评论抓取配置</label>
                                 <div style="display: flex; gap: 24px; align-items: center; padding: 6px 0; flex-wrap: wrap;">
                                     <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 500; font-size: 0.9rem;">

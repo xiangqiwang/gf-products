@@ -470,6 +470,14 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
                 rich_help_panel="Global Configuration",
             ),
         ] = "",
+        enable_author_fusion: Annotated[
+            str,
+            typer.Option(
+                "--enable_author_fusion",
+                help="Fusion search: also crawl notes of creators whose nickname matches the keyword",
+                rich_help_panel="Global Configuration",
+            ),
+        ] = str(getattr(config, "ENABLE_AUTHOR_FUSION", False)),
     ) -> SimpleNamespace:
         """MediaCrawler 命令行入口"""
 
@@ -483,6 +491,7 @@ async def parse_cmd(argv: Optional[Sequence[str]] = None):
         # override global config
         config.MONITOR_MODE = _to_bool(monitor_mode)
         config.ENABLE_INSURANCE_SALES_CHECK = _to_bool(enable_insurance_sales_check)
+        config.ENABLE_AUTHOR_FUSION = _to_bool(enable_author_fusion)
         _collect_source = str(collect_source or "").strip().lower()
         if _collect_source not in ("monitor", "collection", "topic"):
             _collect_source = "monitor" if config.MONITOR_MODE else "collection"

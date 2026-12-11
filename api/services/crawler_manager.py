@@ -479,6 +479,9 @@ class CrawlerManager:
         if getattr(config, "enable_insurance_sales_check", False):
             cmd.extend(["--enable_insurance_sales_check", "true"])
 
+        if getattr(config, "enable_author_fusion", False):
+            cmd.extend(["--enable_author_fusion", "true"])
+
         return cmd
 
     @staticmethod

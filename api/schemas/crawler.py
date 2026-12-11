@@ -88,6 +88,9 @@ class CrawlerStartRequest(BaseModel):
     peer_emoji_threshold: int = 3
     monitor_mode: bool = False
     enable_insurance_sales_check: bool = False
+    enable_author_fusion: bool = False
+    author_fusion_max_creators: int = 2
+    author_fusion_notes_per_creator: int = 5
     collect_source: str = ""
 
 

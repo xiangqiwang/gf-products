@@ -381,7 +381,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         peer_author_keywords: document.getElementById('peer_author_keywords_input') ? document.getElementById('peer_author_keywords_input').value.trim() : '',
                         peer_title_keywords: document.getElementById('peer_title_keywords_input') ? document.getElementById('peer_title_keywords_input').value.trim() : '',
                         peer_text_keywords: document.getElementById('peer_text_keywords_input') ? document.getElementById('peer_text_keywords_input').value.trim() : '',
-                        peer_emoji_threshold: document.getElementById('peer_emoji_threshold_input') ? parseInt(document.getElementById('peer_emoji_threshold_input').value) || 3 : 3
+                        peer_emoji_threshold: document.getElementById('peer_emoji_threshold_input') ? parseInt(document.getElementById('peer_emoji_threshold_input').value) || 3 : 3,
+                        enable_author_fusion: document.getElementById('enable_author_fusion') ? document.getElementById('enable_author_fusion').checked : false
                     })
                 });
 

@@ -626,8 +626,127 @@ class XiaoHongShuCrawler(AbstractCrawler):
                         break
                         
             utils.logger.info(f"[XiaoHongShuCrawler.search] 关键词「{keyword}」本轮完成: 采集 {kw_valid_count}/{target_count} 条")
+
+            # 融合搜索：把「昵称命中关键词」的作者作品并入本轮（用户要的是"搜红旗也能搜到红旗这个博主"）
+            if getattr(config, "ENABLE_AUTHOR_FUSION", False):
+                try:
+                    fused = await self._fuse_author_notes_for_keyword(keyword, start_filter, end_filter)
+                    total_valid_count += fused
+                    utils.logger.info(f"[FusionSearch] 关键词「{keyword}」融合补采 {fused} 篇同名作者作品")
+                except FATAL_CRAWL_ERRORS:
+                    raise
+                except Exception as fusion_err:
+                    utils.logger.warning(f"[FusionSearch] 融合搜索失败（不影响主流程）: {fusion_err}")
+
         utils.logger.info(f"[FINAL] Total items collected across {total_keywords} keyword(s): {total_valid_count}")
         return total_valid_count
+
+    async def _fuse_author_notes_for_keyword(
+        self, keyword: str, start_filter: str, end_filter: str
+    ) -> int:
+        """融合搜索：昵称命中关键词的作者，其近期作品一并采集。
+
+        只做增量：已入库的跳过，按发布时间范围过滤，每位作者最多补 N 篇。
+        作者列表来自搜索页「用户」tab（复用已登录页面，不新开 page 以免撞登录墙）。
+        """
+        max_creators = int(getattr(config, "AUTHOR_FUSION_MAX_CREATORS", 2) or 0)
+        per_creator = int(getattr(config, "AUTHOR_FUSION_NOTES_PER_CREATOR", 5) or 0)
+        page = getattr(self, "context_page", None)
+        if max_creators <= 0 or per_creator <= 0 or page is None:
+            return 0
+
+        from media_platform.xhs.author_search import (
+            filter_authors_by_keyword,
+            resolve_authors_by_keyword,
+        )
+
+        authors = await resolve_authors_by_keyword(page, keyword, limit=max(5, max_creators * 3))
+        matched = filter_authors_by_keyword(authors, keyword)[:max_creators]
+        if not matched:
+            utils.logger.info(f"[FusionSearch] 关键词「{keyword}」没有昵称命中的作者，跳过融合")
+            return 0
+
+        utils.logger.info(
+            "[FusionSearch] 关键词「%s」昵称命中 %d 位作者: %s"
+            % (keyword, len(matched), "、".join(f"{a['nickname']}({a['fans']}粉)" for a in matched))
+        )
+
+        semaphore = asyncio.Semaphore(1)
+        fused = 0
+        for author in matched:
+            try:
+                resp = await self.xhs_client.get_notes_by_creator(
+                    creator=author["user_id"],
+                    cursor="",
+                    page_size=30,
+                    xsec_token=author.get("xsec_token") or "",
+                    xsec_source="pc_search",
+                )
+            except FATAL_CRAWL_ERRORS:
+                raise
+            except Exception as exc:
+                utils.logger.warning(f"[FusionSearch] 拉取 {author['nickname']} 作品列表失败: {exc}")
+                continue
+
+            note_items = (resp or {}).get("notes") or []
+            picked = []
+            for item in note_items:
+                if len(picked) >= per_creator:
+                    break
+                note_id = item.get("note_id") or item.get("id")
+                if not note_id:
+                    continue
+                state = await xhs_store.check_note_state(note_id)
+                if state.get("exists"):
+                    continue
+                raw_time = item.get("time")
+                if raw_time:
+                    post_date = self._normalize_post_time(raw_time)[1]
+                    out_of_range, _older = self._evaluate_note_date_window(
+                        post_date, start_filter, end_filter
+                    )
+                    if out_of_range:
+                        continue
+                picked.append(item)
+
+            if not picked:
+                utils.logger.info(f"[FusionSearch] {author['nickname']} 近期作品均已收录或不在时间范围")
+                continue
+
+            utils.logger.info(f"[FusionSearch] 开始补采 {author['nickname']} 的 {len(picked)} 篇作品")
+            for item in picked:
+                await asyncio.sleep(self._calc_human_delay("detail"))
+                note_detail = await self.get_note_detail_async_task(
+                    note_id=item.get("note_id") or item.get("id"),
+                    xsec_source=item.get("xsec_source") or "pc_search",
+                    xsec_token=item.get("xsec_token") or "",
+                    semaphore=semaphore,
+                )
+                if not note_detail:
+                    continue
+
+                from tools.data_filter import should_skip_item
+                skip, reason = should_skip_item(
+                    note_detail, user_info=note_detail.get("user", {}), platform="xhs"
+                )
+                if skip:
+                    utils.logger.info(f"[FusionSearch] {reason}. 跳过 {note_detail.get('note_id')}")
+                    continue
+
+                await self._enrich_note_creator_insurance_profile(note_detail)
+                await xhs_store.update_xhs_note(note_detail)
+                await self.get_notice_media(note_detail)
+                if config.ENABLE_GET_COMMENTS and not self._has_zero_comments(note_detail):
+                    try:
+                        await self.batch_get_note_comments(
+                            [note_detail.get("note_id")], [note_detail.get("xsec_token")]
+                        )
+                    except Exception as exc:
+                        utils.logger.warning(f"[FusionSearch] 抓评论失败: {exc}")
+                fused += 1
+                utils.logger.info(f"[PROGRESS] Xiaohongshu [融合:{keyword}] 同名作者作品 {fused} 篇")
+
+        return fused
 
     async def get_creators_and_notes(self) -> None:
         """Get creator's notes and retrieve their comment information."""

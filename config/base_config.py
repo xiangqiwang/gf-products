@@ -132,6 +132,13 @@ ENABLE_INSURANCE_SALES_CHECK = False
 # 这类笔记原本会跳过主页请求以降低风控，但会导致作者长期停在「未核查」，故按预算逐步补齐。
 CREATOR_BACKFILL_MAX_PER_ROUND = 30
 
+# 融合搜索：关键词搜索之外，再按昵称匹配同名作者，并补采其近期作品
+# （用户需求：搜「红旗」既能拿到含红旗的笔记，也能拿到昵称叫红旗/一汽红旗的博主作品）
+ENABLE_AUTHOR_FUSION = False
+# 每个关键词最多融合几位作者 + 每位作者最多补采几篇（控制请求量与风控）
+AUTHOR_FUSION_MAX_CREATORS = 2
+AUTHOR_FUSION_NOTES_PER_CREATOR = 5
+
 # Search sorting mode (latest | general | popular)
 SEARCH_SORT_TYPE = "latest"
 
