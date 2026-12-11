@@ -59,11 +59,11 @@ def _seed_mark_note() -> int:
 
 def test_rule_matches_hard_keyword_nickname():
     """硬特征词（机构/身份）零 token 直判；弱特征词不再直判，降级为疑似信号交模型裁决。"""
-    # “讲保险”命中弱词「讲保」：不直判，但分级结果可见
+    # “讲保险”已升级为硬特征：零 token 直判
     hit, reason = match_obvious_insurance_sales_profile(nickname="婷婷饮茶讲保险")
-    assert hit is False
+    assert hit is True and "讲保险" in reason
     level, kw = classify_sales_keyword_hit(nickname="婷婷饮茶讲保险")
-    assert (level, kw) == ("weak", "讲保")
+    assert (level, kw) == ("hard", "讲保险")
 
     # 机构/身份类硬词仍直判
     hit2, reason2 = match_obvious_insurance_sales_profile(nickname="明亚保险经纪小李")
@@ -72,9 +72,15 @@ def test_rule_matches_hard_keyword_nickname():
     level_hard, _ = classify_sales_keyword_hit(nickname="明亚保险经纪小李")
     assert level_hard == "hard"
 
-    # 「规划师」这类易误伤词同样只是弱信号
+    # 「理财规划师」按用户要求同为硬特征
     level2, kw2 = classify_sales_keyword_hit(nickname="深圳二胎宝妈理财规划师")
-    assert (level2, kw2) == ("weak", "规划师")
+    assert (level2, kw2) == ("hard", "理财规划师")
+    hit3, _ = match_obvious_insurance_sales_profile(nickname="深圳二胎宝妈理财规划师")
+    assert hit3 is True
+
+    # 未升级的弱词仍走模型
+    level3, kw3 = classify_sales_keyword_hit(nickname="风险管理师阿May")
+    assert (level3, kw3) == ("weak", "风险管理师")
 
 
 def test_editable_keyword_config_hot_reload(tmp_path, monkeypatch):

@@ -67,11 +67,14 @@ def test_save_sales_keywords_config_writes_file_and_hot_reloads(tmp_path, monkey
 
 
 def test_weak_keyword_goes_to_model_not_direct_verdict():
-    """弱特征词不再零 token 定罪：分级为 weak，match_* 不直判。"""
-    level, kw = local_ai_tagger.classify_sales_keyword_hit(nickname="婷婷饮茶讲保险")
-    assert (level, kw) == ("weak", "讲保")
-    hit, _ = local_ai_tagger.match_obvious_insurance_sales_profile(nickname="婷婷饮茶讲保险")
+    """弱特征词不再零 token 定罪；已升级为硬词的「讲保险」则直判。"""
+    level, kw = local_ai_tagger.classify_sales_keyword_hit(nickname="风险管理师阿May")
+    assert (level, kw) == ("weak", "风险管理师")
+    hit, _ = local_ai_tagger.match_obvious_insurance_sales_profile(nickname="风险管理师阿May")
     assert hit is False
+
+    hard_level, hard_kw = local_ai_tagger.classify_sales_keyword_hit(nickname="婷婷饮茶讲保险")
+    assert (hard_level, hard_kw) == ("hard", "讲保险")
 
 
 @pytest.mark.asyncio
