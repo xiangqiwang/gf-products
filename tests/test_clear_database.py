@@ -33,6 +33,12 @@ def _seed() -> None:
             "VALUES (?, ?, ?, ?)",
             ("keep_note_1", "u_commenter", "评论者", "内容"),
         )
+        conn.execute("DELETE FROM xhs_note_meta_cache WHERE note_id = ?", ("keep_note_1",))
+        conn.execute(
+            "INSERT INTO xhs_note_meta_cache (note_id, post_time_ms, post_date, source_keyword, updated_ts) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("keep_note_1", 1765000000000, "2026-12-10", "kw", 1),
+        )
         conn.execute(
             "INSERT INTO xhs_creator (user_id, nickname, add_ts, last_modify_ts, "
             "is_insurance_sales, insurance_sales_reason, insurance_sales_source, "
@@ -57,6 +63,7 @@ def test_clear_database_keeps_creator_table(monkeypatch):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["kept_creators"] >= 1
+    assert body["kept_note_meta"] >= 1
 
     conn = _connect()
     try:
@@ -67,6 +74,7 @@ def test_clear_database_keeps_creator_table(monkeypatch):
             "FROM xhs_creator WHERE user_id = ?",
             (KEEP_UID,),
         ).fetchone()
+        meta_cnt = conn.execute("SELECT COUNT(*) FROM xhs_note_meta_cache").fetchone()[0]
     finally:
         conn.close()
 
@@ -77,6 +85,8 @@ def test_clear_database_keeps_creator_table(monkeypatch):
     assert creator is not None
     assert creator[0] == 1
     assert creator[1] == 60
+    # 发帖时间缓存也必须保留
+    assert meta_cnt >= 1
 
 
 def test_clear_database_is_idempotent(monkeypatch):

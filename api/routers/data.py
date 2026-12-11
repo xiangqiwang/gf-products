@@ -32,8 +32,10 @@ router = APIRouter(prefix="/data", tags=["data"])
 # Data directory
 DATA_DIR = Path(__file__).parent.parent.parent / "data"
 _MIGRATED_SQLITE_PATHS: set[str] = set()
-# 「清除数据」时永久保留的表：作者保险销售判定 + 消费潜力缓存（清空后仍可复用，避免重复判定）
-PRESERVED_TABLES: set[str] = {"xhs_creator"}
+# 「清除数据」时永久保留的增量表：
+# - xhs_creator         作者画像（是否保险销售 + 消费潜力），避免重复判定
+# - xhs_note_meta_cache 帖子发帖时间缓存，避免重复回源取时间
+PRESERVED_TABLES: set[str] = {"xhs_creator", "xhs_note_meta_cache"}
 
 
 def get_sqlite_db_path() -> Path:
@@ -702,10 +704,12 @@ async def clear_database():
 
         deleted_tables = result.get("deleted") or {}
         deleted_total = sum(deleted_tables.values())
-        kept_creators = int((result.get("kept") or {}).get("xhs_creator", 0))
+        kept_map = result.get("kept") or {}
+        kept_creators = int(kept_map.get("xhs_creator", 0))
+        kept_note_meta = int(kept_map.get("xhs_note_meta_cache", 0))
         msg = (
             f"已清空 {len(deleted_tables)} 张表共 {deleted_total} 条数据，"
-            f"作者画像（{kept_creators} 条）已保留"
+            f"作者画像（{kept_creators} 条）与发帖时间缓存（{kept_note_meta} 条）已保留"
         )
         await crawler_manager.add_system_log(msg, "success")
         return {
@@ -713,6 +717,7 @@ async def clear_database():
             "deleted_total": deleted_total,
             "deleted_tables": deleted_tables,
             "kept_creators": kept_creators,
+            "kept_note_meta": kept_note_meta,
         }
     except Exception as e:
         import traceback

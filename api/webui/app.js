@@ -192,7 +192,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnClearDb = document.getElementById('btn-clear-db');
     if (btnClearDb) {
         btnClearDb.addEventListener('click', async () => {
-            if (!confirm('确定要清空数据吗？\n\n将删除已采集的笔记与评论数据；\n作者保险销售画像（含消费潜力缓存）会永久保留。')) {
+            if (!confirm('确定要清空数据吗？\n\n将删除已采集的笔记与评论数据；\n作者保险销售画像与帖子发帖时间缓存会永久保留。')) {
                 return;
             }
             
