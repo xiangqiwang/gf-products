@@ -2759,23 +2759,27 @@ class MonitorService:
         """归纳整批线索的主题（邮件标题后缀）。同一批只调用一次模型。"""
         import hashlib
 
-        # 主题必须由「真实声音」归纳：被剔除的营销/普通笔记不参与总结。
-        # 只统计真实线索，避免出现"个人养老金"被总结成"财产险"这类串题。
-        voice_notes = [
-            n
-            for n in notes
-            if is_real_user_voice_note(n)
-            and (str(n.get("title") or "").strip() or str(n.get("desc") or "").strip())
-        ]
-        if voice_notes:
-            notes = voice_notes
-
+        # 缓存签名基于原始批次，保证同一批只算一次
         note_ids = ",".join(sorted(str(n.get("note_id") or "") for n in notes if n.get("note_id")))
         titles = "|".join(sorted(" ".join(str(n.get("title") or "").split())[:40] for n in notes[:8]))
         signature = hashlib.sha1(f"{keyword}|{note_ids}|{titles}".encode("utf-8")).hexdigest()
         cached = self._batch_theme_cache.get(signature)
         if cached is not None:
             return cached
+
+        # 主题只能由「真实声音」归纳：被剔除的营销/普通笔记不得参与总结，
+        # 否则会出现"个人养老金"被搜索词带偏成"财产险"这类串题。
+        notes = [
+            n
+            for n in notes
+            if is_real_user_voice_note(n)
+            and (str(n.get("title") or "").strip() or str(n.get("desc") or "").strip())
+        ]
+        if not notes:
+            if len(self._batch_theme_cache) > 50:
+                self._batch_theme_cache.clear()
+            self._batch_theme_cache[signature] = ""
+            return ""
 
         ai_model = (self.current_config.get("ai_model") or DEFAULT_AI_MODEL).strip() or DEFAULT_AI_MODEL
         ai_keep_alive = (self.current_config.get("ai_keep_alive") or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE

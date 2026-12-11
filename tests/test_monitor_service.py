@@ -3309,8 +3309,14 @@ async def test_batch_theme_called_once_per_signature():
     from api.services.monitor_service import monitor_service as svc
 
     svc._batch_theme_cache.clear()
-    notes_a = [{"note_id": "t1", "title": "猫看病贵"}, {"note_id": "t2", "title": "狗子手术费"}]
-    notes_b = [{"note_id": "u1", "title": "二手车车险怎么买"}]
+    notes_a = [
+        {"note_id": "t1", "title": "猫看病贵", "has_real_user_voice": 1,
+         "real_user_voice_location": "主帖", "quality_tag": "real_user"},
+        {"note_id": "t2", "title": "狗子手术费", "has_real_user_voice": 1,
+         "real_user_voice_location": "评论区", "quality_tag": "real_user"},
+    ]
+    notes_b = [{"note_id": "u1", "title": "二手车车险怎么买", "has_real_user_voice": 1,
+                "real_user_voice_location": "主帖", "quality_tag": "real_user"}]
 
     with patch("api.services.monitor_service.crawler_manager") as mock_cm, \
          patch("api.services.monitor_service.infer_batch_theme",
@@ -3347,4 +3353,23 @@ async def test_batch_theme_ignores_non_real_notes():
     sent_titles = mock_theme.await_args.kwargs["new_notes"] if mock_theme.await_args.kwargs else \
         mock_theme.await_args.args[0]
     assert [n["note_id"] for n in sent_titles] == ["r1"]
+
+
+@pytest.mark.asyncio
+async def test_batch_theme_empty_when_no_real_voice():
+    """整批没有真实线索时不调用模型、主题返回空，标题回退关键词。"""
+    from api.services.monitor_service import monitor_service as svc
+
+    svc._batch_theme_cache.clear()
+    junk = [{"note_id": "j1", "title": "保险推销软文", "has_real_user_voice": 0,
+             "real_user_voice_location": "", "quality_tag": "normal"}]
+
+    with patch("api.services.monitor_service.crawler_manager") as mock_cm, \
+         patch("api.services.monitor_service.infer_batch_theme",
+               new=AsyncMock(return_value="财产险")) as mock_theme:
+        mock_cm.add_system_log = AsyncMock()
+        theme = await svc._resolve_batch_theme(junk, "家财险")
+
+    assert theme == ""
+    assert mock_theme.await_count == 0
 
