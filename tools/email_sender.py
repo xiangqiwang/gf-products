@@ -1198,7 +1198,8 @@ def render_monitor_new_notes_html(
             idx_comments_html += (
                 '<div style="margin-top:8px;">'
                 '<div style="font-size:12px;color:#1f2937;line-height:1.55;">'
-                f'{_role_pill("线索", "lead")}<strong style="color:#111827;">{c_name}</strong>'
+                f'{_role_pill("评论", "comment")}{_role_pill("线索", "lead")}'
+                f'<strong style="color:#111827;">{c_name}</strong>'
                 f'<span style="color:#c2c8d0;">：</span>{html.escape(c_text)}</div>'
                 '<div style="margin-top:2px;font-size:10.5px;color:#9aa3af;line-height:1.5;">'
                 f'{c_ip} · <span style="color:#dc2626;font-weight:700;">{c_time}</span>{c_grade}</div>'
@@ -1211,6 +1212,9 @@ def render_monitor_new_notes_html(
                 <span style="color:#c2c8d0;font-weight:800;margin-right:6px;">{idx:02d}</span><a href="{url}" target="_blank" style="color:{C_TEXT_NORMAL};text-decoration:none;">{title}</a>
             </div>
             <div style="margin-top:6px;font-size:11px;color:#9aa3af;line-height:1.7;">
+                {_role_pill("博主", "author")}<strong style="color:#111827;font-weight:600;">{author}</strong> · {ip_loc}
+            </div>
+            <div style="margin-top:3px;font-size:11px;color:#9aa3af;line-height:1.7;">
                 线索位置：{loc_text} · 相关险种：{ins_type_text} · 经济条件推测：{grade_badge}
             </div>
             {idx_comments_html}
@@ -1229,7 +1233,7 @@ def render_monitor_new_notes_html(
         if (use_affluence_col or use_ai_col) and card_aff_reason:
             reason_row = (
                 '<div style="margin-top:4px;font-size:10.5px;color:#9aa3af;line-height:1.6;">'
-                f'推测依据：{html.escape(card_aff_reason)}</div>'
+                f'经济条件推测依据：{html.escape(card_aff_reason)}</div>'
             )
 
         sales_warn = ""
@@ -1242,8 +1246,9 @@ def render_monitor_new_notes_html(
         body_block = ""
         if desc:
             body_label = (
-                '<div style="margin-top:12px;font-size:10.5px;font-weight:700;color:#b91c1c;">'
-                '🎯 主帖真实发声</div>'
+                '<div style="margin-top:12px;font-size:11px;font-weight:700;color:#9aa3af;">'
+                + _role_pill("线索", "lead")
+                + '<span style="color:#111827;font-size:11px;font-weight:700;">主帖</span></div>'
                 if post_is_real_voice else ""
             )
             body_style = (
@@ -1299,7 +1304,8 @@ def render_monitor_new_notes_html(
                 items.append(
                     '<div style="margin-top:11px;">'
                     '<div style="font-size:11.5px;line-height:1.6;color:#9aa3af;">'
-                    f'{_role_pill("线索" if is_lead_comment else "评论", "lead" if is_lead_comment else "comment")}'
+                    f'{_role_pill("评论", "comment")}'
+                    f'{_role_pill("线索", "lead") if is_lead_comment else ""}'
                     f'<strong style="color:#111827;font-size:12.5px;">{c_name}</strong>'
                     f' · {" · ".join(meta_bits)}</div>'
                     f'<div style="margin-top:3px;font-size:12.5px;line-height:1.65;color:#1f2937;">{c_body}</div>'
