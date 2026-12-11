@@ -916,28 +916,43 @@ def _affluence_grade(score: int) -> Optional[tuple]:
     return None
 
 
-def _body_preview(text: str, max_lines: int = 5, chars_per_line: int = 24) -> Tuple[str, bool]:
+# 邮件正文配色：普通内容统一蓝色，真实线索内容统一红色
+C_TEXT_NORMAL = "#2563eb"
+C_TEXT_LEAD = "#dc2626"
+
+
+def _body_preview(
+    text: str, max_lines: int = 5, chars_per_line: int = 24
+) -> Tuple[str, str, bool]:
     """按手机卡片约 24 字/行估算，把正文截到 max_lines 行。
 
-    返回 (预览文本, 是否被折叠)。未被折叠时预览即全文，调用方可整段渲染。
+    返回 (预览文本, 剩余正文, 是否被折叠)。折叠时“剩余正文”紧接预览截断处，
+    展开后是接力续写，而不是从头再放一遍全文。
     """
     raw = str(text or "")
     if not raw.strip():
-        return "", False
+        return "", "", False
+    raw = raw.replace("\r\n", "\n")
+    lines = raw.split("\n")
     kept: List[str] = []
     used = 0
-    for ln in raw.split("\n"):
+    pos = 0
+    for line_idx, ln in enumerate(lines):
+        seg_len = len(ln) + (1 if line_idx < len(lines) - 1 else 0)
         wrap = max(1, -(-max(len(ln.strip()), 1) // chars_per_line))
         if used + wrap <= max_lines:
             kept.append(ln)
             used += wrap
+            pos += seg_len
             continue
         remain = max_lines - used
         if remain <= 0:
-            return "\n".join(kept).rstrip() + "…", True
-        kept.append(ln[: remain * chars_per_line].rstrip() + "…")
-        return "\n".join(kept), True
-    return "\n".join(kept), False
+            return "\n".join(kept).rstrip(), raw[pos:].lstrip("\n"), True
+        cut = remain * chars_per_line
+        kept.append(ln[:cut].rstrip() + "…")
+        pos += cut
+        return "\n".join(kept), raw[pos:].lstrip("\n"), True
+    return "\n".join(kept), "", False
 
 
 def _insurance_tag_html(raw: str, font_size: int = 11) -> str:
@@ -1014,6 +1029,7 @@ def render_monitor_new_notes_html(
         format_insurance_sales_label,
         format_insurance_type_label,
         format_real_user_voice_label,
+        resolve_note_all_comments_list,
         resolve_note_voice_comments_list,
         resolve_note_voice_times_display,
     )
@@ -1078,8 +1094,9 @@ def render_monitor_new_notes_html(
 
         title = html.escape(str(title_raw))
         desc = html.escape(str(desc_raw)).replace("\n", "<br>")
-        desc_preview_raw, desc_collapsed = _body_preview(desc_raw, max_lines=5)
+        desc_preview_raw, desc_tail_raw, desc_collapsed = _body_preview(desc_raw, max_lines=5)
         desc_preview = html.escape(desc_preview_raw).replace("\n", "<br>")
+        desc_tail = html.escape(desc_tail_raw).replace("\n", "<br>")
         author = html.escape(str(author_raw))
         ip_loc = html.escape(str(ip_loc_raw))
         liked = html.escape(liked_raw)
@@ -1229,7 +1246,10 @@ def render_monitor_new_notes_html(
 
         voice_comm_list = resolved_voice_comments[idx - 1]
         # 评论者经济条件（等级 + 原因），卡片与汇总表共用，避免重复查询
-        c_aff_map = _lookup_comment_affluence_map(db_path_obj, str(n.get("note_id") or "")) if voice_comm_list else {}
+        c_aff_map = (
+            _lookup_comment_affluence_map(db_path_obj, str(n.get("note_id") or ""))
+            if (voice_comm_list or "评论" in str(voice_loc)) else {}
+        )
         voice_comm_td_html = ""
         voice_comm_card_html = ""
         if use_voice_comments_col:
@@ -1338,42 +1358,55 @@ def render_monitor_new_notes_html(
         if ins_flag_num == 1:
             sales_warn = '<div style="margin-top:8px;font-size:12px;color:#b91c1c;font-weight:700;">⚠️ 博主是保险销售（同行内容）</div>'
 
+        # 标题/文案/评论统一规则：普通内容蓝色，真实线索红色
+        title_color = C_TEXT_LEAD if has_voice == 1 else C_TEXT_NORMAL
+
         body_block = ""
         if desc:
-            body_color = "#b91c1c" if has_voice == 1 else "#1d4ed8"
-            body_weight = "600" if has_voice == 1 else "400"
+            body_color = C_TEXT_LEAD if post_is_real_voice else C_TEXT_NORMAL
+            body_weight = "600" if post_is_real_voice else "400"
             body_style = f"font-size:13px;color:{body_color};font-weight:{body_weight};line-height:1.65;"
             if desc_collapsed:
                 body_block = (
                     f'<div style="margin-top:8px;{body_style}">{desc_preview}</div>'
-                    f'<details style="margin-top:4px;">'
-                    '<summary style="cursor:pointer;font-size:12px;color:#2563eb;font-weight:700;'
+                    '<details style="margin-top:2px;">'
+                    '<summary style="cursor:pointer;font-size:12px;color:#0369a1;font-weight:700;'
                     'padding:3px 0;outline:none;">'
-                    f'▸ 展开全文（共 {desc_total_len} 字）</summary>'
+                    f'▾ 展开全文（还有 {len(desc_tail_raw)} 字 / 共 {desc_total_len} 字）</summary>'
                     f'<div style="margin-top:6px;padding-left:9px;border-left:3px solid #e5e7eb;{body_style}">'
-                    f'{desc}</div>'
+                    f'{desc_tail}</div>'
                     '</details>'
                 )
             else:
                 body_block = f'<div style="margin-top:8px;{body_style}">{desc}</div>'
 
         voice_block = ""
-        if voice_comm_list:
+        card_comments: List[Dict[str, Any]] = []
+        if "评论" in str(voice_loc):
+            card_comments = resolve_note_all_comments_list(n, db_path=db_path_obj, max_items=8)
+        if not card_comments and voice_comm_list:
+            card_comments = [dict(vc, is_voice=True) for vc in voice_comm_list[:4]]
+        if card_comments:
+            voice_n = sum(1 for c in card_comments if c.get("is_voice"))
             items = []
-            for vc in voice_comm_list[:2]:
-                u_name = html.escape(str(vc.get("username") or "客户"))
-                c_ip = html.escape(str(vc.get("ip_location") or "未知"))
-                c_time_raw = str(vc.get("time") or "")
-                c_body = str(vc.get("content") or "").strip()
+            for c in card_comments:
+                is_lead_comment = bool(c.get("is_voice"))
+                u_name = html.escape(str(c.get("username") or c.get("nickname") or "匿名用户"))
+                c_ip = html.escape(str(c.get("ip_location") or "未知"))
+                c_time_raw = str(c.get("time_str") or c.get("time") or "")
+                c_body = str(c.get("content") or "").strip()
                 c_body = c_body[:300] + "…" if len(c_body) > 300 else c_body
                 c_body = html.escape(c_body).replace("\n", "<br>")
 
+                c_color = C_TEXT_LEAD if is_lead_comment else C_TEXT_NORMAL
+                c_weight = "600" if is_lead_comment else "400"
+                c_icon = "🎯" if is_lead_comment else "💬"
                 time_html = (
-                    ' · <strong style="color:#dc2626;">' + html.escape(c_time_raw) + "</strong>"
+                    ' · <strong style="color:' + C_TEXT_LEAD + ';">' + html.escape(c_time_raw) + "</strong>"
                     if c_time_raw else ""
                 )
 
-                _ci = c_aff_map.get(str(vc.get("username") or "")) or {}
+                _ci = c_aff_map.get(str(c.get("username") or c.get("nickname") or "")) or {}
                 if _ci.get("style"):
                     _cs = _ci["style"]
                     _reason = f' <span style="color:#94a3b8;">{html.escape(str(_ci.get("reason") or "")[:40])}</span>' if _ci.get("reason") else ""
@@ -1386,14 +1419,18 @@ def render_monitor_new_notes_html(
                     _aff_html = ""
 
                 items.append(
-                    '<div style="margin-top:8px;font-size:13px;color:#111827;line-height:1.6;">'
-                    f'<span style="color:#b91c1c;font-weight:600;">💬 {c_body}</span>'
+                    '<div style="margin-top:8px;font-size:13px;line-height:1.6;">'
+                    f'<span style="color:{c_color};font-weight:{c_weight};">{c_icon} {c_body}</span>'
                     '<span style="display:block;margin-top:2px;font-size:11px;color:#9ca3af;">'
                     f'{u_name} · {c_ip}{time_html}</span>'
                     f'{_aff_html}'
                     '</div>'
                 )
-            voice_block = "".join(items)
+            header_hint = (
+                f'<div style="margin-top:10px;font-size:11px;color:#6b7280;">'
+                f'💬 评论区（{len(card_comments)} 条，真实线索 {voice_n} 条）</div>'
+            )
+            voice_block = header_hint + "".join(items)
 
         meta_lines = [
             f'<span style="color:#6b7280;">线索位置：</span><strong style="color:#111827;">{html.escape(loc_label)}</strong>'
@@ -1420,7 +1457,7 @@ def render_monitor_new_notes_html(
         <tr style="border-bottom:1px solid #f1f5f9;">
             <td style="padding:7px 4px;color:#9ca3af;vertical-align:top;">{idx}</td>
             <td style="padding:7px 4px;vertical-align:top;">
-                <a href="{url}" target="_blank" style="color:#1d4ed8;text-decoration:none;font-weight:600;line-height:1.45;">{title}</a>
+                <a href="{url}" target="_blank" style="color:{title_color};text-decoration:none;font-weight:600;line-height:1.45;">{title}</a>
                 <span style="display:block;margin-top:2px;font-size:11px;color:#9ca3af;">↗ 点击查看原帖</span>
             </td>
             <td style="padding:7px 4px;color:#4b5563;font-size:10.5px;line-height:1.3;vertical-align:top;">{loc_cell}</td>
@@ -1452,7 +1489,7 @@ def render_monitor_new_notes_html(
         <tr style="border-bottom:1px solid #f7f8fa;">
             <td style="padding:6px 4px;color:#cbd5e1;vertical-align:top;">└</td>
             <td style="padding:6px 4px 6px 16px;vertical-align:top;line-height:1.45;color:#475569;">
-                <span style="color:#b91c1c;font-weight:600;">💬 {html.escape(c_text)}</span>
+                <span style="color:{C_TEXT_LEAD};font-weight:600;">🎯 {html.escape(c_text)}</span>
                 <span style="display:block;margin-top:2px;font-size:11px;color:#b6bec9;">{c_name} · {c_ip} · <strong style="color:#dc2626;">{html.escape(str(vc.get("time") or ""))}</strong></span>
             </td>
             <td style="padding:6px 4px;color:#6b7280;white-space:nowrap;vertical-align:top;">评论区</td>
@@ -1463,7 +1500,7 @@ def render_monitor_new_notes_html(
 
         notes_cards += f"""
         <div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:14px;margin-bottom:10px;">
-            <a href="{url}" target="_blank" style="display:block;font-size:18px;font-weight:800;color:#111827;text-decoration:none;line-height:1.4;">{idx}. {title}<span style="display:block;margin-top:3px;font-size:11px;font-weight:400;color:#9ca3af;">↗ 点击查看原帖</span></a>
+            <a href="{url}" target="_blank" style="display:block;font-size:18px;font-weight:800;color:{title_color};text-decoration:none;line-height:1.4;">{idx}. {title}<span style="display:block;margin-top:3px;font-size:11px;font-weight:400;color:#9ca3af;">↗ 点击查看原帖</span></a>
             <div style="margin-top:8px;font-size:12px;color:#4b5563;line-height:1.75;">{'<br>'.join(meta_lines)}</div>
             <div style="margin-top:6px;font-size:11px;color:#9ca3af;">博主 {author} · <strong style="color:#dc2626;">{html.escape(post_time_lbl)}</strong></div>
             {sales_warn}

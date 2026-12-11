@@ -1274,6 +1274,47 @@ def format_voice_comments_plain_text(comments_list: Optional[List[Dict[str, Any]
     return "\n".join(lines)
 
 
+def _comment_match_key(item: Dict[str, Any]) -> Tuple[str, str]:
+    """昵称 + 正文前 32 字的归一化键，用于跨列表匹配同一条评论。"""
+    nick = str(item.get("username") or item.get("nickname") or "").strip().lower()
+    body = " ".join(str(item.get("content") or "").split())[:32]
+    return nick, body
+
+
+def resolve_note_all_comments_list(
+    note: Dict[str, Any],
+    db_path: Optional[Path] = None,
+    max_items: int = 8,
+) -> List[Dict[str, Any]]:
+    """取该笔记下全部第三方评论（作者自回已剔除），并标记哪些属于真实客户线索。
+
+    - is_voice=True：命中真实发声评论（非销售/非同行），邮件里用红字高亮
+    - is_voice=False：普通评论，用蓝字
+    排序：真实线索优先，其次按时间倒序。
+    """
+    note_id = str(note.get("note_id") or "")
+    entries = _extract_third_party_comment_entries(
+        note.get("comments") or "",
+        note.get("nickname") or "",
+        db_path=db_path,
+        note_id=note_id,
+        author_user_id=str(note.get("user_id") or ""),
+    )
+    if not entries:
+        return []
+    voice_keys = {
+        _comment_match_key(v) for v in resolve_note_voice_comments_list(note, db_path=db_path)
+    }
+    out: List[Dict[str, Any]] = []
+    for e in entries:
+        rec = dict(e)
+        rec["is_voice"] = _comment_match_key(rec) in voice_keys
+        rec["username"] = rec.get("nickname") or rec.get("username") or "匿名用户"
+        out.append(rec)
+    out.sort(key=lambda r: (0 if r["is_voice"] else 1, -int(r.get("ts_ms") or 0)))
+    return out[:max_items]
+
+
 def resolve_note_voice_comments_list(
     note: Dict[str, Any],
     db_path: Optional[Path] = None,

@@ -69,22 +69,23 @@ def test_excel_attachment_contains_affluence(tmp_path):
     assert "第二套房装修记录" in str(ws.cell(row=2, column=reason_col).value)
 
 
-def test_detail_card_shows_full_body():
-    """详情卡片必须展示完整正文（保留换行），不再截断到 90 字。"""
-    tail = "3. 比亚迪宋PLUS配置最丰富，目前纠结荣放和宋PLUS，想听听开过五年的老车主意见。"
-    long_desc = ("老爹今年56了，还有几年退休，需要换车，想买个长期主义的高性价比车，预算二十万内。\n"
-                 "1. 丰田荣放，看中双擎技术，空间够油耗低。\n"
-                 "2. 本田CR-V，保值率高，混动略超预算。\n" + tail)
+def test_detail_card_expands_continuation_not_repeat():
+    """展开后应“接力”续写剩余正文，而不是从头再放一遍全文。"""
+    head = "老爹今年56了，还有几年退休，需要换车，想买个长期主义的高性价比车，预算二十万内。"
+    tail = "想听听开过五年的老车主真实意见，另外保险怎么搭配比较省钱，谢谢大家。"
     note = dict(NOTE)
-    note["desc"] = long_desc
+    note["desc"] = head + "\n1. 丰田荣放，看中双擎技术，空间够油耗低。\n2. 本田CR-V，保值率高。\n" + tail
     html = render_monitor_new_notes_html(
         keyword="车险", platform_name="小红书", new_notes=[note],
         check_time="2026-12-11 12:40", show_affluence_col=True,
     )
-    assert tail in html
-    assert "…（完整内容请点击标题打开原帖）" not in html
-    # 保留换行结构
-    assert "<br>" in html
+    assert "<details" in html and "展开全文" in html
+    preview_part, detail_part = html.split("<details", 1)
+    assert head[:20] in preview_part
+    # 接力：展开区接着往下写，结尾内容落在展开区
+    assert "谢谢大家" in detail_part
+    # 展开区不得重复开头段落
+    assert head not in detail_part
 
 
 def test_detail_card_body_collapsed_to_five_lines():
