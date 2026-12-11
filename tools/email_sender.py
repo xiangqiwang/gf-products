@@ -1088,7 +1088,6 @@ def render_monitor_new_notes_html(
         use_voice_comments_col = bool(show_voice_comments_col)
 
     notes_cards = ""
-    index_rows_html = ""
     for idx, n in enumerate(new_notes, 1):
         title_raw = n.get("title") or "（无标题笔记）"
         desc_raw = (n.get("desc") or "").strip()
@@ -1179,47 +1178,6 @@ def render_monitor_new_notes_html(
             else '<span style="color:#c2c8d0;">未明确</span>'
         )
         loc_text = f'<span style="color:#111827;font-weight:600;">{html.escape(loc_label)}</span>'
-
-        # ---------------- 线索列表（索引） ----------------
-        idx_comments_html = ""
-        for vc in voice_comm_list[:3]:
-            c_text = " ".join(str(vc.get("content") or "").split())
-            if not c_text:
-                continue
-            c_text = c_text[:40] + "…" if len(c_text) > 40 else c_text
-            c_name = html.escape(str(vc.get("username") or "匿名用户"))
-            c_ip = html.escape(str(vc.get("ip_location") or "未知"))
-            c_time = html.escape(_short_time(str(vc.get("time") or "")))
-            _ci = c_aff_map.get(str(vc.get("username") or "")) or {}
-            c_grade = (
-                f' · <span style="color:#4b5563;font-weight:700;">{_ci["style"][3]}</span>'
-                if _ci.get("style") else ""
-            )
-            idx_comments_html += (
-                '<div style="margin-top:8px;">'
-                '<div style="font-size:12px;color:#1f2937;line-height:1.55;">'
-                f'{_role_pill("评论", "comment")}{_role_pill("线索", "lead")}'
-                f'<strong style="color:#111827;">{c_name}</strong>'
-                f'<span style="color:#c2c8d0;">：</span>{html.escape(c_text)}</div>'
-                '<div style="margin-top:2px;font-size:10.5px;color:#9aa3af;line-height:1.5;">'
-                f'{c_ip} · <span style="color:#dc2626;font-weight:700;">{c_time}</span>{c_grade}</div>'
-                '</div>'
-            )
-
-        index_rows_html += f"""
-        <div style="padding:12px 0;border-top:1px solid #f1f3f6;">
-            <div style="font-size:14px;font-weight:700;line-height:1.45;">
-                <span style="color:#c2c8d0;font-weight:800;margin-right:6px;">{idx:02d}</span><a href="{url}" target="_blank" style="color:{C_TEXT_NORMAL};text-decoration:none;">{title}</a>
-            </div>
-            <div style="margin-top:6px;font-size:11px;color:#9aa3af;line-height:1.7;">
-                {_role_pill("博主", "author")}<strong style="color:#111827;font-weight:600;">{author}</strong> · {ip_loc}
-            </div>
-            <div style="margin-top:3px;font-size:11px;color:#9aa3af;line-height:1.7;">
-                线索位置：{loc_text} · 相关险种：{ins_type_text} · 经济条件推测：{grade_badge}
-            </div>
-            {idx_comments_html}
-        </div>
-        """
 
         # ---------------- 详情卡 ----------------
         post_time_short = html.escape(_short_time(post_time_lbl))
@@ -1386,11 +1344,7 @@ def render_monitor_new_notes_html(
         <div style="max-width: 600px; width: 100%; margin: 0 auto;">
             <div style="font-size:20px;font-weight:800;color:#111827;line-height:1.3;letter-spacing:-.2px;">{html.escape(header_title)}</div>
             <div style="margin-top:5px;font-size:11px;color:#9aa3af;">{html.escape(str(check_time))} · {html.escape(platform_name.upper())} · 关键词 {html.escape(str(keyword or "—"))}</div>
-            <div style="margin-top:20px;font-size:10.5px;font-weight:700;color:#9aa3af;letter-spacing:.6px;">线索列表</div>
-            <div style="margin-top:8px;background:#ffffff;border:1px solid #e8ebf0;border-radius:12px;padding:2px 15px 6px;">
-                {index_rows_html}
-            </div>
-            <div style="margin-top:24px;font-size:10.5px;font-weight:700;color:#9aa3af;letter-spacing:.6px;">线索详情</div>
+            <div style="margin-top:20px;font-size:10.5px;font-weight:700;color:#9aa3af;letter-spacing:.6px;">线索详情</div>
             <div style="margin-top:8px;">{notes_cards}</div>
             <div style="margin-top:6px;font-size:10.5px;color:#b6bcc6;text-align:center;padding-bottom:8px;">{html.escape(footnote)}</div>
         </div>

@@ -105,7 +105,7 @@ def test_email_sender_verify_auth_decodes_550_gbk():
         attachment_filename="monitor_20261125_test.xlsx",
     )
     # 新版邮件是移动端卡片，不再用宽表
-    assert "线索列表" in html_out and "线索详情" in html_out  # 索引区回来了
+    assert "线索详情" in html_out  # 详情卡回来了
     assert "线索位置：" in html_out
     assert "明细见附件" in html_out
 

@@ -1302,13 +1302,23 @@ def resolve_note_all_comments_list(
     )
     if not entries:
         return []
-    voice_keys = {
-        _comment_match_key(v) for v in resolve_note_voice_comments_list(note, db_path=db_path)
+    voice_map = {
+        _comment_match_key(v): v for v in resolve_note_voice_comments_list(note, db_path=db_path)
     }
     out: List[Dict[str, Any]] = []
     for e in entries:
         rec = dict(e)
-        rec["is_voice"] = _comment_match_key(rec) in voice_keys
+        key = _comment_match_key(rec)
+        matched = voice_map.get(key)
+        rec["is_voice"] = matched is not None
+        if matched:
+            # 原文解析可能拿不到 IP / 时间，用真实发声评论里的结构化字段补齐
+            if not rec.get("ip_location"):
+                rec["ip_location"] = matched.get("ip_location") or ""
+            if not rec.get("ts_ms"):
+                rec["ts_ms"] = matched.get("ts_ms") or 0
+            if not rec.get("time_str"):
+                rec["time_str"] = matched.get("time") or matched.get("time_str") or ""
         rec["username"] = rec.get("nickname") or rec.get("username") or "匿名用户"
         out.append(rec)
     out.sort(key=lambda r: (0 if r["is_voice"] else 1, -int(r.get("ts_ms") or 0)))
