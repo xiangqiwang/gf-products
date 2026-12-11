@@ -115,38 +115,52 @@ INSURANCE_TYPES: Tuple[str, ...] = (
 )
 INSURANCE_TYPE_ENUM_CHOICES: List[str] = list(INSURANCE_TYPES) + ["非保险", "未明确"]
 
-POST_SYSTEM_PROMPT = """请结合【标题 + 正文】整体判断小红书博主发这篇帖子的真实意图，并判定其所属保险类型。
-一、category 核心区分标准是“谁要找人帮忙买/比较 vs 谁提供服务赚钱/科普推广”：
-1. "消费者求服务或提问"（真实用户/买家）：
-   - 博主自己或家人有需求/困惑，发帖找人帮忙、求推荐、询问几款产品怎么选或二选一对比（如“求推荐猫咪保险”“车险续保求推荐”“求靠谱的保险经纪人”“求推荐乳腺癌复发险，选赔付型还是报销型”“三井住友买心享或优享”“安徽惠民保如何？众安如何？”“求相似背景分享经验”“推荐中老年人医疗险！真实需求”）。
-   - 注意以下情况**依然属于真实买家**：① 只要【标题】写了“求推荐/求助/续保求推荐/怎么买”，即便【正文】只写了普通标签/词（如“保险 #车险 #保险”）或正文为空，也**必须**判为真实买家；② 列举多款保险产品名或二选一提问对比优缺点；③ 为自己买保险而找业务员/经纪人/限制回复规矩（如“求靠谱的保险经纪人”“自荐请先说明产品，直接让+联系的勿扰”“打广告别来”）；④ 先交代曾买过某保险并急需换购/补配更稳妥的产品。
-   - 这类博主是【花钱找别人帮忙或想买产品】，不是自己接单或卖货！
-2. "供方接单或营销推广"（商家/兼职/代理/推广）：
-   - 博主提供服务帮别人干活赚钱、明码标价、求兼职接单、招同行/招兼职、推销商品/保险方案或商业引流，特征如“接单啦”“可接”“求兼职”“30元/次”“欢迎私信”“保险方案/办卡送险”“发行驶证给我”“免费给你核算报价”“算个报价”。
-   - 就算博主先聊个人故事/感悟或说“我也纠结过”，只要后文推销具体产品卖点、招揽客户或让别人发资料/行驶证给自己核算报价，一律算此项！
-3. "纯观点讨论"：纯粹分享个人已买经历感受、理赔吐槽泄愤或科普观点，标题与正文**都没有“请问买哪款/求推荐/求助/怎么买/选A还是B/找靠谱经纪人”等求购提问**；只要【标题】里写了“求推荐/求助”，哪怕正文只写 `#车险 #保险` 等话题标签，也绝不能判为纯观点讨论。
+POST_SYSTEM_PROMPT = """请结合【标题 + 正文】整体判断小红书博主发这篇帖子的真实意图（intent）、内容性质（category）与保险类型。
 
-二、insurance_type 必须从以下枚举中选最贴合帖子内容的一项：
+一、intent（必填，五选一）——这是判定"是否真实线索"的唯一依据：
+1. "明确求购"：博主自己或家人有需求，发帖找人帮忙买——求推荐、求介绍、怎么买、求靠谱经纪人、求方案、求报价对比。
+   - 只要【标题】写了"求推荐/求助/求介绍/怎么买"，即便正文只有话题标签或为空，也必须判"明确求购"。
+   - 先交代曾买过某保险、现在急需换购/补配更稳妥的产品，也算"明确求购"。
+2. "比较咨询"：拿两款及以上产品问"选哪个/哪个好/区别是什么"，正在认真选型（如"好医保和众安尊享选哪个""赔付型还是报销型"）。
+3. "已购分享"：晒已买的保单、讲理赔经历、吐槽服务、表达续货意愿或纯感受，**没有任何提问求帮助**。→ 不是线索。
+4. "推广营销"：供方接单、明码标价、招兼职/招同行、推销产品、引流让用户发资料/加联系方式；先讲故事后推销也算此项。
+5. "无关"：内容与保险无关（如上门喂猫求助/接单、房产租售等）。
+
+边界规则：
+- "已购分享"即便提到保险公司名称或产品名，只要没有提问/求推荐，也**不是**线索。
+- 品牌话题活动帖（正文只有 #话题#、口吻像使用分享）若没有第一人称需求或提问，判"已购分享"或"推广营销"，不要判成"明确求购"。
+- 显式否定购买（"不买了/退保吧/大家别买/太坑了"）不算"明确求购"。
+
+二、category（必填，三选一，由 intent 推导）：
+- intent="明确求购"或"比较咨询" → "消费者求服务或提问"
+- intent="推广营销" → "供方接单或营销推广"
+- intent="已购分享"或"无关" → "纯观点讨论"
+
+三、insurance_type（必填，枚举单选）：
 - "车险"：交强险、商业车险、车损险、三者险、新能源车险、车辆续保/报价
 - "医疗险"：百万医疗险、中高端医疗、免健告医疗、防癌医疗、惠民保、门急诊/住院报销
-- "健康险"：重疾险、防癌险（给付型）、癌症复发险、护理险、税优健康险等疾病保障
+- "健康险"：重疾险、防癌险（给付型）、癌症复发险、护理险等疾病保障
 - "意外险"：个人/少儿/老人意外险、团体意外险、学平险、旅游出行意外险
-- "寿险"：定期寿险、纯保障型终身寿险、人寿保险（分红/增额/年金归投资保险）
-- "投资保险"：年金险、储蓄险、分红险、增额终身寿、万能险、教育金、养老年金、投连险
+- "寿险"：定期寿险、纯保障型终身寿险、人寿保险
+- "投资保险"：年金险、储蓄险、分红险、增额终身寿、万能险、教育金、养老年金、个人养老金、税优健康险、投连险
 - "宠物险"：宠物医疗险、宠物保险、猫狗保险、爱宠保障卡
 - "财产险"：家财险、房屋/租房保险、火灾盗抢财产险、企财险、货运险、雇主/公众责任险（不含车险）
-- "非保险"：明显与保险无关的内容（如上门喂猫兼职/求助、房产租售等）
+- "非保险"：明显与保险无关的内容
 - "未明确"：涉及保险但未指明具体险种
+只能输出一个最贴合的险种，禁止拼接成"医疗险、健康险"这类多值字符串。
 
-三、affluence_score（整数，必填）：判断【该博主本人】的消费潜力，只允许 20 / 40 / 60 / 80 四个档，证据不足填 -1。
-必须"宁可把有钱人判成普通人，也不能把普通人判成有钱人"：
-- 只能依据【博主主页近期作品标题】或本文正文里出现的具体事实，不能凭昵称、IP 属地或主观感觉。
-- IP 属地不是消费力证据；单独的地名一律不算。
-- 至少 2 条独立强证据（多套房产/别墅/装修/高端车/频繁出境游/奢侈品/国际学校/头等舱等）才可给 80；只有 1 条强证据最高 40。
-- 出现 拼团/二手/闲置/学生党/求便宜/合租/省钱/预算有限 等反向信号时最高 20。
-- 若主页作品与正文都没有任何消费线索，必须填 -1，不要为凑数给分。
-四、affluence_evidence（字符串数组）：逐条引用标题或正文原文（每条不少于 8 个字），禁止编造；无证据填 []。
-五、affluence_reason（30 字内）：一句话说明依据，不得使用"穷人/富人"这类标签词。"""
+四、affluence_score（整数，必填）：判断【该博主本人】的消费潜力，只允许 20 / 40 / 60 / 80 四档，无有效证据填 -1。
+证据规则（收紧）：
+- 证据优先来自【本贴标题 + 正文】中博主第一人称自述的具体事实（如"我在二环有两套房""孩子读国际学校"）。
+- 主页作品标题只能作为辅助证据；引用时必须逐字复制原文标题并注明来源"主页"。
+- 每条证据必须**逐字引用原文**（允许差异引号/括号），不得写成"属于…需求""具备消费潜力"这类推论概括；系统会用原文做逐字校验，对不上的证据直接作废。
+- 以下内容**不算**消费力证据：年龄/性别/职业/地区/IP 属地、以及"已买个人养老金/惠民保/税优险"这类政策性普惠产品（缴费上限低，不代表高消费）。
+- 本贴与主页都没有任何消费线索 → 必须填 -1，且 affluence_reason 写"未发现消费力证据"。
+- 档位锚点：80=至少 2 条独立强证据（多套房产/别墅/高端车/频繁出境游/奢侈品/国际学校/头等舱等）；60=2 条中等证据，或 1 条强证据加佐证；40=仅 1 条中等证据；20=弱信号或命中反向消费词。
+- 出现 拼团/拼单/二手/闲置/学生党/求便宜/合租/省钱/预算有限 等反向信号时最高 20，且 affluence_reason 必须点明命中的词。
+
+五、affluence_evidence（字符串数组）：逐条引用标题或正文原文（每条不少于 8 个字），禁止编造；无证据填 []。
+六、affluence_reason（30 字内）：一句话说明依据，不得使用"穷人/富人"这类标签词。"""
 
 POST_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
     {
@@ -155,7 +169,7 @@ POST_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
     },
     {
         "role": "assistant",
-        "content": '{"author_goal":"博主回老家，自己家养猫需要花钱请别人来帮忙喂猫","category":"消费者求服务或提问","insurance_type":"非保险"}',
+        "content": '{"author_goal":"博主回老家，自己家养猫需要花钱请别人来帮忙喂猫","intent":"无关","category":"消费者求服务或提问","insurance_type":"非保险"}',
     },
     {
         "role": "user",
@@ -163,7 +177,7 @@ POST_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
     },
     {
         "role": "assistant",
-        "content": '{"author_goal":"博主想为父母购买保险，发布自身需求寻求产品与专业推荐","category":"消费者求服务或提问","insurance_type":"医疗险"}',
+        "content": '{"author_goal":"博主想为父母购买保险，发布自身需求寻求产品与专业推荐","intent":"明确求购","category":"消费者求服务或提问","insurance_type":"医疗险"}',
     },
     {
         "role": "user",
@@ -171,7 +185,7 @@ POST_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
     },
     {
         "role": "assistant",
-        "content": '{"author_goal":"博主帮患病父母选百万医疗险，列举多款产品求比较和购买建议，属真实买家求助","category":"消费者求服务或提问","insurance_type":"医疗险"}',
+        "content": '{"author_goal":"博主帮患病父母选百万医疗险，列举多款产品求比较和购买建议，属真实买家求助","intent":"比较咨询","category":"消费者求服务或提问","insurance_type":"医疗险"}',
     },
     {
         "role": "user",
@@ -179,7 +193,7 @@ POST_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
     },
     {
         "role": "assistant",
-        "content": '{"author_goal":"博主为自己求推荐复发险并询问赔付型与报销型二选一建议，属真实买家求购","category":"消费者求服务或提问","insurance_type":"健康险"}',
+        "content": '{"author_goal":"博主为自己求推荐复发险并询问赔付型与报销型二选一建议，属真实买家求购","intent":"明确求购","category":"消费者求服务或提问","insurance_type":"健康险"}',
     },
     {
         "role": "user",
@@ -187,7 +201,7 @@ POST_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
     },
     {
         "role": "assistant",
-        "content": '{"author_goal":"博主想买医疗险求推荐并要求自荐的销售先亮明产品，属真实买家而非招工","category":"消费者求服务或提问","insurance_type":"医疗险"}',
+        "content": '{"author_goal":"博主想买医疗险求推荐并要求自荐的销售先亮明产品，属真实买家而非招工","intent":"明确求购","category":"消费者求服务或提问","insurance_type":"医疗险"}',
     },
     {
         "role": "user",
@@ -195,7 +209,7 @@ POST_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
     },
     {
         "role": "assistant",
-        "content": '{"author_goal":"博主想做兼职接单帮别人喂猫赚钱，招揽老板下单","category":"供方接单或营销推广","insurance_type":"非保险"}',
+        "content": '{"author_goal":"博主想做兼职接单帮别人喂猫赚钱，招揽老板下单","intent":"推广营销","category":"供方接单或营销推广","insurance_type":"非保险"}',
     },
     {
         "role": "user",
@@ -203,7 +217,7 @@ POST_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
     },
     {
         "role": "assistant",
-        "content": '{"author_goal":"博主询问有没有人能来帮自己喂猫喂鱼，是找人帮忙","category":"消费者求服务或提问","insurance_type":"非保险"}',
+        "content": '{"author_goal":"博主询问有没有人能来帮自己喂猫喂鱼，是找人帮忙","intent":"无关","category":"消费者求服务或提问","insurance_type":"非保险"}',
     },
     {
         "role": "user",
@@ -211,7 +225,7 @@ POST_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
     },
     {
         "role": "assistant",
-        "content": '{"author_goal":"博主以经验科普铺垫并让用户发行驶证给自己核算车险报价，属商业获客引流","category":"供方接单或营销推广","insurance_type":"车险"}',
+        "content": '{"author_goal":"博主以经验科普铺垫并让用户发行驶证给自己核算车险报价，属商业获客引流","intent":"推广营销","category":"供方接单或营销推广","insurance_type":"车险"}',
     },
     {
         "role": "user",
@@ -219,7 +233,7 @@ POST_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
     },
     {
         "role": "assistant",
-        "content": '{"author_goal":"虽然正文只有话题标签，但标题明确写求推荐，属真实消费者求购买建议","category":"消费者求服务或提问","insurance_type":"医疗险"}',
+        "content": '{"author_goal":"虽然正文只有话题标签，但标题明确写求推荐，属真实消费者求购买建议","intent":"明确求购","category":"消费者求服务或提问","insurance_type":"医疗险"}',
     },
     {
         "role": "user",
@@ -227,7 +241,23 @@ POST_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
     },
     {
         "role": "assistant",
-        "content": '{"author_goal":"博主求推荐快返年金与储蓄险方案，属真实消费者求助","category":"消费者求服务或提问","insurance_type":"投资保险"}',
+        "content": '{"author_goal":"博主求推荐快返年金与储蓄险方案，属真实消费者求助","intent":"明确求购","category":"消费者求服务或提问","insurance_type":"投资保险"}',
+    },
+    {
+        "role": "user",
+        "content": "博主昵称：apples\n标题：有宠物险真好\n正文：去年猫胆囊炎手术花了小一万，幸好买了众安宠物险，报销了七千多，理赔其实没那么麻烦。",
+    },
+    {
+        "role": "assistant",
+        "content": '{"author_goal":"博主分享自己已买宠物险的理赔经历和正面感受，没有任何提问或求推荐","intent":"已购分享","category":"纯观点讨论","insurance_type":"宠物险"}',
+    },
+    {
+        "role": "user",
+        "content": "博主昵称：范Dr.\n标题：羊啊羊，#金羊家财险组合险[话题]#\n正文：以宠物口吻介绍自家给羊宝宝配置的家财险组合，附投保链接和活动话题。",
+    },
+    {
+        "role": "assistant",
+        "content": '{"author_goal":"博主参与品牌话题活动，以宠物口吻展示家财险组合并引导投保，属活动内容而非个人求购","intent":"推广营销","category":"供方接单或营销推广","insurance_type":"财产险"}',
     },
 ]
 
@@ -235,13 +265,14 @@ POST_JSON_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "properties": {
         "author_goal": {"type": "string"},
+        "intent": {"type": "string", "enum": ["明确求购", "比较咨询", "已购分享", "推广营销", "无关"]},
         "category": {"type": "string", "enum": ["消费者求服务或提问", "供方接单或营销推广", "纯观点讨论"]},
         "insurance_type": {"type": "string", "enum": INSURANCE_TYPE_ENUM_CHOICES},
         "affluence_score": {"type": "integer", "minimum": -1, "maximum": 100},
         "affluence_evidence": {"type": "array", "items": {"type": "string"}},
         "affluence_reason": {"type": "string"},
     },
-    "required": ["author_goal", "category", "insurance_type", "affluence_score", "affluence_evidence", "affluence_reason"],
+    "required": ["author_goal", "intent", "category", "insurance_type", "affluence_score", "affluence_evidence", "affluence_reason"],
 }
 
 COMMENT_SYSTEM_PROMPT = """请极其严格地判断【第三方评论区】是否存在【真实的普通消费者/潜在客户本人发出的购买/询价需求】，并识别所属保险类型。先用25字以内简述评论内容（summary），再回答四个字段：
@@ -250,6 +281,7 @@ COMMENT_SYSTEM_PROMPT = """请极其严格地判断【第三方评论区】是�
 2. has_real_customer_inquiry (bool)：排除上述所有角色后，评论里是否真的有【正在想买的普通消费者】在用**第一人称**表达“本人或自己家里想买、想约、求推荐、询价、有顾虑求助”？
    - 必须看到明确购买/咨询意向（如“我也想买/同求推荐/多少钱一年/我也有结节能买吗/过年什么价格/求链接/拼一个”）才填 true！
    - 凡是“帮发帖人推荐产品、声称可以报价、反问楼主人数/情况、**仅感叹已花多少钱/抱怨保费太贵（如‘花了快4千天塌了’）但没问买哪款或求报价**”的评论，一律填 false！
+   - **显式否定购买**（如“这不让报那不让报，我现在不买了”“退保吧”“大家别买”“后悔买了”）即使提到价格或产品，也一律填 false——没有购买意向就不是线索。
 3. real_customer_indices (整数数组)：仅列出确实在“自己求购/本人询价”的真实客户编号（如 [2, 3]）；其余答疑、推荐、报价抢单、销售、纯吐槽感叹、晒单与水评全排除；无真实买家必须填 []。
 4. insurance_type (枚举)：优先根据真实客户评论（或无真实客户时结合原帖话题）判断所属保险类型（健康险/意外险/医疗险/寿险/投资保险/宠物险/财产险/车险/非保险/未明确），不要被不相关的推销广告带偏。
 5. real_customer_affluence (数组)：只对 real_customer_indices 里的真实客户逐个评估消费潜力，输出
@@ -428,19 +460,31 @@ def _is_ip_like_evidence(text: str) -> bool:
     return bool(re.fullmatch(r"[\u4e00-\u9fa5]{2,4}", cleaned))
 
 
+_AFFLUENCE_QUOTE_NOISE = "「」『』\"'“”‘’《》()（）【】[] \t\n\r"
+
+
+def _normalize_quote_text(text: Any) -> str:
+    """去掉引号/括号/空白，用于校验 evidence 是否为原文逐字片段。"""
+    s = str(text or "")
+    for ch in _AFFLUENCE_QUOTE_NOISE:
+        s = s.replace(ch, "")
+    return s
+
+
 def apply_affluence_policy(
     raw_score: Any,
     evidence: Optional[List[Any]] = None,
     has_homepage: bool = True,
     is_comment: bool = False,
+    source_texts: Optional[List[Any]] = None,
 ) -> Tuple[Optional[int], str]:
     """把模型给的分数收敛为保守结果。返回 (分数or None, 被降级的原因)。
 
     规则（宁漏不误）：
-    1. 无证据 / 证据过短（只有“北京”这种 IP 短语）→ 不评分；
+    1. 无证据 / 证据过短（只有“北京”这种 IP 短语）→ 不评分；传入 source_texts 时，证据必须能在原文逐字找到，否则丢弃；
     2. 分数向下归一到锚点（0/20/40/60/80/100），避免 73 这种伪精度；
-    3. ≥80 必须至少 2 条独立证据，否则压到 40；
-    4. 出现反向消费信号 → 最高 20；
+    3. ≥60 必须至少 2 条独立证据，否则压到 40（与提示词档位锚点一致）；
+    4. 出现反向消费信号 → 最高 20，并在理由中点名命中的词；
     5. 评论者且无主页素材 → 最高 40。
     """
     if raw_score in (None, "", "-"):
@@ -457,18 +501,28 @@ def apply_affluence_policy(
 
     items = [str(e).strip() for e in (evidence or []) if str(e).strip()]
     items = [e for e in items if not _is_ip_like_evidence(e)]
+    if source_texts:
+        # 证据必须能在原文里逐字找到（允许差异引号/括号/空白），否则视为模型编造
+        sources = [_normalize_quote_text(t) for t in source_texts if str(t or "").strip()]
+        if sources:
+            items = [
+                e for e in items
+                if _normalize_quote_text(e) and any(_normalize_quote_text(e) in src for src in sources)
+            ]
     if not items:
-        return None, "仅有IP等弱信息不足以判断"
+        return None, "证据不足或无法在原文逐字对应，不评分"
 
     reason = ""
-    if score >= 80 and len(items) < 2:
+    if score >= 60 and len(items) < 2:
+        # 与提示词锚点一致：60/80 都需要至少 2 条独立证据，只有 1 条最高 40
         score = 40
         reason = "仅 1 条证据，已按保守策略降为中"
     joined = " ".join(items)
-    if any(kw in joined for kw in AFFLUENCE_REVERSE_KEYWORDS):
+    hit_reverse = next((kw for kw in AFFLUENCE_REVERSE_KEYWORDS if kw in joined), "")
+    if hit_reverse:
         if score > 20:
             score = 20
-            reason = "命中反向消费信号（如拼团/二手/省钱），已压到最低"
+            reason = f"命中反向消费信号「{hit_reverse}」，已压到最低档"
     if is_comment and not has_homepage and score > AFFLUENCE_COMMENT_ONLY_CAP:
         score = AFFLUENCE_COMMENT_ONLY_CAP
         reason = "评论者未采集主页，按保守策略封顶"
@@ -2337,11 +2391,19 @@ class LocalOllamaTagger:
             )
             post_llm_ins_raw = str(post_res.get("insurance_type") or "").strip()
 
-            if "category" in post_res:
+            if "category" in post_res or "intent" in post_res:
                 cat = str(post_res.get("category") or "").strip()
-                post_is_marketing = cat == "供方接单或营销推广"
-                post_has_real_voice = cat == "消费者求服务或提问"
-                post_reason = str(post_res.get("author_goal") or cat).strip()
+                intent = str(post_res.get("intent") or "").strip()
+                llm_type = normalize_insurance_type(str(post_res.get("insurance_type") or ""))
+                post_reason = str(post_res.get("author_goal") or cat or intent).strip()
+                if intent:
+                    # intent 是判定真实线索的唯一依据；非保险内容即使像求助也不算保险线索
+                    post_has_real_voice = intent in ("明确求购", "比较咨询") and llm_type != "非保险"
+                    post_is_marketing = intent == "推广营销"
+                else:
+                    # 兼容旧响应：模型未返回 intent 时退回 category 口径
+                    post_is_marketing = cat == "供方接单或营销推广"
+                    post_has_real_voice = cat == "消费者求服务或提问"
             else:
                 post_is_marketing = bool(post_res.get("post_is_marketing", False))
                 post_has_real_voice = bool(post_res.get("post_has_real_voice", False))
@@ -2368,7 +2430,8 @@ class LocalOllamaTagger:
                 raw_evidence = (post_res.get("affluence_evidence") or []) if post_res else []
                 raw_reason = str(post_res.get("affluence_reason") or "").strip() if post_res else ""
                 clamped, policy_note = apply_affluence_policy(
-                    raw_score, raw_evidence, has_homepage=bool(author_titles), is_comment=False
+                    raw_score, raw_evidence, has_homepage=bool(author_titles), is_comment=False,
+                    source_texts=[note.get("title"), note.get("desc")] + list(author_titles),
                 )
                 author_affluence_score = clamped
                 if clamped is None:
@@ -2485,11 +2548,11 @@ class LocalOllamaTagger:
                 if not entry:
                     continue
                 has_home = bool(creator_titles_map.get(str(entry.get("user_id") or "")))
+                # 收紧：必须有逐字引用的 evidence 才评分，禁止拿 reason 冒充证据
                 evidence = aff_row.get("evidence") or []
-                if not evidence and aff_row.get("reason"):
-                    evidence = [aff_row.get("reason")]
                 clamped, policy_note = apply_affluence_policy(
-                    aff_row.get("score"), evidence, has_homepage=has_home, is_comment=True
+                    aff_row.get("score"), evidence, has_homepage=has_home, is_comment=True,
+                    source_texts=[entry.get("content")] + list(creator_titles_map.get(str(entry.get("user_id") or "")) or []),
                 )
                 if clamped is None:
                     continue

@@ -42,20 +42,26 @@ def test_policy_returns_none_without_evidence():
 
 def test_policy_snaps_to_anchor_floor():
     """73 分这种伪精度要向下归到锚点，避免小模型的虚假精确。"""
-    assert apply_affluence_policy(73, ["多次出境游记录", "提车晒单"])[0] == 60
+    assert apply_affluence_policy(73, ["多次出境游记录", "晒出提车单据"])[0] == 60
     assert apply_affluence_policy(99, ["多次出境游记录", "别墅装修记录"])[0] == 80
 
 
 def test_policy_high_score_needs_two_evidences():
+    """与提示词档位锚点一致：60/80 都需要至少 2 条独立证据，只有 1 条最高 40。"""
     score, note = apply_affluence_policy(80, ["主页有别墅装修记录"])
     assert score == 40
     assert "仅 1 条证据" in note
+
+    score60, note60 = apply_affluence_policy(60, ["自称家里刚换新车"])
+    assert score60 == 40
+    assert "仅 1 条证据" in note60
 
 
 def test_policy_reverse_signal_caps_to_20():
     score, note = apply_affluence_policy(80, ["主页有别墅装修记录", "常去马尔代夫度假", "求拼团省钱"])
     assert score == 20
     assert "反向消费信号" in note
+    assert "拼团" in note  # 理由必须点名命中的反向词，不能只说"如拼团/二手"
 
 
 def test_policy_ip_only_is_not_evidence():
@@ -204,3 +210,31 @@ def test_persist_writes_comment_affluence():
     assert creator_row[0] == 60
 
     _cleanup()
+
+
+def test_policy_evidence_must_be_verbatim_from_source():
+    """证据必须是原文逐字片段：转述/推论一律作废，全部作废则不评分。"""
+    src = "我在二环有两套房，孩子读国际学校，去年换了保时捷。"
+    # 逐字命中 → 正常评分
+    score, _ = apply_affluence_policy(80, ["我在二环有两套房", "孩子读国际学校"], source_texts=[src])
+    assert score == 80
+    # 引号/括号差异可容忍
+    score2, _ = apply_affluence_policy(80, ["「我在二环有两套房」", "（孩子读国际学校）"], source_texts=[src])
+    assert score2 == 80
+    # 推论式"证据"不是原文 → 作废，无有效证据不评分
+    score3, note3 = apply_affluence_policy(
+        60, ["博主已持有个人养老金账户，具备一定消费潜力"],
+        source_texts=["个人养老金已存，求推荐，30岁男性"],
+    )
+    assert score3 is None
+    assert "逐字" in note3
+
+
+def test_policy_pension_product_is_not_consumption_evidence():
+    """政策性普惠产品+人口属性不构成消费力证据（提示词层约束，这里验证校验逻辑）。"""
+    score, _ = apply_affluence_policy(
+        60, ["标题提到“个人养老金”且正文说明“已存”"],
+        source_texts=["个人养老金已存，求推荐，30岁男性"],
+    )
+    # 该条是"标题提到…且正文说明…"的转述，无法逐字对应 → 不评分
+    assert score is None
