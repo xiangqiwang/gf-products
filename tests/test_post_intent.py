@@ -34,7 +34,8 @@ def _make_db(tmp_path) -> str:
         )
         """
     )
-    for uid, nick in (("u_share", "普通用户A"), ("u_buy", "普通用户B"), ("u_legacy", "普通用户C")):
+    for uid, nick in (("u_share", "普通用户A"), ("u_buy", "普通用户B"),
+                      ("u_rec", "张张鱼"), ("u_legacy", "普通用户C")):
         conn.execute(
             "INSERT INTO xhs_creator (user_id, nickname, desc, add_ts, last_modify_ts, "
             "is_insurance_sales, insurance_sales_reason, insurance_sales_source, "
@@ -64,6 +65,15 @@ def _notes():
             "nickname": "普通用户B",
             "title": "求推荐百万医疗险，父母有三高",
             "desc": "想给爸妈买，有三高，有没有专业人士推荐一下？",
+            "quality_tag": "normal",
+            "comments": "",
+        },
+        {
+            "note_id": "n_recommend",
+            "user_id": "u_rec",
+            "nickname": "张张鱼",
+            "title": "两次平安意外险踩坑记录",
+            "desc": "第一次摔跤门诊走了快1年半还没结束，好难，推荐大家可以买一个。",
             "quality_tag": "normal",
             "comments": "",
         },
@@ -101,6 +111,10 @@ async def test_intent_decides_real_voice(tmp_path):
         elif "求推荐百万医疗险" in user_txt:
             payload = {"author_goal": "为患三高的父母求推荐百万医疗险",
                        "intent": "明确求购", "category": "消费者求服务或提问", "insurance_type": "医疗险"}
+        elif "两次平安意外险踩坑记录" in user_txt:
+            # 已购分享但主动向他人推荐 -> 经验推荐，算真实线索
+            payload = {"author_goal": "分享理赔经历并推荐大家买意外险",
+                       "intent": "经验推荐", "category": "消费者求服务或提问", "insurance_type": "意外险"}
         else:
             # 兼容旧响应：模型没返回 intent
             payload = {"author_goal": "车险续保求推荐",
@@ -124,6 +138,9 @@ async def test_intent_decides_real_voice(tmp_path):
     # 明确求购 → 是线索
     assert by_id["n_buy"]["has_real_user_voice"] == 1
     assert by_id["n_buy"]["real_user_voice_location"] == "帖子"
+    # 经验推荐（已购+主动推荐）→ 是线索
+    assert by_id["n_recommend"]["has_real_user_voice"] == 1
+    assert by_id["n_recommend"]["real_user_voice_location"] == "帖子"
     # 旧格式（无 intent）回退 category 口径，行为不变
     assert by_id["n_legacy"]["has_real_user_voice"] == 1
 
