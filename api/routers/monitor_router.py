@@ -184,6 +184,38 @@ async def save_sales_keywords_config(request: SalesKeywordsConfigRequest):
     return res
 
 
+class ReviewActionRequest(BaseModel):
+    review_note: Optional[str] = ""
+
+
+@router.get("/review_queue")
+async def get_review_queue(status: str = "pending", limit: int = 200):
+    """门控误伤复核池列表"""
+    return await monitor_service.list_review_queue(status=status, limit=limit)
+
+
+@router.post("/review_queue/{note_id}/approve")
+async def approve_review_item(note_id: str, request: Optional[ReviewActionRequest] = None):
+    """复核通过：恢复作者为非销售，并重跑该帖打标"""
+    res = await monitor_service.review_note_action(
+        note_id, "approved", (request.review_note if request else "") or ""
+    )
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("msg", "操作失败"))
+    return res
+
+
+@router.post("/review_queue/{note_id}/reject")
+async def reject_review_item(note_id: str, request: Optional[ReviewActionRequest] = None):
+    """复核驳回：维持销售判定"""
+    res = await monitor_service.review_note_action(
+        note_id, "rejected", (request.review_note if request else "") or ""
+    )
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("msg", "操作失败"))
+    return res
+
+
 @router.get("/records")
 async def get_monitor_records(limit: int = 20):
     """获取监控巡检历史流水记录"""

@@ -1121,6 +1121,79 @@ def is_creator_insurance_cache_valid(
     return (current_ms - ts_val) < ttl
 
 
+# 强求购信号：命中即认为"作者可能是被误伤的真实买家"，进入人工复核池
+STRONG_BUYER_INTENT_SIGNALS: Tuple[str, ...] = (
+    "求推荐", "求介绍", "求链接", "求助", "怎么买", "如何买", "该买", "选哪",
+    "哪家好", "哪家便宜", "能不能买", "可以买吗", "想给", "给自己买", "给孩子买",
+    "给父母买", "求问", "蹲一个", "同求", "怎么选", "买哪个", "要不要买", "值不值",
+)
+
+
+def _match_strong_buyer_signal(*texts: Any) -> str:
+    """返回首个命中的强求购信号词，未命中返回空串。"""
+    joined = " ".join(str(t or "") for t in texts)
+    if not joined.strip():
+        return ""
+    for kw in STRONG_BUYER_INTENT_SIGNALS:
+        if kw in joined:
+            return kw
+    return ""
+
+
+def _record_review_candidate(
+    db_path: Any,
+    note: Dict[str, Any],
+    author_reason: str,
+    buyer_signal: str,
+) -> None:
+    """把疑似误伤笔记写入复核池（note_id 唯一，重复采集不重复入池）。"""
+    try:
+        conn = sqlite3.connect(str(db_path))
+        now_ms = int(time.time() * 1000)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS monitor_review_note (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                note_id VARCHAR(255) UNIQUE,
+                user_id VARCHAR(255) DEFAULT '',
+                nickname TEXT DEFAULT '',
+                title TEXT DEFAULT '',
+                desc TEXT DEFAULT '',
+                source_keyword TEXT DEFAULT '',
+                buyer_signal VARCHAR(64) DEFAULT '',
+                author_reason TEXT DEFAULT '',
+                status VARCHAR(16) DEFAULT 'pending',
+                review_note TEXT DEFAULT '',
+                detected_ts BIGINT DEFAULT 0,
+                reviewed_ts BIGINT DEFAULT 0
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO monitor_review_note
+                (note_id, user_id, nickname, title, desc, source_keyword,
+                 buyer_signal, author_reason, status, detected_ts)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+            """,
+            (
+                str(note.get("note_id") or ""),
+                str(note.get("user_id") or ""),
+                str(note.get("nickname") or ""),
+                str(note.get("title") or "")[:120],
+                str(note.get("desc") or "")[:500],
+                str(note.get("source_keyword") or ""),
+                str(buyer_signal or "")[:64],
+                str(author_reason or "")[:200],
+                now_ms,
+            ),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+
 def match_obvious_insurance_sales_profile(nickname: str = "", bio_desc: str = "") -> Tuple[bool, str]:
     """Zero-token deterministic rule for unmistakable insurance practitioners in nickname/bio.
 
@@ -2384,6 +2457,13 @@ class LocalOllamaTagger:
             post_is_marketing = True
             post_has_real_voice = False
             post_reason = f"博主为保险销售（{ins_reason}），主帖视为商业引流"
+            # 门控命中但内容像真实买家 -> 进复核池（默认仍丢弃，人工可一键还原）
+            if db_path:
+                signal = _match_strong_buyer_signal(title, desc)
+                if signal:
+                    await asyncio.to_thread(
+                        _record_review_candidate, db_path, note, ins_reason, signal
+                    )
         else:
             post_prompt = f"博主昵称：{nickname}\n标题：{title}\n正文：{desc or '无正文'}"
             if author_titles:

@@ -17,6 +17,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import tempfile
 import time
 from datetime import datetime, timedelta
@@ -360,6 +361,46 @@ def build_content_dispatch_targets(
     return targets
 
 
+_REVIEW_TABLE_ENSURED = False
+
+
+def _ensure_review_note_table() -> None:
+    """复核池表可能尚未随服务启动创建（老库升级），首次访问前兜底建表。"""
+    global _REVIEW_TABLE_ENSURED
+    if _REVIEW_TABLE_ENSURED:
+        return
+    try:
+        from config.db_config import sqlite_db_config
+
+        raw_db = sqlite_db_config.get("db_path")
+        if not raw_db:
+            return
+        conn = sqlite3.connect(str(raw_db))
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS monitor_review_note (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                note_id VARCHAR(255) UNIQUE,
+                user_id VARCHAR(255) DEFAULT '',
+                nickname TEXT DEFAULT '',
+                title TEXT DEFAULT '',
+                desc TEXT DEFAULT '',
+                source_keyword TEXT DEFAULT '',
+                buyer_signal VARCHAR(64) DEFAULT '',
+                author_reason TEXT DEFAULT '',
+                status VARCHAR(16) DEFAULT 'pending',
+                review_note TEXT DEFAULT '',
+                detected_ts BIGINT DEFAULT 0,
+                reviewed_ts BIGINT DEFAULT 0
+            )
+            """
+        )
+        conn.commit()
+        conn.close()
+        _REVIEW_TABLE_ENSURED = True
+    except Exception:
+        pass
+
 class MonitorService:
     def __init__(self):
         self._lock = asyncio.Lock()
@@ -597,6 +638,126 @@ class MonitorService:
             "updated_at": payload["updated_at"],
             "msg": f"已保存词表（硬特征 {len(hard_list)} 个，弱特征 {len(weak_list)} 个），运行中的监控会自动热加载",
         }
+
+
+
+    async def list_review_queue(self, status: str = "pending", limit: int = 200) -> Dict[str, Any]:
+        """门控误伤复核池：作者判销售但内容含强求购信号的笔记。"""
+        from database.models import MonitorReviewNote
+
+        _ensure_review_note_table()
+        stmt = select(MonitorReviewNote)
+        if status and status != "all":
+            stmt = stmt.where(MonitorReviewNote.status == status)
+        stmt = stmt.order_by(MonitorReviewNote.detected_ts.desc()).limit(int(limit or 200))
+        async with get_session() as session:
+            if not session:
+                return {"items": [], "total": 0}
+            rows = (await session.execute(stmt)).scalars().all()
+            items = [
+                {
+                    "note_id": r.note_id,
+                    "user_id": r.user_id or "",
+                    "nickname": r.nickname or "",
+                    "title": r.title or "",
+                    "desc": r.desc or "",
+                    "source_keyword": r.source_keyword or "",
+                    "buyer_signal": r.buyer_signal or "",
+                    "author_reason": r.author_reason or "",
+                    "status": r.status or "pending",
+                    "review_note": r.review_note or "",
+                    "detected_ts": int(r.detected_ts or 0),
+                    "reviewed_ts": int(r.reviewed_ts or 0),
+                }
+                for r in rows
+            ]
+        return {"items": items, "total": len(items)}
+
+    async def review_note_action(
+        self,
+        note_id: str,
+        action: str,
+        review_note: str = "",
+    ) -> Dict[str, Any]:
+        """复核操作：approve=恢复为非销售并重打标；rejected=维持销售判定。"""
+        from database.models import MonitorReviewNote, XhsNote
+
+        _ensure_review_note_table()
+        if action not in ("approved", "rejected"):
+            return {"success": False, "msg": f"未知操作: {action}"}
+        now_ms = int(time.time() * 1000)
+        async with get_session() as session:
+            if not session:
+                return {"success": False, "msg": "数据库不可用"}
+            row = (
+                await session.execute(
+                    select(MonitorReviewNote).where(MonitorReviewNote.note_id == str(note_id))
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                return {"success": False, "msg": "复核记录不存在"}
+
+            if action == "approved":
+                # 1) 覆盖作者判定为"非销售"（人工复核优先级最高）
+                if str(row.user_id or "").strip():
+                    await session.execute(
+                        update(XhsCreator)
+                        .where(XhsCreator.user_id == str(row.user_id))
+                        .values(
+                            is_insurance_sales=0,
+                            insurance_sales_reason="人工复核：疑似误伤，恢复为非销售",
+                            insurance_sales_source="manual_review",
+                            insurance_checked_ts=now_ms,
+                        )
+                    )
+                row.status = "approved"
+                row.review_note = str(review_note or "")[:300]
+                row.reviewed_ts = now_ms
+                await session.commit()
+                await crawler_manager.add_system_log(
+                    f"✅ [复核通过] {row.nickname or row.note_id}《{row.title or ''}》"
+                    f"已恢复为非销售，正在重新打标...",
+                    "info",
+                )
+                # 2) 对该笔记重跑一次主帖打标（强制清除旧时间戳），让 intent 口径重新判定
+                note_row = (
+                    await session.execute(select(XhsNote).where(XhsNote.note_id == str(note_id)))
+                ).scalar_one_or_none()
+                if note_row is not None:
+                    note_dict = {
+                        "note_id": note_row.note_id,
+                        "user_id": note_row.user_id or "",
+                        "nickname": note_row.nickname or "",
+                        "title": note_row.title or "",
+                        "desc": note_row.desc or "",
+                        "comments": note_row.comments or "",
+                        "quality_tag": note_row.quality_tag or "normal",
+                        "creator_is_insurance_sales": 0,
+                        "ai_tagged_ts": 0,  # 强制重打
+                        "is_pushed": int(note_row.is_pushed or 0),
+                    }
+                    try:
+                        await self._apply_ai_tagging_and_sort(
+                            [note_dict],
+                            crawler_is_busy=False,
+                            enable_post_tag=True,
+                            enable_insurance_sales_check=False,
+                        )
+                    except Exception as e:
+                        await crawler_manager.add_system_log(
+                            f"⚠️ [复核重打] {note_id} 重打标失败: {e}", "warning"
+                        )
+                return {"success": True, "msg": "已恢复为非销售并完成重新打标", "note_id": note_id}
+
+            row.status = "rejected"
+            row.review_note = str(review_note or "")[:300]
+            row.reviewed_ts = now_ms
+            await session.commit()
+            await crawler_manager.add_system_log(
+                f"❌ [复核驳回] {row.nickname or row.note_id}《{row.title or ''}》维持销售判定",
+                "info",
+            )
+            return {"success": True, "msg": "已维持销售判定", "note_id": note_id}
 
     async def save_receiver_config(
         self,
@@ -2762,19 +2923,6 @@ class MonitorService:
         )
         if not notes_to_tag:
             return sort_notes_by_real_user_voice(notes)
-
-        # 主题只基于“真实发声线索”，被归档/未判真/同行内容一律不参与归纳
-        theme_notes = [
-            n for n in notes
-            if is_real_user_voice_note(n) and (
-                str(n.get("title") or "").strip()
-                or str(n.get("desc") or "").strip()
-            )
-        ] or [
-            n for n in notes
-            if str(n.get("title") or "").strip() or str(n.get("desc") or "").strip()
-        ]
-        notes = theme_notes
 
         ai_model = (self.current_config.get("ai_model") or DEFAULT_AI_MODEL).strip() or DEFAULT_AI_MODEL
         ai_keep_alive = (self.current_config.get("ai_keep_alive") or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE

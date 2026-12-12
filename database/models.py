@@ -293,6 +293,23 @@ class XhsCreator(Base):
     affluence_source = Column(String(32), default='', comment='消费潜力判定来源: ai_homepage, ai_comment_only')
     affluence_checked_ts = Column(BigInteger, default=0, comment='消费潜力评估时间戳')
 
+class MonitorReviewNote(Base):
+    """门控误伤复核池：作者被判销售、但标题/正文含强求购信号的笔记。"""
+    __tablename__ = 'monitor_review_note'
+    id = Column(Integer, primary_key=True, comment='主键ID')
+    note_id = Column(String(255), unique=True, index=True, comment='笔记ID')
+    user_id = Column(String(255), default='', comment='作者ID')
+    nickname = Column(Text, default='', comment='作者昵称')
+    title = Column(Text, default='', comment='笔记标题')
+    desc = Column(Text, default='', comment='笔记正文摘要')
+    source_keyword = Column(Text, default='', comment='来源关键词')
+    buyer_signal = Column(String(64), default='', comment='命中的强求购信号词')
+    author_reason = Column(Text, default='', comment='作者判销售依据')
+    status = Column(String(16), default='pending', index=True, comment='复核状态: pending/approved/rejected')
+    review_note = Column(Text, default='', comment='复核备注')
+    detected_ts = Column(BigInteger, default=0, comment='进入复核池时间戳')
+    reviewed_ts = Column(BigInteger, default=0, comment='复核时间戳')
+
 class XhsNote(Base):
     __tablename__ = 'xhs_note'
     id = Column(Integer, primary_key=True, comment='主键ID')
