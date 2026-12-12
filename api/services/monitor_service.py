@@ -1241,6 +1241,9 @@ class MonitorService:
                 email_first_delay_minutes = 1
             raw_eval_batch = config_data.get("ai_eval_batch_size")
             ai_eval_batch_size = max(1, min(200, int(raw_eval_batch if raw_eval_batch is not None else 5)))
+            # 单轮 AI 校验条数预算：到量就停，剩余留到下一轮，时间窗口只作兜底
+            raw_tag_limit = config_data.get("ai_tag_batch_limit")
+            ai_tag_batch_limit = max(1, min(100, int(raw_tag_limit if raw_tag_limit is not None else 12)))
             raw_real_threshold = config_data.get("email_real_voice_threshold")
             email_real_voice_threshold = max(
                 1, min(100, int(raw_real_threshold if raw_real_threshold is not None else 3))
@@ -1344,6 +1347,7 @@ class MonitorService:
                 "email_first_delay_minutes": email_first_delay_minutes,
                 "email_interval_minutes": email_interval_minutes,
                 "ai_eval_batch_size": ai_eval_batch_size,
+                "ai_tag_batch_limit": ai_tag_batch_limit,
                 "email_real_voice_threshold": email_real_voice_threshold,
                 "email_max_wait_minutes": email_max_wait_minutes,
                 "count_window_start_ts": float(self._count_window_start_ts or 0.0),
@@ -1666,6 +1670,7 @@ class MonitorService:
             "email_first_delay_minutes",
             "email_interval_minutes",
             "ai_eval_batch_size",
+            "ai_tag_batch_limit",
             "email_real_voice_threshold",
             "email_max_wait_minutes",
             "sender_pool",
@@ -1760,6 +1765,7 @@ class MonitorService:
             1, int(extra.get("email_first_delay_minutes") or email_interval_minutes)
         )
         ai_eval_batch_size = max(1, min(200, int(extra.get("ai_eval_batch_size") or 5)))
+        ai_tag_batch_limit = max(1, min(100, int(extra.get("ai_tag_batch_limit") or 12)))
         email_real_voice_threshold = max(1, min(100, int(extra.get("email_real_voice_threshold") or 3)))
         email_max_wait_minutes = max(1, min(10080, int(extra.get("email_max_wait_minutes") or 10)))
 
@@ -1796,6 +1802,7 @@ class MonitorService:
             "email_first_delay_minutes": email_first_delay_minutes,
             "email_interval_minutes": email_interval_minutes,
             "ai_eval_batch_size": ai_eval_batch_size,
+            "ai_tag_batch_limit": ai_tag_batch_limit,
             "email_real_voice_threshold": email_real_voice_threshold,
             "email_max_wait_minutes": email_max_wait_minutes,
             "max_notes_count": int(extra.get("max_notes_count", 200) or 200),
@@ -2762,15 +2769,20 @@ class MonitorService:
         if not pending:
             return
 
-        self._creator_backfill_attempted_uids.update(n["user_id"] for n in pending)
+        tag_limit = self._ai_batch_limit()
+        batch = pending[:tag_limit]
+        deferred = pending[tag_limit:]
+        # 只给本轮真正处理的作者打 attempted 标记，剩余的下一轮还能再捞出来
+        self._creator_backfill_attempted_uids.update(n["user_id"] for n in batch)
+        defer_desc = f"，本轮预算 {len(batch)} 条，剩 {len(deferred)} 条作者留下轮" if deferred else ""
         await crawler_manager.add_system_log(
             f"🧾 [作者核查补位] 本轮结束后发现 {len(pending)} 条记录的作者仍为「未核查」，"
-            f"立即补跑作者判定（命中缓存/规则时零模型调用）...",
+            f"立即补跑作者判定（命中缓存/规则时零模型调用）{defer_desc}...",
             "info",
         )
         try:
             await self._apply_ai_tagging_and_sort(
-                pending,
+                batch,
                 crawler_is_busy=False,
                 enable_post_tag=False,
                 enable_insurance_sales_check=True,
@@ -2895,6 +2907,20 @@ class MonitorService:
                 await session.commit()
         except Exception as db_err:
             utils.logger.warning(f"[MonitorService] Persist AI tags to DB failed: {db_err}")
+
+    def _ai_batch_limit(self) -> int:
+        """单轮最多送多少条去跑本地模型（1~100），默认 12。
+
+        节奏由「条数预算」驱动而不是整轮时间上限：每轮只处理预算内的帖子，
+        剩余未打标的仍留在库里，下一轮继续，避免一次性长跑把 8GB 内存压到 Swap。
+        """
+        raw = self.current_config.get("ai_tag_batch_limit")
+        if raw is None or raw == "":
+            return 12
+        try:
+            return max(1, min(100, int(raw)))
+        except (TypeError, ValueError):
+            return 12
 
     async def _apply_ai_tagging_and_sort(
         self,
@@ -3472,22 +3498,27 @@ class MonitorService:
                 or (deadline_reached and len(unevaluated_notes) > 0)
             )
             if should_run_ai:
+                # 单轮条数预算：本轮只处理前 limit 条，其余保持未校验留到下一轮
+                tag_limit = self._ai_batch_limit()
+                to_eval = unevaluated_notes[:tag_limit]
+                deferred = unevaluated_notes[tag_limit:]
                 trigger_desc = (
                     f"达到最长等待 {max_wait_minutes} 分钟清仓校验({len(unevaluated_notes)} 条)"
                     if (deadline_reached and len(unevaluated_notes) < eval_batch_size)
                     else f"累计满 {eval_batch_size} 条待校验新帖(实有 {len(unevaluated_notes)} 条)"
                 )
+                defer_desc = f"，本轮预算 {len(to_eval)} 条，剩 {len(deferred)} 条留下轮" if deferred else ""
                 await crawler_manager.add_system_log(
-                    f"🤖 [定量触发AI校验] {trigger_desc}，调用本地模型判定真实信息...",
+                    f"🤖 [定量触发AI校验] {trigger_desc}{defer_desc}，调用本地模型判定真实信息...",
                     "info",
                 )
-                for n in unevaluated_notes:
+                for n in to_eval:
                     nid = str(n.get("note_id") or "")
                     if nid:
                         self._ai_eval_attempted_ids.add(nid)
                 try:
-                    unevaluated_notes = await self._apply_ai_tagging_and_sort(
-                        unevaluated_notes,
+                    to_eval = await self._apply_ai_tagging_and_sort(
+                        to_eval,
                         crawler_is_busy=crawler_is_busy,
                         enable_post_tag=enable_ai_tag,
                         enable_insurance_sales_check=enable_ins_check,
@@ -3495,8 +3526,8 @@ class MonitorService:
                 except Exception as ai_err:
                     utils.logger.warning(f"[MonitorService] Count-mode AI tagging failed: {ai_err}")
 
-                evaluated_notes.extend(unevaluated_notes)
-                unevaluated_notes = []
+                evaluated_notes.extend(to_eval)
+                unevaluated_notes = deferred
 
             if only_send_real_voice and evaluated_notes:
                 newly_non_real = [

@@ -431,6 +431,55 @@ COMM_JSON_SCHEMA: Dict[str, Any] = {
 INSURANCE_CACHE_TTL_SALES_MS = 5 * 24 * 3600 * 1000
 INSURANCE_CACHE_TTL_NON_SALES_MS = 2 * 24 * 3600 * 1000
 
+# 8GB 统一内存的启动前保护阈值：低于 LOW 且模型常驻时先卸载，恢复到 RESUME 才开跑
+MEMORY_PRECHECK_MIN_MB = 500.0
+MEMORY_PRECHECK_RESUME_MB = 800.0
+
+# 进程内作者判定缓存：同一轮/相邻轮次遇到同一作者时零模型调用。
+# 键含昵称+简介+作品指纹，避免主页素材变化后仍命中旧结论。
+_CREATOR_VERDICT_CACHE: Dict[str, Tuple[int, Dict[str, Any]]] = {}
+_CREATOR_VERDICT_CACHE_MAX = 500
+
+
+def _creator_verdict_cache_key(
+    user_id: str, nickname: str, bio_desc: str, recent_titles: List[str]
+) -> str:
+    import hashlib
+
+    fp = "|".join(
+        [
+            str(user_id or ""),
+            str(nickname or "")[:40],
+            str(bio_desc or "")[:120],
+            ",".join(str(t or "")[:24] for t in (recent_titles or [])[:8]),
+        ]
+    )
+    return hashlib.sha1(fp.encode("utf-8")).hexdigest()
+
+
+def _cache_creator_verdict(key: str, verdict: Dict[str, Any]) -> None:
+    if not key:
+        return
+    if len(_CREATOR_VERDICT_CACHE) > _CREATOR_VERDICT_CACHE_MAX:
+        _CREATOR_VERDICT_CACHE.clear()
+    _CREATOR_VERDICT_CACHE[key] = (int(time.time() * 1000), dict(verdict))
+
+
+def _get_cached_creator_verdict(key: str, now_ms: int) -> Optional[Dict[str, Any]]:
+    hit = _CREATOR_VERDICT_CACHE.get(key)
+    if not hit:
+        return None
+    ts, verdict = hit
+    ttl = (
+        INSURANCE_CACHE_TTL_SALES_MS
+        if int(verdict.get("is_insurance_sales", 0)) == 1
+        else INSURANCE_CACHE_TTL_NON_SALES_MS
+    )
+    if now_ms - ts < ttl:
+        return dict(verdict)
+    _CREATOR_VERDICT_CACHE.pop(key, None)
+    return None
+
 # 消费潜力：保守评分（宁可把有钱人判成普通人，也不把普通人判成有钱人）
 AFFLUENCE_CACHE_TTL_MS = 90 * 24 * 3600 * 1000
 AFFLUENCE_SCORE_ANCHORS: Tuple[int, ...] = (0, 20, 40, 60, 80, 100)
@@ -2818,6 +2867,24 @@ async def tag_notes_batch_serially(
     if not notes or (not enable_post_tag and not enable_insurance_sales_check):
         return summary
 
+    # 幂等：同一批次内重复出现的帖子只保留第一条，避免重复模型调用与结果互相覆盖
+    seen_note_ids: set = set()
+    uniq_notes: List[Dict[str, Any]] = []
+    for _n in notes:
+        _nid = str((_n or {}).get("note_id") or "")
+        if _nid:
+            if _nid in seen_note_ids:
+                continue
+            seen_note_ids.add(_nid)
+        uniq_notes.append(_n)
+    if len(uniq_notes) != len(notes):
+        await asyncio.to_thread(
+            utils.logger.info,
+            f"[AI打标] 本批去重 {len(notes) - len(uniq_notes)} 条重复 note_id",
+        )
+    notes = uniq_notes
+    summary["total"] = len(notes)
+
     tagger = LocalOllamaTagger(model=model, base_url=base_url, keep_alive=keep_alive)
 
     async def _unload_ollama_model() -> None:
@@ -2878,6 +2945,23 @@ async def tag_notes_batch_serially(
 
     async with _GLOBAL_AI_LOCK:
         before_snap = await asyncio.to_thread(get_system_resource_snapshot)
+        # 前置内存保护：8GB 机器上如果模型仍常驻且可用内存已经很低，先卸载降温再开跑，
+        # 否则整批推理都会跑在 Swap 抖动里（既慢又触发中途熔断）。
+        _avail = float(before_snap.get("available_ram_mb") or 9999.0)
+        _rss = float(before_snap.get("ollama_rss_mb") or 0.0)
+        if _avail < MEMORY_PRECHECK_MIN_MB and _rss > 0:
+            await _emit(
+                f"🧹 [内存前置保护] 开跑前可用内存仅 {_avail:.0f}MB 且 Ollama 占用 {_rss:.0f}MB，"
+                f"先卸载模型降温...",
+                "warning",
+            )
+            await _unload_ollama_model()
+            for _ in range(4):
+                await asyncio.sleep(1.5)
+                recheck = await asyncio.to_thread(get_system_resource_snapshot)
+                if float(recheck.get("available_ram_mb") or 0.0) >= MEMORY_PRECHECK_RESUME_MB:
+                    break
+            before_snap = await asyncio.to_thread(get_system_resource_snapshot)
         summary["before_snapshot"] = before_snap
         mode_tags = []
         if enable_insurance_sales_check:
@@ -2902,6 +2986,7 @@ async def tag_notes_batch_serially(
                 # Phase 1: Deduplicated creator insurance-sales classification
                 if enable_insurance_sales_check:
                     creator_cache: Dict[str, Dict[str, Any]] = {}
+                    verdict_keys: Dict[str, str] = {}
                     pending_uids: Dict[str, Dict[str, Any]] = {}
                     for note in notes:
                         if aborted_by_guard:
@@ -2928,6 +3013,21 @@ async def tag_notes_batch_serially(
                             bio_desc = (db_prof.get("desc") or "").strip()
                         if not recent_titles:
                             recent_titles = db_prof.get("recent_note_titles") or []
+
+                        verdict_keys[uid] = _creator_verdict_cache_key(
+                            uid, nickname, bio_desc, list(recent_titles or [])
+                        )
+
+                        # 1a-0. 进程内画像缓存：同批/相邻批次同一作者直接复用，零模型调用
+                        mem_verdict = _get_cached_creator_verdict(verdict_keys[uid], now_ms)
+                        if mem_verdict is not None:
+                            creator_cache[uid] = mem_verdict
+                            await _emit(
+                                f"♻️ [作者画像缓存] {nickname or uid} => "
+                                f"保险销售:{format_insurance_sales_label(mem_verdict.get('is_insurance_sales'))} (命中进程内缓存)",
+                                "info",
+                            )
+                            continue
 
                         # 1a. Reuse pre-tagged or valid TTL DB cache (0 LLM calls)
                         if pre_flag in (0, 1) and pre_reason:
@@ -3059,6 +3159,10 @@ async def tag_notes_batch_serially(
                                 "nickname": nickname,
                                 "reason": "主页简介与作品列表均未采集，待补抓后由本地模型判定",
                             }
+
+                    # 把本批结论写入进程内缓存，供后续批次幂等复用（无数据库时也生效）
+                    for _uid, _v in creator_cache.items():
+                        _cache_creator_verdict(verdict_keys.get(_uid, ""), _v)
 
                     summary["creator_results"] = creator_cache
                     summary["creator_pending"] = list(pending_uids.values())
