@@ -1088,6 +1088,63 @@
                         </div>
                     </div>
                 </div>
+
+                <!-- 保险销售识别词表 -->
+                <div class="card" style="padding: 20px; margin-top: 20px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 8px;">
+                        <h3 style="margin: 0; font-size: 1rem; color: #1e293b;">🛡️ 保险销售识别词表</h3>
+                        <div style="display: flex; gap: 8px; align-items: center;">
+                            <span class="badge" style="background: #f1f5f9; color: #475569;" id="sales-kw-path-badge">未加载</span>
+                            <button class="btn btn-secondary-outline btn-sm" id="btn-refresh-sales-kw" style="font-size: 0.8rem; padding: 4px 10px;">刷新</button>
+                            <button class="btn btn-primary btn-sm" id="btn-save-sales-kw" style="font-size: 0.8rem; padding: 4px 12px;">保存词表</button>
+                        </div>
+                    </div>
+                    <p style="margin: 0 0 14px 0; font-size: 0.82rem; color: #64748b; line-height: 1.5;">
+                        命中「硬特征词」直接判定为保险从业者（零 token，无需模型）；命中「弱特征词」仅作为疑似线索交给模型裁决（降低误杀）。
+                        每行一个词，或用中英文逗号分隔；保存后运行中的监控按文件修改时间自动热加载，无需重启。
+                    </p>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+                        <div>
+                            <label style="display: block; font-size: 0.85rem; font-weight: 600; color: #b91c1c; margin-bottom: 6px;">
+                                硬特征词（直判销售）· <span id="hard-kw-count">0</span>
+                            </label>
+                            <textarea id="monitor-hard-keywords" rows="9" style="width: 100%; box-sizing: border-box; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.82rem; line-height: 1.5; padding: 8px 10px; border: 1px solid #e2e8f0; border-radius: 6px; resize: vertical;"></textarea>
+                        </div>
+                        <div>
+                            <label style="display: block; font-size: 0.85rem; font-weight: 600; color: #b45309; margin-bottom: 6px;">
+                                弱特征词（交模型裁决）· <span id="weak-kw-count">0</span>
+                            </label>
+                            <textarea id="monitor-weak-keywords" rows="9" style="width: 100%; box-sizing: border-box; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.82rem; line-height: 1.5; padding: 8px 10px; border: 1px solid #e2e8f0; border-radius: 6px; resize: vertical;"></textarea>
+                        </div>
+                    </div>
+                    <div id="monitor-sales-kw-status" style="margin-top: 12px; display: none;"></div>
+                </div>
+
+                <!-- 门控误伤复核池 -->
+                <div class="card" style="padding: 20px; margin-top: 20px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 8px;">
+                        <div style="display: flex; align-items: center; gap: 10px;">
+                            <h3 style="margin: 0; font-size: 1rem; color: #1e293b;">🔍 门控误伤复核池</h3>
+                            <span class="badge" style="background: #fef2f2; color: #b91c1c;" id="review-queue-count">0 条待处理</span>
+                        </div>
+                        <div style="display: flex; gap: 8px; align-items: center;">
+                            <select id="review-filter-status" style="font-size: 0.82rem; padding: 4px 8px; border: 1px solid #e2e8f0; border-radius: 6px; background: #fff;">
+                                <option value="pending" selected>待处理</option>
+                                <option value="approved">已通过</option>
+                                <option value="rejected">已驳回</option>
+                                <option value="all">全部</option>
+                            </select>
+                            <button class="btn btn-secondary-outline btn-sm" id="btn-refresh-review-queue" style="font-size: 0.8rem; padding: 4px 10px;">刷新</button>
+                        </div>
+                    </div>
+                    <p style="margin: 0 0 12px 0; font-size: 0.82rem; color: #64748b; line-height: 1.5;">
+                        作者被判为保险销售、但标题/正文含强求购信号（如「求推荐」「怎么买」「求链接」）的笔记会进入此池，默认仍按销售处理、不进邮件；
+                        人工确认是真实客户后可一键「通过」，系统会把该作者恢复为非销售并重跑该帖打标。
+                    </p>
+                    <div id="review-queue-list" style="display: flex; flex-direction: column; gap: 10px; max-height: 520px; overflow-y: auto;">
+                        <div style="text-align: center; color: #94a3b8; padding: 30px 0;">加载中...</div>
+                    </div>
+                </div>
             </section>
         </main>
     </div>

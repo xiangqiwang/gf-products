@@ -3405,6 +3405,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (monitorNav) {
         monitorNav.addEventListener('click', () => {
             pollMonitorStatus();
+            loadSalesKeywordsConfig();
+            loadReviewQueue();
         });
     }
 
@@ -3415,4 +3417,227 @@ document.addEventListener('DOMContentLoaded', () => {
             pollMonitorStatus();
         }
     }, 5000);
+
+    // ==================== 保险销售识别词表 ====================
+    const hardKwEl = document.getElementById('monitor-hard-keywords');
+    const weakKwEl = document.getElementById('monitor-weak-keywords');
+    const salesKwStatusEl = document.getElementById('monitor-sales-kw-status');
+    const salesKwPathBadgeEl = document.getElementById('sales-kw-path-badge');
+    const hardKwCountEl = document.getElementById('hard-kw-count');
+    const weakKwCountEl = document.getElementById('weak-kw-count');
+    const btnSaveSalesKw = document.getElementById('btn-save-sales-kw');
+    const btnRefreshSalesKw = document.getElementById('btn-refresh-sales-kw');
+
+    function showSalesKwStatus(type, text) {
+        if (!salesKwStatusEl) return;
+        const palette = {
+            ok: { bg: '#f0fdf4', border: '#bbf7d0', color: '#15803d' },
+            warn: { bg: '#fffbeb', border: '#fde68a', color: '#b45309' },
+            error: { bg: '#fef2f2', border: '#fecaca', color: '#b91c1c' },
+            info: { bg: '#eff6ff', border: '#bfdbfe', color: '#1d4ed8' },
+        };
+        const p = palette[type] || palette.info;
+        salesKwStatusEl.style.display = 'block';
+        salesKwStatusEl.innerHTML = `<div style="padding: 8px 12px; border-radius: 6px; background: ${p.bg}; border: 1px solid ${p.border}; color: ${p.color}; font-weight: 600; font-size: 0.85rem;">${escapeHtml(text)}</div>`;
+    }
+
+    function splitKeywordInput(raw) {
+        return String(raw || '')
+            .split(/[,，\n\r]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+    }
+
+    function updateKwCounts() {
+        const hardN = splitKeywordInput(hardKwEl ? hardKwEl.value : '').length;
+        const weakN = splitKeywordInput(weakKwEl ? weakKwEl.value : '').length;
+        if (hardKwCountEl) hardKwCountEl.textContent = String(hardN);
+        if (weakKwCountEl) weakKwCountEl.textContent = String(weakN);
+    }
+
+    async function loadSalesKeywordsConfig(showFeedback = false) {
+        try {
+            const resp = await fetch('/api/monitor/sales_keywords_config');
+            const data = await resp.json();
+            if (!resp.ok || !data) throw new Error('bad response');
+            if (hardKwEl && Array.isArray(data.hard_keywords)) hardKwEl.value = data.hard_keywords.join('\n');
+            if (weakKwEl && Array.isArray(data.weak_keywords)) weakKwEl.value = data.weak_keywords.join('\n');
+            updateKwCounts();
+            if (salesKwPathBadgeEl) {
+                const fname = data.config_filename || 'insurance_sales_keywords.json';
+                const updated = data.updated_at ? ` · ${data.updated_at}` : '';
+                salesKwPathBadgeEl.textContent = `${fname}${updated}`;
+                if (data.config_file) salesKwPathBadgeEl.title = data.config_file;
+            }
+            if (showFeedback) showSalesKwStatus('ok', '✅ 已重新加载词表');
+        } catch (err) {
+            if (showFeedback) showSalesKwStatus('error', `❌ 加载词表失败：${err.message || '网络错误'}`);
+        }
+    }
+
+    async function saveSalesKeywordsConfig() {
+        if (!btnSaveSalesKw) return;
+        btnSaveSalesKw.disabled = true;
+        const prevText = btnSaveSalesKw.textContent;
+        btnSaveSalesKw.textContent = '⏳ 保存中...';
+        try {
+            const resp = await fetch('/api/monitor/sales_keywords_config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    hard_keywords: splitKeywordInput(hardKwEl ? hardKwEl.value : ''),
+                    weak_keywords: splitKeywordInput(weakKwEl ? weakKwEl.value : ''),
+                }),
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (resp.ok && data && data.success) {
+                showSalesKwStatus('ok', `✅ ${data.msg || '词表已保存'}（${data.updated_at || ''}）`);
+                if (hardKwEl) hardKwEl.value = (data.hard_keywords || []).join('\n');
+                if (weakKwEl) weakKwEl.value = (data.weak_keywords || []).join('\n');
+                updateKwCounts();
+                if (salesKwPathBadgeEl && data.updated_at) {
+                    salesKwPathBadgeEl.textContent = `${data.config_filename || 'insurance_sales_keywords.json'} · ${data.updated_at}`;
+                }
+            } else {
+                showSalesKwStatus('error', `❌ 保存失败：${(data && (data.detail || data.msg)) || '未知错误'}`);
+            }
+        } catch (err) {
+            showSalesKwStatus('error', `❌ 保存请求异常：${err.message || '网络错误'}`);
+        } finally {
+            btnSaveSalesKw.disabled = false;
+            btnSaveSalesKw.textContent = prevText;
+        }
+    }
+
+    if (btnSaveSalesKw) btnSaveSalesKw.addEventListener('click', saveSalesKeywordsConfig);
+    if (btnRefreshSalesKw) {
+        btnRefreshSalesKw.addEventListener('click', () => loadSalesKeywordsConfig(true));
+    }
+    if (hardKwEl) hardKwEl.addEventListener('input', updateKwCounts);
+    if (weakKwEl) weakKwEl.addEventListener('input', updateKwCounts);
+
+    // ==================== 门控误伤复核池 ====================
+    const reviewQueueListEl = document.getElementById('review-queue-list');
+    const reviewQueueCountEl = document.getElementById('review-queue-count');
+    const reviewFilterStatusEl = document.getElementById('review-filter-status');
+    const btnRefreshReviewQueue = document.getElementById('btn-refresh-review-queue');
+    let reviewItemsCache = [];
+
+    function fmtTs(ms) {
+        const n = Number(ms || 0);
+        if (!n) return '-';
+        const d = new Date(n);
+        const pad = (x) => String(x).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
+    function reviewStatusMeta(status) {
+        if (status === 'approved') return { text: '已通过', bg: '#f0fdf4', color: '#15803d', border: '#bbf7d0' };
+        if (status === 'rejected') return { text: '已驳回', bg: '#fef2f2', color: '#b91c1c', border: '#fecaca' };
+        return { text: '待处理', bg: '#fffbeb', color: '#b45309', border: '#fde68a' };
+    }
+
+    function renderReviewItem(item) {
+        const meta = reviewStatusMeta(item.status);
+        const signal = item.buyer_signal ? `<span class="badge" style="background:#fef2f2;color:#b91c1c;">求购信号：${escapeHtml(item.buyer_signal)}</span>` : '';
+        const kw = item.source_keyword ? `<span class="badge" style="background:#f1f5f9;color:#475569;">命中词：${escapeHtml(item.source_keyword)}</span>` : '';
+        const pending = item.status === 'pending';
+        const actionRow = pending
+            ? `<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center;">
+                 <input type="text" class="review-note-input" placeholder="复核备注（可选）" style="flex:1;min-width:160px;font-size:0.8rem;padding:5px 8px;border:1px solid #e2e8f0;border-radius:6px;" />
+                 <button class="btn btn-primary btn-sm review-approve-btn" style="font-size:0.8rem;padding:4px 12px;">✔ 通过（恢复非销售并重打标）</button>
+                 <button class="btn btn-secondary-outline btn-sm review-reject-btn" style="font-size:0.8rem;padding:4px 12px;">✖ 驳回</button>
+               </div>`
+            : `<div style="margin-top:8px;font-size:0.8rem;color:#64748b;">复核时间：${fmtTs(item.reviewed_ts)}${item.review_note ? ` · 备注：${escapeHtml(item.review_note)}` : ''}</div>`;
+        return `<div class="review-item" data-note-id="${escapeHtml(item.note_id)}" style="border:1px solid #e2e8f0;border-radius:8px;padding:12px;background:#fff;">
+            <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
+                <div style="font-weight:600;font-size:0.9rem;color:#1e293b;line-height:1.4;">${escapeHtml(item.title || '(无标题)')}</div>
+                <span class="badge" style="background:${meta.bg};color:${meta.color};border:1px solid ${meta.border};white-space:nowrap;">${meta.text}</span>
+            </div>
+            <div style="margin-top:6px;font-size:0.8rem;color:#64748b;">作者：${escapeHtml(item.nickname || item.user_id || '-')} · 发现：${fmtTs(item.detected_ts)}</div>
+            ${item.desc ? `<div style="margin-top:6px;font-size:0.82rem;color:#475569;line-height:1.5;max-height:90px;overflow-y:auto;">${escapeHtml(item.desc)}</div>` : ''}
+            <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">${signal}${kw}</div>
+            ${item.author_reason ? `<div style="margin-top:6px;font-size:0.78rem;color:#94a3b8;">判定依据：${escapeHtml(item.author_reason)}</div>` : ''}
+            ${actionRow}
+        </div>`;
+    }
+
+    function renderReviewQueue(items) {
+        if (!reviewQueueListEl) return;
+        if (!Array.isArray(items) || items.length === 0) {
+            reviewQueueListEl.innerHTML = '<div style="text-align:center;color:#94a3b8;padding:30px 0;">暂无记录</div>';
+        } else {
+            reviewQueueListEl.innerHTML = items.map(renderReviewItem).join('');
+        }
+        const pendingN = items.filter((it) => it.status === 'pending').length;
+        if (reviewQueueCountEl) reviewQueueCountEl.textContent = `${pendingN} 条待处理`;
+    }
+
+    async function loadReviewQueue(showFeedback = false) {
+        const status = (reviewFilterStatusEl && reviewFilterStatusEl.value) || 'pending';
+        try {
+            const resp = await fetch(`/api/monitor/review_queue?status=${encodeURIComponent(status)}&limit=200`);
+            const data = await resp.json();
+            if (!resp.ok || !data) throw new Error('bad response');
+            reviewItemsCache = Array.isArray(data.items) ? data.items : [];
+            renderReviewQueue(reviewItemsCache);
+            if (showFeedback) {
+                // 轻提示即可，不打断列表
+                if (reviewQueueCountEl) reviewQueueCountEl.textContent = `${reviewItemsCache.filter((it) => it.status === 'pending').length} 条待处理`;
+            }
+        } catch (err) {
+            if (reviewQueueListEl) {
+                reviewQueueListEl.innerHTML = `<div style="text-align:center;color:#b91c1c;padding:30px 0;">加载失败：${escapeHtml(err.message || '网络错误')}</div>`;
+            }
+        }
+    }
+
+    async function reviewItemAction(noteId, action) {
+        const itemEl = reviewQueueListEl && reviewQueueListEl.querySelector(`.review-item[data-note-id="${CSS.escape(noteId)}"]`);
+        const noteInput = itemEl && itemEl.querySelector('.review-note-input');
+        const payload = JSON.stringify({ review_note: ((noteInput && noteInput.value) || '').trim() });
+        const btns = itemEl ? Array.from(itemEl.querySelectorAll('button')) : [];
+        btns.forEach((b) => { b.disabled = true; });
+        try {
+            const resp = await fetch(`/api/monitor/review_queue/${encodeURIComponent(noteId)}/${action}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: payload,
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || !(data && data.success)) {
+                throw new Error((data && (data.detail || data.msg)) || `HTTP ${resp.status}`);
+            }
+            // 直接从列表移除，避免状态筛选下的残留
+            reviewItemsCache = reviewItemsCache.filter((it) => it.note_id !== noteId);
+            renderReviewQueue(reviewItemsCache);
+            if (reviewQueueListEl && !itemEl) await loadReviewQueue(false);
+        } catch (err) {
+            alert(`操作失败：${err.message || '网络错误'}`);
+        } finally {
+            btns.forEach((b) => { b.disabled = false; });
+        }
+    }
+
+    if (reviewQueueListEl) {
+        reviewQueueListEl.addEventListener('click', (ev) => {
+            const approveBtn = ev.target.closest('.review-approve-btn');
+            const rejectBtn = ev.target.closest('.review-reject-btn');
+            if (!approveBtn && !rejectBtn) return;
+            const itemEl = ev.target.closest('.review-item');
+            const noteId = itemEl && itemEl.getAttribute('data-note-id');
+            if (!noteId) return;
+            reviewItemAction(noteId, approveBtn ? 'approve' : 'reject');
+        });
+    }
+    if (btnRefreshReviewQueue) {
+        btnRefreshReviewQueue.addEventListener('click', () => loadReviewQueue(true));
+    }
+    if (reviewFilterStatusEl) {
+        reviewFilterStatusEl.addEventListener('change', () => loadReviewQueue(false));
+    }
+
+    // 首屏进入监控页时拉取一次
+    loadSalesKeywordsConfig(false);
+    loadReviewQueue(false);
 });
