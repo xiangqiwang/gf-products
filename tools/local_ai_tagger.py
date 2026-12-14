@@ -58,14 +58,16 @@ DEFAULT_AI_REASONING_EFFORT = os.getenv("AI_REASONING_EFFORT", "low").strip().lo
 # NVIDIA NIM 托管 API（OpenAI 兼容），远程模式下 base_url 留空时的默认地址
 NVIDIA_NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
-# 远程可选模型（NVIDIA NIM，2026-12-14 实测）
-# 注：moonshotai/kimi-k2.6（2026-11-15 EOL）与 z-ai/glm-5.3（2026-10-28 EOL）已下线，调用返回 410 Gone，
-#     分别由 moonshotai/kimi-k3.1-pro 与 z-ai/glm-5.3-flash 承接。
+# 远程固定模型（用户指定的 NVIDIA NIM 6 个模型）
+# 注：moonshotai/kimi-k2.6（2026-11-15 EOL）与 z-ai/glm-5.3（2026-10-28 EOL）已下线，调用会返回 410，
+#     保留在列表中供用户选择，实际调用时建议用后继版本。
 REMOTE_AI_MODELS: List[Dict[str, Any]] = [
-    {"name": "z-ai/glm-5.3-flash", "label": "glm-5.3-flash (1M · 快 · 支持图像) · 推荐", "mem_hint": "云端"},
-    {"name": "minimaxai/minimax-m3.1-flash", "label": "minimax-m3.1-flash (262K · 快)", "mem_hint": "云端"},
-    {"name": "nvidia/nemotron-3-ultra-550b-a55b", "label": "nemotron-3-ultra-550b (1M · 支持推理)", "mem_hint": "云端"},
-    {"name": "moonshotai/kimi-k3.1-pro", "label": "kimi-k3.1-pro (高峰期限流)", "mem_hint": "云端"},
+    {"name": "moonshotai/kimi-k2.6", "label": "kimi-k2.6 (262K · 多模态 · 推理) · EOL 2026-11", "mem_hint": "云端"},
+    {"name": "z-ai/glm-5.3", "label": "glm-5.3 (1M · 推理) · EOL 2026-10", "mem_hint": "云端"},
+    {"name": "z-ai/glm-5.3-flash", "label": "glm-5.3-flash (1M · 快 · 多模态 · 推理) · 推荐", "mem_hint": "云端"},
+    {"name": "minimaxai/minimax-m3.1-flash", "label": "minimax-m3.1-flash (262K · 快 · 多模态 · 推理)", "mem_hint": "云端"},
+    {"name": "nvidia/nemotron-3-ultra-550b-a55b", "label": "nemotron-3-ultra-550b (1M · 推理)", "mem_hint": "云端"},
+    {"name": "moonshotai/kimi-k3.1-pro", "label": "kimi-k3.1-pro (多模态 · 推理) · kimi-k2.6 后继", "mem_hint": "云端"},
 ]
 
 
@@ -172,48 +174,28 @@ async def list_available_ai_models(
 
 
 async def _list_remote_ai_models(base_url: str, api_key: str = "") -> Dict[str, Any]:
-    """远程 OpenAI 兼容服务：内置清单 + ``/models`` 实际返回合并。"""
+    """远程 OpenAI 兼容服务：仅返回用户指定的 6 个固定模型。"""
     key = (api_key or DEFAULT_AI_API_KEY).strip()
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     reachable = False
-    served: List[str] = []
     try:
         async with httpx.AsyncClient(timeout=6.0) as client:
             resp = await client.get(f"{base_url}/models", headers=headers)
             if resp.status_code == 200:
                 reachable = True
-                payload = resp.json() or {}
-                for m in payload.get("data") or payload.get("models") or []:
-                    mid = str((m or {}).get("id") or (m or {}).get("name") or "").strip()
-                    if mid and mid not in served:
-                        served.append(mid)
     except Exception as exc:
         utils.logger.warning(f"[AI打标] 远程模型列表获取失败: {exc}")
 
     models_out: List[Dict[str, Any]] = []
-    seen: set[str] = set()
-    for preset in REMOTE_AI_MODELS:
-        name = preset["name"]
-        seen.add(name)
+    for i, preset in enumerate(REMOTE_AI_MODELS):
         models_out.append({
-            "name": name,
+            "name": preset["name"],
             "label": preset["label"],
             "mem_hint": preset["mem_hint"],
-            "is_default": name == REMOTE_AI_MODELS[0]["name"],
-            "installed": (name in served) if reachable else True,
+            "is_default": i == 0,
+            "installed": True,  # 远程模型无需本地安装，视为始终可用
             "source": "remote-preset",
         })
-    for mid in served:
-        if mid not in seen:
-            seen.add(mid)
-            models_out.append({
-                "name": mid,
-                "label": f"{mid} (服务端可用)",
-                "mem_hint": "云端",
-                "is_default": False,
-                "installed": True,
-                "source": "remote",
-            })
 
     return {
         "default_model": REMOTE_AI_MODELS[0]["name"],
