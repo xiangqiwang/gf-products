@@ -14,8 +14,22 @@ echo "========================================"
 # Check for uv
 if ! command -v uv &> /dev/null
 then
+    # 兜底：脚本不应依赖用户 shell 的 PATH 配置，依次探测常见安装位置
+    for _cand in "$HOME/.local/bin/uv" "/opt/homebrew/bin/uv" "/usr/local/bin/uv" "/usr/bin/uv"
+    do
+        if [ -x "$_cand" ]; then
+            export PATH="$(dirname "$_cand"):$PATH"
+            echo "ℹ️  uv 未在 PATH 中，已自动使用: $_cand"
+            break
+        fi
+    done
+fi
+
+if ! command -v uv &> /dev/null
+then
     echo "❌ Error: 'uv' is not installed."
     echo "Please install it via: curl -LsSf https://astral.sh/uv/install.sh | sh"
+    echo "或: python3 -m pip install --user uv"
     exit 1
 fi
 
