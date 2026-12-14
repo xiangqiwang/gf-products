@@ -1102,20 +1102,25 @@ def render_monitor_new_notes_html(
         author_raw = n.get("nickname") or "匿名用户"
         ip_loc_raw = n.get("ip_location") or "未知"
         liked_raw = str(n.get("liked_count") or "0")
-        comments_cnt_raw = str(n.get("comment_count") or "0")
+        comments_cnt_raw = str(n.get("comment_count") or n.get("comments_count") or "0")
+        share_cnt_raw = str(n.get("share_count") or n.get("shared_count") or "0")
+        collect_cnt_raw = str(n.get("collected_count") or "0")
         url_raw = n.get("note_url") or "#"
         kw_raw = n.get("source_keyword") or keyword
         _, post_time_str = _parse_ts_ms_and_str(n.get("create_time") or n.get("time"))
 
         title = html.escape(str(title_raw))
         desc = html.escape(str(desc_raw)).replace("\n", "<br>")
-        desc_preview_raw, desc_tail_raw, desc_collapsed = _body_preview(desc_raw, max_lines=5)
+        # 主帖放宽到 10 行再折叠，减少正常篇幅正文被折叠的概率
+        desc_preview_raw, desc_tail_raw, desc_collapsed = _body_preview(desc_raw, max_lines=10)
         desc_preview = html.escape(desc_preview_raw).replace("\n", "<br>")
         desc_tail = html.escape(desc_tail_raw).replace("\n", "<br>")
         author = html.escape(str(author_raw))
         ip_loc = html.escape(str(ip_loc_raw))
         liked = html.escape(liked_raw)
         comments_cnt = html.escape(comments_cnt_raw)
+        share_cnt = html.escape(share_cnt_raw)
+        collect_cnt = html.escape(collect_cnt_raw)
         url = html.escape(str(url_raw))
         kw_label = html.escape(str(kw_raw))
         post_time_lbl = html.escape(post_time_str or "未知")
@@ -1189,6 +1194,13 @@ def render_monitor_new_notes_html(
             if post_is_real_voice else f'<span style="color:#4b5563;">{post_time_short}</span>'
         )
 
+        # 互动数据：评论 / 转发(分享) / 收藏 / 点赞，紧凑排成一行
+        stats_html = (
+            '<span style="color:#9aa3af;">'
+            f'💬 {comments_cnt} · 🔁 {share_cnt} · ⭐ {collect_cnt} · 👍 {liked}'
+            '</span>'
+        )
+
         reason_row = ""
         card_aff_reason = (n.get("affluence_reason") or "").strip()
         if (use_affluence_col or use_ai_col) and card_aff_reason:
@@ -1232,9 +1244,11 @@ def render_monitor_new_notes_html(
         voice_block = ""
         card_comments: List[Dict[str, Any]] = []
         if "评论" in str(voice_loc):
-            card_comments = resolve_note_all_comments_list(n, db_path=db_path_obj, max_items=8)
+            all_comments = resolve_note_all_comments_list(n, db_path=db_path_obj, max_items=8)
+            # 邮件只展示能构成线索的真实评论，普通/营销评论不再展示
+            card_comments = [c for c in all_comments if c.get("is_voice")]
         if not card_comments and voice_comm_list:
-            card_comments = [dict(vc, is_voice=True) for vc in voice_comm_list[:4]]
+            card_comments = [dict(vc, is_voice=True) for vc in voice_comm_list[:8]]
         if card_comments:
             voice_n = sum(1 for c in card_comments if c.get("is_voice"))
             items = []
@@ -1276,7 +1290,7 @@ def render_monitor_new_notes_html(
             voice_block = (
                 '<div style="margin-top:14px;background:#f8fafc;border-radius:10px;padding:11px 13px 13px;">'
                 '<div style="font-size:10.5px;font-weight:700;color:#9aa3af;letter-spacing:.4px;">'
-                f'评论区 · {len(card_comments)} 条 · 其中真实线索 {voice_n} 条</div>'
+                f'评论区线索 · {voice_n} 条</div>'
                 + "".join(items)
                 + '</div>'
             )
@@ -1286,6 +1300,7 @@ def render_monitor_new_notes_html(
             <a href="{url}" target="_blank" style="display:block;font-size:17px;font-weight:800;color:{C_TEXT_NORMAL};text-decoration:none;line-height:1.42;">{lead_bar}{idx}. {title}</a>
             <div style="margin-top:10px;font-size:11.5px;color:#9aa3af;line-height:1.7;">
                 {_role_pill("博主", "author")}<strong style="color:#111827;">{author}</strong> · {ip_loc} · {post_time_html}
+                <div style="margin-top:2px;">{stats_html}</div>
             </div>
             <div style="margin-top:10px;padding-top:9px;border-top:1px solid #f1f3f6;font-size:11.5px;color:#9aa3af;line-height:1.9;">
                 线索位置：{loc_text} · 相关险种：{ins_type_text} · 经济条件推测：{grade_badge}

@@ -877,6 +877,7 @@ class MonitorService:
             "fans": getattr(n, "user_fans_count", "") or "-",
             "ip_location": getattr(n, "ip_location", "") or "未知",
             "liked_count": getattr(n, "liked_count", "") or "0",
+            "collected_count": getattr(n, "collected_count", "") or "0",
             "comment_count": getattr(n, "comment_count", "") or "0",
             "comments_count": getattr(n, "comment_count", "") or "0",
             "share_count": getattr(n, "share_count", "") or "0",

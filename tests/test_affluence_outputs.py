@@ -72,9 +72,14 @@ def test_excel_attachment_contains_affluence(tmp_path):
 def test_detail_card_expands_continuation_not_repeat():
     """展开后应“接力”续写剩余正文，而不是从头再放一遍全文。"""
     head = "老爹今年56了，还有几年退休，需要换车，想买个长期主义的高性价比车，预算二十万内。"
+    # 正文超过 10 行才会折叠；补足中间段落，让结尾落入展开区
+    middle = "\n".join(
+        f"{i}. 这款车配置与价格都对比过了，空间够用油耗也低，值得继续关注。"
+        for i in range(1, 9)
+    )
     tail = "想听听开过五年的老车主真实意见，另外保险怎么搭配比较省钱，谢谢大家。"
     note = dict(NOTE)
-    note["desc"] = head + "\n1. 丰田荣放，看中双擎技术，空间够油耗低。\n2. 本田CR-V，保值率高。\n" + tail
+    note["desc"] = head + "\n" + middle + "\n" + tail
     html = render_monitor_new_notes_html(
         keyword="车险", platform_name="小红书", new_notes=[note],
         check_time="2026-12-11 12:40", show_affluence_col=True,
@@ -88,9 +93,9 @@ def test_detail_card_expands_continuation_not_repeat():
     assert head not in detail_part
 
 
-def test_detail_card_body_collapsed_to_five_lines():
-    """正文默认只露 5 行，其余放进可展开的 <details>。"""
-    lines = [f"第{i}行：这是一段比较长的正文内容，用来验证折叠行数是否正确生效。" for i in range(1, 12)]
+def test_detail_card_body_collapsed_to_ten_lines():
+    """正文默认只露 10 行，其余放进可展开的 <details>。"""
+    lines = [f"第{i}行短文本" for i in range(1, 16)]
     note = dict(NOTE)
     note["desc"] = "\n".join(lines)
     html_out = render_monitor_new_notes_html(
@@ -100,11 +105,11 @@ def test_detail_card_body_collapsed_to_five_lines():
     assert "<details" in html_out and "<summary" in html_out
     assert "展开全文" in html_out
     # 全文仍在邮件里（在 details 内部）
-    assert "第11行" in html_out
-    # 预览区不含后半段（第 6 行之后的内容应只在 details 里）
+    assert "第15行" in html_out
+    # 预览区不含后半段（第 10 行之后的内容应只在 details 里）
     preview_part = html_out.split("<details", 1)[0]
     assert "第3行" in preview_part
-    assert "第8行" not in preview_part
+    assert "第12行" not in preview_part
 
 
 def test_short_body_not_collapsed():
