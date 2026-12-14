@@ -182,3 +182,8 @@ database/*.db
 
 .venv
 /browser_data
+# ===== 运行时产物：不参与代码同步（2026-12-14）=====
+/api/webui/exports/
+/database/*.db-*
+/logs/
+.DS_Store
