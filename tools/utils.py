@@ -19,7 +19,9 @@
 
 
 import argparse
+import ast
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -219,6 +221,73 @@ def _highlight(text: str) -> str:
     return out
 
 
+# ---- 结构化 payload 日志 ----
+# 爬虫侧有大量 logger.info(f"...: {dict}") 把整条笔记/评论原样刷成一行超长文本，
+# 终端看不清、AI 排查也难读。这里统一识别「前缀: {dict/list 字面量}」：
+#   - 终端：压成关键字段摘要（一行）
+#   - 文件：展开为缩进 JSON（多行，工整）
+_PAYLOAD_SPLIT_RE = re.compile(r"^(.*?[:：]\s*)([\{\[].*[\}\]])\s*$", re.DOTALL)
+# 摘要优先展示的字段（命中几个就够，避免又变成长龙）
+_PAYLOAD_BRIEF_KEYS = (
+    "note_id", "title", "nickname", "source_keyword", "user_id",
+    "quality_tag", "creator_is_insurance_sales", "has_real_user_voice", "ai_is_marketing",
+)
+_PAYLOAD_MAX_BRIEF = 6
+
+
+def _parse_payload_message(msg: str):
+    """把 '前缀: {dict}' 拆成 (前缀, 对象)；不是合法字面量则返回 None。"""
+    m = _PAYLOAD_SPLIT_RE.match(msg or "")
+    if not m:
+        return None
+    prefix, raw = m.group(1), m.group(2)
+    if len(raw) > 20000:  # 超大 payload 不解析，避免拖慢格式化
+        return None
+    try:
+        obj = ast.literal_eval(raw)
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        return None
+    if not isinstance(obj, (dict, list)):
+        return None
+    return prefix, obj
+
+
+def _brief_value(v) -> str:
+    s = str(v)
+    return s if len(s) <= 60 else s[:57] + "..."
+
+
+def _format_payload_compact(msg: str) -> str:
+    """终端版：把 payload dict 压成关键字段摘要，保持单行。"""
+    parsed = _parse_payload_message(msg)
+    if not parsed:
+        return msg
+    prefix, obj = parsed
+    if isinstance(obj, list):
+        return f"{prefix}[{len(obj)} 项]"
+    parts = []
+    for k in _PAYLOAD_BRIEF_KEYS:
+        if k in obj and len(parts) < _PAYLOAD_MAX_BRIEF:
+            parts.append(f"{k}={_brief_value(obj[k])}")
+    if not parts:
+        parts = [f"{k}={_brief_value(v)}" for k, v in list(obj.items())[:4]]
+    extra = f" (+{len(obj) - len(parts)} 字段见日志)" if len(obj) > len(parts) else ""
+    return f"{prefix}{' | '.join(parts)}{extra}"
+
+
+def _format_payload_detailed(msg: str) -> str:
+    """文件版：把 payload dict 展开为工整缩进 JSON。"""
+    parsed = _parse_payload_message(msg)
+    if not parsed:
+        return msg
+    prefix, obj = parsed
+    try:
+        body = json.dumps(obj, ensure_ascii=False, indent=2, default=str)
+    except (TypeError, ValueError):
+        return msg
+    return f"{prefix}{body}"
+
+
 class CompactFormatter(logging.Formatter):
     """终端专用精简格式：HH:MM:SS 级别 模块 消息。
 
@@ -236,7 +305,7 @@ class CompactFormatter(logging.Formatter):
         ts = self.formatTime(record, "%H:%M:%S")
         level = _LEVEL_SHORT.get(record.levelname, record.levelname[:3])
         tag = _short_tag(record)
-        msg = _highlight(record.getMessage())
+        msg = _highlight(_format_payload_compact(record.getMessage()))
         ip = getattr(record, "ip", "") or "-"
 
         if _USE_COLOR:
@@ -266,7 +335,7 @@ class DetailedFormatter(logging.Formatter):
             f"{record.name} "
             f"[{record.filename}:{record.lineno}:{record.funcName or '-'}] "
             f"[ip={getattr(record, 'ip', '-') or '-'}] "
-            f"{record.getMessage()}"
+            f"{_format_payload_detailed(record.getMessage())}"
         )
         if record.exc_info:
             line += "\n" + self.formatException(record.exc_info)

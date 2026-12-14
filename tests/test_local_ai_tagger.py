@@ -2122,3 +2122,69 @@ def test_add_local_fallbacks_appends_only_local_installed():
     assert tagger.model_names == ["z-ai/glm-5.3-flash", "qwen3.5:4b"]
     assert tagger._candidates[1]["provider"] == "ollama"
     assert "11434" in tagger._candidates[1]["base_url"]
+
+
+def test_payload_log_compact_and_detailed_format():
+    """结构化 payload 日志：终端压成单行摘要，文件展开为缩进 JSON。"""
+    from tools.utils import (
+        CompactFormatter,
+        DetailedFormatter,
+        _format_payload_compact,
+        _format_payload_detailed,
+    )
+
+    note = {
+        "note_id": "abc123", "title": "支付宝宠物保险避雷", "type": "normal",
+        "source_keyword": "宠物险", "avatar": "http://x/" + "a" * 100,
+        "desc": "很长" * 50, "quality_tag": "normal",
+    }
+    msg = f"[store.xhs.update_xhs_note] xhs note: {note}"
+
+    compact = _format_payload_compact(msg)
+    assert "\n" not in compact
+    assert "note_id=abc123" in compact
+    assert "title=支付宝宠物保险避雷" in compact
+    assert "a" * 100 not in compact  # 长字段被截断，不刷屏
+    assert "(+" in compact  # 提示还有更多字段
+
+    detailed = _format_payload_detailed(msg)
+    assert "\n" in detailed
+    assert '"note_id": "abc123"' in detailed
+    assert '"title": "支付宝宠物保险避雷"' in detailed
+
+    # 普通消息不受影响
+    assert _format_payload_compact("普通日志一条") == "普通日志一条"
+    assert _format_payload_detailed("普通日志一条") == "普通日志一条"
+
+
+def test_payload_log_compact_and_detailed_format():
+    """结构化 payload 日志：终端压成单行摘要，文件展开为缩进 JSON。"""
+    from tools.utils import (
+        CompactFormatter,
+        DetailedFormatter,
+        _format_payload_compact,
+        _format_payload_detailed,
+    )
+
+    note = {
+        "note_id": "abc123", "title": "支付宝宠物保险避雷", "type": "normal",
+        "source_keyword": "宠物险", "avatar": "http://x/" + "a" * 100,
+        "desc": "很长" * 50, "quality_tag": "normal",
+    }
+    msg = f"[store.xhs.update_xhs_note] xhs note: {note}"
+
+    compact = _format_payload_compact(msg)
+    assert "\n" not in compact
+    assert "note_id=abc123" in compact
+    assert "title=支付宝宠物保险避雷" in compact
+    assert "a" * 100 not in compact  # 长字段被截断，不刷屏
+    assert "(+" in compact  # 提示还有更多字段
+
+    detailed = _format_payload_detailed(msg)
+    assert "\n" in detailed
+    assert '"note_id": "abc123"' in detailed
+    assert '"title": "支付宝宠物保险避雷"' in detailed
+
+    # 普通消息不受影响
+    assert _format_payload_compact("普通日志一条") == "普通日志一条"
+    assert _format_payload_detailed("普通日志一条") == "普通日志一条"
