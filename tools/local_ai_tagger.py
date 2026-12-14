@@ -31,9 +31,68 @@ import httpx
 
 from tools import utils
 
-DEFAULT_AI_MODEL = os.getenv("LOCAL_AI_MODEL", "qwen3.5:2b-q4_K_M")
+# 加载项目根目录 .env（此前项目未接入 dotenv，导致 .env 里的 AI/代理配置不生效）
+# 必须在下方模块级常量求值之前执行，否则读到的仍是旧环境变量。
+try:
+    from dotenv import load_dotenv as _load_dotenv
+
+    _load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
+except Exception:  # dotenv 缺失或 .env 不存在时静默降级为纯环境变量
+    pass
+
+DEFAULT_AI_MODEL = os.getenv("AI_MODEL") or os.getenv("LOCAL_AI_MODEL", "qwen3.5:2b-q4_K_M")
 DEFAULT_OLLAMA_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
 DEFAULT_KEEP_ALIVE = os.getenv("LOCAL_AI_KEEP_ALIVE", "30s")
+
+# ==================== 打标服务提供方配置 ====================
+# AI_PROVIDER: 留空自动判断 | "ollama" 本地 Ollama | "openai" 任意 OpenAI 兼容远程 API
+# 自动判断规则：AI_BASE_URL 指向非本机地址 -> openai；否则沿用本地 ollama
+DEFAULT_AI_PROVIDER = os.getenv("AI_PROVIDER", "").strip().lower()
+DEFAULT_AI_BASE_URL = os.getenv("AI_BASE_URL", "").strip().rstrip("/")
+DEFAULT_AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
+
+# 远程推理模型的思考强度。设 low 可完全关闭思维链（NVIDIA NIM 实测 reasoning_tokens=0），
+# 与本地 Ollama 的 think=false 等价，避免推理把 max_tokens 吃光导致正文为空。
+DEFAULT_AI_REASONING_EFFORT = os.getenv("AI_REASONING_EFFORT", "low").strip().lower()
+
+# NVIDIA NIM 托管 API（OpenAI 兼容），远程模式下 base_url 留空时的默认地址
+NVIDIA_NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
+
+# 远程可选模型（NVIDIA NIM，2026-12-14 实测）
+# 注：moonshotai/kimi-k2.6（2026-11-15 EOL）与 z-ai/glm-5.3（2026-10-28 EOL）已下线，调用返回 410 Gone，
+#     分别由 moonshotai/kimi-k3.1-pro 与 z-ai/glm-5.3-flash 承接。
+REMOTE_AI_MODELS: List[Dict[str, Any]] = [
+    {"name": "z-ai/glm-5.3-flash", "label": "glm-5.3-flash (1M · 快 · 支持图像) · 推荐", "mem_hint": "云端"},
+    {"name": "minimaxai/minimax-m3.1-flash", "label": "minimax-m3.1-flash (262K · 快)", "mem_hint": "云端"},
+    {"name": "nvidia/nemotron-3-ultra-550b-a55b", "label": "nemotron-3-ultra-550b (1M · 支持推理)", "mem_hint": "云端"},
+    {"name": "moonshotai/kimi-k3.1-pro", "label": "kimi-k3.1-pro (高峰期限流)", "mem_hint": "云端"},
+]
+
+
+def _is_loopback_url(url: str) -> bool:
+    """判断 URL 是否指向本机（本机地址走 Ollama，远程地址走 OpenAI 兼容 API）。"""
+    u = (url or "").lower()
+    return ("127.0.0.1" in u) or ("localhost" in u) or ("0.0.0.0" in u) or ("[::1]" in u)
+
+
+def resolve_ai_provider(provider: str = "", base_url: str = "") -> str:
+    """解析打标提供方：显式指定优先，否则按 base_url 是否本机自动判断。"""
+    p = (provider or DEFAULT_AI_PROVIDER or "").strip().lower()
+    if p in ("ollama", "local"):
+        return "ollama"
+    if p in ("openai", "openai-compatible", "remote", "nim", "nvidia"):
+        return "openai"
+    effective_url = (base_url or DEFAULT_AI_BASE_URL or DEFAULT_OLLAMA_URL).strip()
+    return "ollama" if _is_loopback_url(effective_url) else "openai"
+
+
+def resolve_ai_base_url(base_url: str = "", provider: str = "") -> str:
+    """解析实际请求地址：远程模式缺省回落到 NVIDIA NIM。"""
+    if (base_url or "").strip():
+        return base_url.strip().rstrip("/")
+    if (DEFAULT_AI_BASE_URL or "").strip():
+        return DEFAULT_AI_BASE_URL
+    return NVIDIA_NIM_BASE_URL if provider == "openai" else DEFAULT_OLLAMA_URL
 
 SUPPORTED_AI_MODELS: List[Dict[str, Any]] = [
     {
@@ -51,8 +110,18 @@ SUPPORTED_AI_MODELS: List[Dict[str, Any]] = [
 ]
 
 
-async def list_available_ai_models(base_url: str = DEFAULT_OLLAMA_URL) -> Dict[str, Any]:
-    """Return curated supported AI models merged with locally installed Ollama models."""
+async def list_available_ai_models(
+    base_url: str = "", api_key: str = "", provider: str = ""
+) -> Dict[str, Any]:
+    """返回当前提供方可用的模型列表。
+
+    - ollama：内置精选 + 本地已安装模型
+    - openai：远程内置清单 + 服务端 ``/models`` 实际返回（NVIDIA NIM 等）
+    """
+    resolved_provider = resolve_ai_provider(provider, base_url)
+    if resolved_provider == "openai":
+        return await _list_remote_ai_models(resolve_ai_base_url(base_url, "openai"), api_key)
+
     installed_names: List[str] = []
     ollama_reachable = False
     clean_url = (base_url or DEFAULT_OLLAMA_URL).rstrip("/")
@@ -97,6 +166,61 @@ async def list_available_ai_models(base_url: str = DEFAULT_OLLAMA_URL) -> Dict[s
     return {
         "default_model": DEFAULT_AI_MODEL,
         "ollama_reachable": ollama_reachable,
+        "provider": "ollama",
+        "models": models_out,
+    }
+
+
+async def _list_remote_ai_models(base_url: str, api_key: str = "") -> Dict[str, Any]:
+    """远程 OpenAI 兼容服务：内置清单 + ``/models`` 实际返回合并。"""
+    key = (api_key or DEFAULT_AI_API_KEY).strip()
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    reachable = False
+    served: List[str] = []
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            resp = await client.get(f"{base_url}/models", headers=headers)
+            if resp.status_code == 200:
+                reachable = True
+                payload = resp.json() or {}
+                for m in payload.get("data") or payload.get("models") or []:
+                    mid = str((m or {}).get("id") or (m or {}).get("name") or "").strip()
+                    if mid and mid not in served:
+                        served.append(mid)
+    except Exception as exc:
+        utils.logger.warning(f"[AI打标] 远程模型列表获取失败: {exc}")
+
+    models_out: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for preset in REMOTE_AI_MODELS:
+        name = preset["name"]
+        seen.add(name)
+        models_out.append({
+            "name": name,
+            "label": preset["label"],
+            "mem_hint": preset["mem_hint"],
+            "is_default": name == REMOTE_AI_MODELS[0]["name"],
+            "installed": (name in served) if reachable else True,
+            "source": "remote-preset",
+        })
+    for mid in served:
+        if mid not in seen:
+            seen.add(mid)
+            models_out.append({
+                "name": mid,
+                "label": f"{mid} (服务端可用)",
+                "mem_hint": "云端",
+                "is_default": False,
+                "installed": True,
+                "source": "remote",
+            })
+
+    return {
+        "default_model": REMOTE_AI_MODELS[0]["name"],
+        "ollama_reachable": False,
+        "provider": "openai",
+        "base_url": base_url,
+        "remote_reachable": reachable,
         "models": models_out,
     }
 
@@ -1500,8 +1624,10 @@ async def infer_batch_theme(
     keyword: str = "",
     model: str = DEFAULT_AI_MODEL,
     keep_alive: str = DEFAULT_KEEP_ALIVE,
-    base_url: str = DEFAULT_OLLAMA_URL,
+    base_url: str = "",
     timeout_seconds: float = 60.0,
+    api_key: str = "",
+    provider: str = "",
 ) -> str:
     """用本地模型给“一整批”线索归纳一个短主题（邮件标题后缀），失败时返回空串由调用方回退关键词。
 
@@ -1530,8 +1656,14 @@ async def infer_batch_theme(
             if keyword_text else ""
         )
     )
-    tagger = LocalOllamaTagger(model=model, base_url=base_url, keep_alive=keep_alive)
-    is_loopback = ("127.0.0.1" in tagger.base_url) or ("localhost" in tagger.base_url)
+    tagger = LocalOllamaTagger(
+        model=model,
+        base_url=base_url,
+        keep_alive=keep_alive,
+        api_key=api_key,
+        provider=provider,
+    )
+    is_loopback = tagger.is_loopback
     try:
         async with httpx.AsyncClient(timeout=timeout_seconds, trust_env=not is_loopback) as client:
             result = await tagger._chat_json(
@@ -2416,19 +2548,51 @@ def _filter_third_party_comments(raw_comments: str, author_nickname: str) -> str
 
 
 class LocalOllamaTagger:
-    """Serial local LLM classifier backed by Ollama HTTP API."""
+    """Serial LLM classifier with pluggable backend.
+
+    默认走本地 Ollama（``/api/chat`` + JSON Schema ``format``）。
+    当 ``base_url`` 指向非本机地址、或显式传入 ``provider="openai"`` 时，
+    自动切换到 OpenAI 兼容的 ``/chat/completions``（NVIDIA NIM / DeepSeek / vLLM 等），
+    用 ``Authorization: Bearer <api_key>`` 鉴权，JSON 约束改为 ``response_format`` + 提示词双保险。
+    """
 
     def __init__(
         self,
         model: str = DEFAULT_AI_MODEL,
-        base_url: str = DEFAULT_OLLAMA_URL,
+        base_url: str = "",
         keep_alive: str = DEFAULT_KEEP_ALIVE,
         timeout_seconds: float = 90.0,
+        api_key: str = "",
+        provider: str = "",
     ):
-        self.model = (model or DEFAULT_AI_MODEL).strip() or DEFAULT_AI_MODEL
-        self.base_url = (base_url or DEFAULT_OLLAMA_URL).rstrip("/")
+        self.provider = resolve_ai_provider(provider, base_url)
+        self.api_key = (api_key or DEFAULT_AI_API_KEY).strip()
+        self.base_url = resolve_ai_base_url(base_url, self.provider).rstrip("/")
         self.keep_alive = (keep_alive or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE
         self.timeout_seconds = float(timeout_seconds)
+        self.is_remote = self.provider == "openai"
+
+        resolved_model = (model or "").strip()
+        if self.is_remote and resolved_model and (":" in resolved_model) and ("/" not in resolved_model):
+            # 形如 qwen3.5:2b-q4_K_M 的 Ollama 标签，远程 API 不认识 -> 回落到远程默认模型
+            fallback = REMOTE_AI_MODELS[0]["name"]
+            utils.logger.warning(
+                f"[AI打标] 远程模式不支持本地模型名 '{resolved_model}'，已改用 '{fallback}'"
+            )
+            resolved_model = fallback
+        if not resolved_model:
+            resolved_model = DEFAULT_AI_MODEL if not self.is_remote else REMOTE_AI_MODELS[0]["name"]
+        self.model = resolved_model
+
+    @property
+    def is_loopback(self) -> bool:
+        return _is_loopback_url(self.base_url)
+
+    def _headers(self) -> Dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
 
     async def _chat_json(
         self,
@@ -2443,6 +2607,10 @@ class LocalOllamaTagger:
         if few_shot_messages:
             messages.extend(few_shot_messages)
         messages.append({"role": "user", "content": user_prompt})
+
+        if self.is_remote:
+            return await self._chat_json_openai(client, messages, schema, max_predict)
+
         total_chars = sum(len(str(m.get("content") or "")) for m in messages)
         ctx_size = 4096 if total_chars > 2600 else 3072
         payload = {
@@ -2465,6 +2633,76 @@ class LocalOllamaTagger:
         parsed = _extract_json_object(raw_msg)
         if not parsed:
             raise ValueError(f"Ollama returned non-JSON content: {raw_msg[:120]}")
+        return parsed
+
+    async def _chat_json_openai(
+        self,
+        client: httpx.AsyncClient,
+        messages: List[Dict[str, str]],
+        schema: Dict[str, Any],
+        max_predict: int,
+    ) -> Dict[str, Any]:
+        """OpenAI 兼容 ``/chat/completions`` 调用。
+
+        远程模型没有 Ollama 的 ``format`` 强约束，因此用「JSON Schema 写进系统提示词」
+        + ``response_format=json_object`` 双保险；部分模型不支持 ``response_format``
+        时自动降级重试。
+        """
+        schema_hint = (
+            "\n\n【输出格式硬性要求】只输出一个 JSON 对象，不要任何解释文字，不要 Markdown 代码块。"
+            "必须严格符合以下 JSON Schema（键名、类型一致）：\n"
+            + json.dumps(schema, ensure_ascii=False)
+        )
+        msgs = [dict(m) for m in messages]
+        if msgs and msgs[0].get("role") == "system":
+            msgs[0]["content"] = str(msgs[0].get("content") or "") + schema_hint
+        else:
+            msgs.insert(0, {"role": "system", "content": schema_hint.strip()})
+
+        base_payload: Dict[str, Any] = {
+            "model": self.model,
+            "messages": msgs,
+            "temperature": 0,
+            # 远程推理模型有思维链开销，给正文留足余量（Ollama 侧靠 think=false 省掉这部分）
+            "max_tokens": max(int(max_predict), 256),
+            "stream": False,
+        }
+        if DEFAULT_AI_REASONING_EFFORT:
+            base_payload["reasoning_effort"] = DEFAULT_AI_REASONING_EFFORT
+
+        url = f"{self.base_url}/chat/completions"
+        resp = await client.post(
+            url,
+            json={**base_payload, "response_format": {"type": "json_object"}},
+            headers=self._headers(),
+        )
+        if resp.status_code in (400, 404, 422):
+            # 该模型/网关不支持 response_format 或 reasoning_effort -> 逐步降级重试
+            retry_payload = {k: v for k, v in base_payload.items() if k != "reasoning_effort"}
+            resp = await client.post(url, json=retry_payload, headers=self._headers())
+            if resp.status_code in (400, 404, 422) and "reasoning_effort" in base_payload:
+                resp = await client.post(url, json=base_payload, headers=self._headers())
+        if resp.status_code >= 400:
+            raise RuntimeError(
+                f"{self.provider} API {resp.status_code} ({self.model}): {resp.text[:300]}"
+            )
+        data = resp.json()
+        choices = data.get("choices") or []
+        choice = (choices[0] or {}) if choices else {}
+        msg = choice.get("message") or {}
+        raw_msg = str(msg.get("content") or "")
+        parsed = _extract_json_object(raw_msg)
+        if not parsed:
+            # 兜底：部分推理模型把 JSON 落在 reasoning_content 里，正文为空
+            reasoning = str(msg.get("reasoning_content") or "")
+            parsed = _extract_json_object(reasoning)
+        if not parsed:
+            usage = data.get("usage") or {}
+            reasoning_tokens = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+            raise ValueError(
+                f"{self.provider} returned non-JSON content (finish_reason={choice.get('finish_reason')}, "
+                f"reasoning_tokens={reasoning_tokens}, content_len={len(raw_msg)}): {raw_msg[:160]}"
+            )
         return parsed
 
     async def classify_single_note(
@@ -2826,17 +3064,22 @@ class LocalOllamaTagger:
 async def tag_notes_batch_serially(
     notes: List[Dict[str, Any]],
     model: str = DEFAULT_AI_MODEL,
-    base_url: str = DEFAULT_OLLAMA_URL,
+    base_url: str = "",
     keep_alive: str = DEFAULT_KEEP_ALIVE,
     db_path: Optional[Path] = None,
     log_fn: Optional[Callable[[str, str], Awaitable[None]]] = None,
     enable_post_tag: bool = True,
     enable_insurance_sales_check: bool = False,
+    api_key: str = "",
+    provider: str = "",
 ) -> Dict[str, Any]:
     """
-    Sequentially validate all notes in-place using local Ollama (one-by-one under global lock).
+    Sequentially validate all notes in-place using the configured LLM backend (one-by-one under global lock).
     Supports independent post intent verification (`enable_post_tag`) and creator insurance-sales
     homepage verification (`enable_insurance_sales_check`), sharing one serialized model queue.
+
+    后端由 `provider` / `base_url` / `api_key` 决定：本机地址走 Ollama，
+    非本机地址走 OpenAI 兼容远程 API（如 NVIDIA NIM）。
     """
 
     async def _emit(message: str, level: str = "info") -> None:
@@ -2885,10 +3128,18 @@ async def tag_notes_batch_serially(
     notes = uniq_notes
     summary["total"] = len(notes)
 
-    tagger = LocalOllamaTagger(model=model, base_url=base_url, keep_alive=keep_alive)
+    tagger = LocalOllamaTagger(
+        model=model,
+        base_url=base_url,
+        keep_alive=keep_alive,
+        api_key=api_key,
+        provider=provider,
+    )
 
     async def _unload_ollama_model() -> None:
         """Immediately evict loaded Ollama model from 8GB unified RAM via keep_alive=0."""
+        if tagger.is_remote:
+            return  # 远程 API 无本地显存/内存占用，无需卸载
         import urllib.request
 
         def _post_unload() -> None:
@@ -2975,7 +3226,7 @@ async def tag_notes_batch_serially(
         await _emit(before_msg, "warning" if before_warn else "info")
 
         t_batch_start = time.time()
-        is_loopback = ("127.0.0.1" in tagger.base_url) or ("localhost" in tagger.base_url)
+        is_loopback = tagger.is_loopback
         consecutive_failures = 0
         max_consecutive_failures = 3
         aborted_by_guard = False

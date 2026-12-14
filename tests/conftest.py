@@ -38,6 +38,14 @@ _PYTEST_DB_DIR = tempfile.mkdtemp(prefix="mc_pytest_db_")
 _PYTEST_DB_PATH = os.path.join(_PYTEST_DB_DIR, "sqlite_tables.db")
 os.environ["SQLITE_DB_PATH"] = _PYTEST_DB_PATH
 
+# Pin AI backend to local Ollama so tests stay hermetic and never pick up the
+# developer's .env (load_dotenv does not override already-set variables).
+os.environ["AI_PROVIDER"] = "ollama"
+os.environ["AI_BASE_URL"] = "http://127.0.0.1:11434"
+os.environ["AI_API_KEY"] = ""
+os.environ["AI_MODEL"] = "qwen3.5:2b-q4_K_M"
+os.environ["AI_REASONING_EFFORT"] = ""
+
 from config import db_config as _db_config  # noqa: E402
 
 _db_config.SQLITE_DB_PATH = _PYTEST_DB_PATH

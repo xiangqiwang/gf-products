@@ -51,6 +51,7 @@ from tools.local_ai_tagger import (
     DEFAULT_KEEP_ALIVE,
     infer_batch_theme,
     is_real_user_voice_note,
+    resolve_ai_provider,
     sort_notes_by_real_user_voice,
     tag_notes_batch_serially,
 )
@@ -2961,8 +2962,10 @@ class MonitorService:
         if use_post_tag:
             mode_parts.append("帖子真实声音校验")
         crawler_state_label = "爬虫仍在运行中" if crawler_is_busy else "爬虫已结束释放"
+        _backend = resolve_ai_provider()
+        _backend_label = "本地 Ollama" if _backend == "ollama" else "远程 OpenAI 兼容 API"
         await crawler_manager.add_system_log(
-            f"🤖 [开启本地模型打标: {' + '.join(mode_parts)}] 模型: {ai_model} (think=false, 线性串行) | 共 {len(notes_to_tag)} 条 | {crawler_state_label}",
+            f"🤖 [开启模型打标: {' + '.join(mode_parts)}] 后端: {_backend_label} | 模型: {ai_model} (线性串行) | 共 {len(notes_to_tag)} 条 | {crawler_state_label}",
             "info",
         )
         summary = await tag_notes_batch_serially(
