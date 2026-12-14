@@ -3637,7 +3637,221 @@ document.addEventListener('DOMContentLoaded', () => {
         reviewFilterStatusEl.addEventListener('change', () => loadReviewQueue(false));
     }
 
+    // ==================== 输入历史下拉（记住填过的值） ====================
+    // 把用户填过的值持久化到 localStorage，聚焦输入框时以浮层下拉列出，
+    // 点击即回填，支持单条删除。刻意排除密码类字段（monitor_auth_code）。
+    function initInputHistory() {
+        const HISTORY_PREFIX = 'mc_input_history_v1:';
+        const HISTORY_LIMIT = 15;
+        const TARGET_IDS = [
+            'monitor_sender_email',
+            'monitor_receiver_emails',
+            'monitor_classified_exclude_keywords',
+            'monitor_main_mandatory_keyword_input',
+            'monitor_exclude_keywords_input',
+            'monitor_sender_pool_bulk',
+            'keyword',
+            'monitor_keywords',
+            'topic_title',
+            'q_keyword',
+        ];
+
+        const storeKey = (id) => HISTORY_PREFIX + id;
+
+        function loadHistory(id) {
+            try {
+                const raw = localStorage.getItem(storeKey(id));
+                const arr = raw ? JSON.parse(raw) : [];
+                return Array.isArray(arr) ? arr.filter((v) => typeof v === 'string' && v.trim()) : [];
+            } catch (e) {
+                return [];
+            }
+        }
+
+        function saveHistory(id, value) {
+            const v = String(value || '').trim();
+            if (!v) return;
+            const list = loadHistory(id).filter((x) => x !== v);
+            list.unshift(v);
+            try {
+                localStorage.setItem(storeKey(id), JSON.stringify(list.slice(0, HISTORY_LIMIT)));
+            } catch (e) {
+                /* 隐私模式 / 配额满：静默降级，不影响主流程 */
+            }
+        }
+
+        function removeHistoryItem(id, value) {
+            const list = loadHistory(id).filter((x) => x !== value);
+            try {
+                localStorage.setItem(storeKey(id), JSON.stringify(list));
+            } catch (e) {}
+        }
+
+        let panel = null;
+        let activeInput = null;
+
+        function ensurePanel() {
+            if (panel) return panel;
+            panel = document.createElement('div');
+            panel.id = 'input-history-panel';
+            panel.style.cssText = [
+                'position: fixed',
+                'z-index: 100000',
+                'display: none',
+                'max-height: 264px',
+                'overflow-y: auto',
+                'background: #fff',
+                'border: 1px solid #cbd5e1',
+                'border-radius: 8px',
+                'box-shadow: 0 8px 24px rgba(15,23,42,0.14)',
+                'padding: 4px',
+                'font-size: 0.86rem',
+                'color: #1e293b',
+            ].join(';');
+            document.body.appendChild(panel);
+            return panel;
+        }
+
+        function positionPanel(input) {
+            const r = input.getBoundingClientRect();
+            const p = ensurePanel();
+            p.style.left = `${Math.round(r.left)}px`;
+            p.style.width = `${Math.max(220, Math.round(r.width))}px`;
+            const spaceBelow = window.innerHeight - r.bottom;
+            if (spaceBelow < 220 && r.top > 240) {
+                p.style.top = '';
+                p.style.bottom = `${Math.round(window.innerHeight - r.top + 4)}px`;
+            } else {
+                p.style.bottom = '';
+                p.style.top = `${Math.round(r.bottom + 4)}px`;
+            }
+        }
+
+        function hidePanel() {
+            if (panel) panel.style.display = 'none';
+            activeInput = null;
+        }
+
+        // applyFilter=false 时展示全部历史（聚焦场景）；true 时按当前输入过滤（打字场景）
+        function renderPanel(input, applyFilter = true) {
+            const typed = String(input.value || '').trim();
+            const lower = typed.toLowerCase();
+            const all = loadHistory(input.id);
+            const items = applyFilter && lower
+                ? all.filter((v) => v.toLowerCase().includes(lower) && v !== typed)
+                : all.filter((v) => v !== typed);
+            if (!items.length) {
+                hidePanel();
+                return;
+            }
+
+            const p = ensurePanel();
+            p.innerHTML = '';
+
+            const header = document.createElement('div');
+            header.textContent = `最近填写 (${items.length})`;
+            header.style.cssText = 'padding: 4px 8px 6px; font-size: 0.72rem; color: #94a3b8; border-bottom: 1px solid #f1f5f9; margin-bottom: 2px;';
+            p.appendChild(header);
+
+            items.forEach((value) => {
+                const row = document.createElement('div');
+                row.style.cssText = 'display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:6px;cursor:pointer;';
+                row.addEventListener('mouseenter', () => { row.style.background = '#f1f5f9'; });
+                row.addEventListener('mouseleave', () => { row.style.background = 'transparent'; });
+
+                const text = document.createElement('span');
+                text.textContent = value;
+                text.title = value;
+                text.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+                row.appendChild(text);
+
+                const del = document.createElement('span');
+                del.textContent = '✕';
+                del.title = '从历史中删除';
+                del.style.cssText = 'flex:none;color:#cbd5e1;padding:0 4px;font-size:0.78rem;';
+                del.addEventListener('mouseenter', () => { del.style.color = '#ef4444'; });
+                del.addEventListener('mouseleave', () => { del.style.color = '#cbd5e1'; });
+                del.addEventListener('mousedown', (ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    removeHistoryItem(input.id, value);
+                    renderPanel(input, false);
+                });
+                row.appendChild(del);
+
+                row.addEventListener('mousedown', (ev) => {
+                    ev.preventDefault();
+                    input.value = value;
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                    input.dispatchEvent(new Event('change', { bubbles: true }));
+                    hidePanel();
+                    input.focus();
+                });
+
+                p.appendChild(row);
+            });
+
+            positionPanel(input);
+            p.style.display = 'block';
+            activeInput = input;
+        }
+
+        TARGET_IDS.forEach((id) => {
+            const input = document.getElementById(id);
+            if (!input) return;
+
+            saveHistory(id, input.value);
+            input.setAttribute('autocomplete', 'off');
+
+            input.addEventListener('focus', () => {
+                // 聚焦时展示全部历史，不按当前值过滤（否则已有值的输入框永远看不到候选）
+                if (loadHistory(id).length) renderPanel(input, false);
+            });
+            input.addEventListener('input', () => {
+                if (activeInput === input) renderPanel(input, true);
+            });
+            input.addEventListener('change', () => saveHistory(id, input.value));
+            input.addEventListener('blur', () => {
+                saveHistory(id, input.value);
+                setTimeout(() => {
+                    if (activeInput === input) hidePanel();
+                }, 120);
+            });
+            input.addEventListener('keydown', (ev) => {
+                if (ev.key === 'Escape') hidePanel();
+            });
+        });
+
+        document.addEventListener('mousedown', (ev) => {
+            if (!panel || panel.style.display === 'none') return;
+            if (panel.contains(ev.target)) return;
+            if (activeInput && activeInput === ev.target) return;
+            hidePanel();
+        });
+        window.addEventListener('resize', () => {
+            if (activeInput) positionPanel(activeInput);
+        });
+        // 滚动时不关闭面板，而是跟随输入框重新定位（面板用 fixed 定位，不跟随会漂移）
+        document.addEventListener(
+            'scroll',
+            (ev) => {
+                if (!panel || panel.style.display === 'none' || !activeInput) return;
+                if (panel.contains(ev.target)) return;
+                const r = activeInput.getBoundingClientRect();
+                if (r.bottom < 0 || r.top > window.innerHeight || r.width === 0) {
+                    hidePanel(); // 输入框已滚出视口
+                    return;
+                }
+                positionPanel(activeInput);
+            },
+            true,
+        );
+    }
+
     // 首屏进入监控页时拉取一次
     loadSalesKeywordsConfig(false);
     loadReviewQueue(false);
+
+    // 输入历史：填过的邮箱/关键词自动变成下拉候选
+    initInputHistory();
 });
