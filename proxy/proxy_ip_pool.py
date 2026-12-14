@@ -111,6 +111,7 @@ class ProxyIpPool:
                     "[ProxyIpPool.get_proxy] current ip invalid and again get it"
                 )
         self.current_proxy = proxy  # Save currently used proxy
+        utils.set_current_ip(f"{proxy.ip}:{proxy.port} (代理)")
         return proxy
 
     def is_current_proxy_expired(self, buffer_seconds: int = 30) -> bool:

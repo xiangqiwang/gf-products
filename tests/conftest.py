@@ -20,13 +20,47 @@
 Pytest configuration and shared fixtures
 """
 
-import pytest
+import atexit
+import os
+import shutil
+import sqlite3
 import sys
+import tempfile
 from pathlib import Path
+import pytest
 
 # Add project root to Python path
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
+
+# Isolate all pytest SQLite operations away from production `database/sqlite_tables.db`
+_PYTEST_DB_DIR = tempfile.mkdtemp(prefix="mc_pytest_db_")
+_PYTEST_DB_PATH = os.path.join(_PYTEST_DB_DIR, "sqlite_tables.db")
+os.environ["SQLITE_DB_PATH"] = _PYTEST_DB_PATH
+
+from config import db_config as _db_config  # noqa: E402
+
+_db_config.SQLITE_DB_PATH = _PYTEST_DB_PATH
+_db_config.sqlite_db_config["db_path"] = _PYTEST_DB_PATH
+
+_schema_file = project_root / "database" / "schema.sql"
+if _schema_file.exists():
+    with sqlite3.connect(_PYTEST_DB_PATH) as _init_conn:
+        _init_conn.executescript(_schema_file.read_text(encoding="utf-8"))
+
+atexit.register(lambda: shutil.rmtree(_PYTEST_DB_DIR, ignore_errors=True))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _init_isolated_pytest_db():
+    """Ensure all ORM tables exist in the isolated pytest SQLite DB and dispose engines at teardown."""
+    import asyncio
+    from database.db_session import create_tables, dispose_all_engines
+
+    asyncio.run(dispose_all_engines())
+    asyncio.run(create_tables("sqlite"))
+    yield
+    asyncio.run(dispose_all_engines())
 
 
 @pytest.fixture(scope="session")

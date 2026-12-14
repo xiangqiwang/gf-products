@@ -24,7 +24,7 @@ PLATFORM = "xhs"  # Platform, xhs | dy | ks | bili | wb | tieba | zhihu
 # 开启后 API 走 webapi.rednote.com，cookie 域使用 .rednote.com
 XHS_INTERNATIONAL = False
 
-KEYWORDS = "编程副业,编程兼职"  # Keyword search configuration, separated by English commas
+KEYWORDS = "车险,意外险,健康险,医疗险,宠物保险,想买保险,求推荐保险"  # Keyword search configuration, separated by English commas
 LOGIN_TYPE = "qrcode"  # qrcode or phone or cookie
 COOKIES = ""
 CRAWLER_TYPE = (
@@ -98,8 +98,46 @@ START_PAGE = 1
 CRAWLER_MAX_NOTES_COUNT = 15
 
 # Date range filtering for posts (Format: YYYY-MM-DD)
-START_DATE = "2025-05-16"
-END_DATE = "2026-05-16"
+START_DATE = ""
+END_DATE = ""
+
+# Maximum text length limit (0 means no limit, >0 means max allowed characters)
+MAX_TEXT_LENGTH = 50
+
+# Main mandatory keyword (must contain in visible text, empty means no restriction)
+MAIN_MANDATORY_KEYWORD = ""
+
+# Prohibited/Exclude keywords (must not contain in title, content, or nickname; multiple keywords separated by commas)
+EXCLUDE_KEYWORDS = ""
+EXCLUDE_KEYWORD = ""
+
+# Transparent rule-based filter settings (No AI / Zero Token)
+ENABLE_PEER_FILTER = True
+PEER_FILTER_ACTION = "tag"  # "tag" (save to DB with quality tag) or "drop" (discard)
+REAL_USER_KEYWORDS = "广告勿扰, 推销勿来, 广告勿来, 拒绝推销, 中介勿扰, 业务员勿扰, 广告勿进, 求推荐, 真诚发问, 帮忙看看, 大家看看, 纠结, 现身说法, 说下感受, 正颌手术, 肠胃镜, 拼团还差人, 有人拼"
+PEER_AUTHOR_KEYWORDS = "保险, 规划, 顾问, 经纪, 诊所, 学堂, 带病体, 团队, 产险, 寿险, 代理, 说保, 话保, 话bx, 财富管理, 大童, 小雨伞, 银保众联, 众安尊享, PA, ℡, 微信号"
+PEER_TITLE_KEYWORDS = "全网最细, 一张图, 一图, 保姆级, 最全, 避坑, 深度解读, 深度解析, 横向对比, 盘点, 别乱买, 建议等等, 幸亏没买, 后背一凉, 办卡送, 送宠物险, 送险, 福瑞版, 她享保, 好孕安康, 慢病百万医"
+PEER_TEXT_KEYWORDS = "评论区留言办卡, 私信我, 找我, 滴滴我, 快来联系, 出单, 家庭单多人多折, 除五类严重既往症, 万内赔付, 保险行业信息差, 保险同业, 做父母的，求的就是一份踏实安心, 趁早规划.*被拒保, 清凉一夏平安伴, 贵州学平险, 免健告百万医疗, 股份有限公司承保, 发行驶证给我, 免费给你核算报价, 免费核算报价"
+PEER_EMOJI_THRESHOLD = 3
+PEER_MARKETING_EMOJIS = "🏡,🏥,🔟,👨‍👩‍👧‍👦,👑,👶,🫄,💡,💰,🔸,☀️,🤔,☂️,🛡️,💊"
+
+# Current task ID (0 means untracked or manual run)
+CURRENT_TASK_ID = 0
+TASK_ID = 0
+MONITOR_MODE = False
+# 采集链路来源标记：monitor / collection / topic。监控只把自己采的数据纳入发信候选。
+COLLECT_SOURCE = "collection"
+ENABLE_INSURANCE_SALES_CHECK = False
+# 每轮最多为「规则已判营销」的笔记补抓多少个作者主页做保险销售核查（0 表示不补抓）。
+# 这类笔记原本会跳过主页请求以降低风控，但会导致作者长期停在「未核查」，故按预算逐步补齐。
+CREATOR_BACKFILL_MAX_PER_ROUND = 30
+
+# 融合搜索：关键词搜索之外，再按昵称匹配同名作者，并补采其近期作品
+# （用户需求：搜「红旗」既能拿到含红旗的笔记，也能拿到昵称叫红旗/一汽红旗的博主作品）
+ENABLE_AUTHOR_FUSION = False
+# 每个关键词最多融合几位作者 + 每位作者最多补采几篇（控制请求量与风控）
+AUTHOR_FUSION_MAX_CREATORS = 2
+AUTHOR_FUSION_NOTES_PER_CREATOR = 5
 
 # Search sorting mode (latest | general | popular)
 SEARCH_SORT_TYPE = "latest"
@@ -111,7 +149,7 @@ MAX_CONCURRENCY_NUM = 1
 ENABLE_GET_MEIDAS = False
 
 # Whether to enable comment crawling mode. Comment crawling is enabled by default.
-ENABLE_GET_COMMENTS = False
+ENABLE_GET_COMMENTS = True
 
 # Control the number of crawled first-level comments (single video/post)
 CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES = 10
@@ -136,8 +174,10 @@ STOP_WORDS_FILE = "./docs/hit_stopwords.txt"
 # Chinese font file path
 FONT_PATH = "./docs/STZHONGS.TTF"
 
-# Crawl interval
-CRAWLER_MAX_SLEEP_SEC = 2
+# Crawl interval (拟人化随机延迟区间，单位：秒)
+CRAWLER_MAX_SLEEP_SEC = 8
+CRAWLER_SLEEP_SEC_MIN = 6
+CRAWLER_SLEEP_SEC_MAX = 12
 
 # 是否禁用 SSL 证书验证。仅在使用企业代理、Burp Suite、mitmproxy 等会注入自签名证书的中间人代理时设为 True。
 # 警告：禁用 SSL 验证将使所有流量暴露于中间人攻击风险，请勿在生产环境中开启。

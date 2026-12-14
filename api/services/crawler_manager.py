@@ -17,9 +17,10 @@
 # 使用本代码即表示您同意遵守上述原则和LICENSE中的所有条款。
 
 import asyncio
-import subprocess
-import signal
 import os
+import re
+import signal
+import subprocess
 from typing import Optional, List
 from datetime import datetime
 from pathlib import Path
@@ -27,10 +28,26 @@ from pathlib import Path
 from ..schemas import CrawlerStartRequest, LogEntry
 from database.db_session import get_session
 from database.models import CollectionLog
+from tools import utils
+from tools.run_logger import append_log_line, update_latest_symlink
+
+
+_PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 
 
 class CrawlerManager:
     """Crawler process manager"""
+
+    @staticmethod
+    def _build_subprocess_env(base_env: Optional[dict] = None, task_id: Optional[int] = None) -> dict:
+        """Build crawler subprocess environment without inheriting shell proxy env vars."""
+        env_vars = dict(os.environ if base_env is None else base_env)
+        for key in _PROXY_ENV_KEYS:
+            env_vars.pop(key, None)
+        env_vars["PYTHONUNBUFFERED"] = "1"
+        if task_id:
+            env_vars["CRAWLER_TASK_ID"] = str(task_id)
+        return env_vars
 
     def __init__(self):
         self._lock = asyncio.Lock()
@@ -43,11 +60,17 @@ class CrawlerManager:
         self._read_task: Optional[asyncio.Task] = None
         self._current_task_id: Optional[int] = None
         self._current_log_file: Optional[Path] = None
+        self._monitor_log_file: Optional[Path] = None
         self.ended_at: Optional[datetime] = None
         self.total_collected: int = 0
         self.new_count: int = 0
         self.updated_count: int = 0
         self.duplicate_count: int = 0
+        self.auth_expired: bool = False
+        self.risk_controlled: bool = False
+        self.verify_type: str = ""
+        self.has_error: bool = False
+        self.last_error: str = ""
         # Project root directory
         self._project_root = Path(__file__).parent.parent.parent
         # Log queue - for pushing to WebSocket
@@ -58,19 +81,21 @@ class CrawlerManager:
         return self._logs
 
     def get_log_queue(self) -> asyncio.Queue:
-        """Get or create log queue"""
+        """Get or create bounded log queue (prevents unbounded growth when WS unused)."""
         if self._log_queue is None:
-            self._log_queue = asyncio.Queue()
+            self._log_queue = asyncio.Queue(maxsize=2000)
         return self._log_queue
 
     def _create_log_entry(self, message: str, level: str = "info") -> LogEntry:
         """Create log entry"""
         self._log_id += 1
+        current_ip = utils.get_current_ip_nonblocking()
         entry = LogEntry(
             id=self._log_id,
             timestamp=datetime.now().strftime("%H:%M:%S"),
             level=level,
-            message=message
+            message=message,
+            ip=current_ip
         )
         self._logs.append(entry)
         # Keep last 500 logs
@@ -79,19 +104,56 @@ class CrawlerManager:
         return entry
 
     async def _push_log(self, entry: LogEntry):
-        """Push log to queue"""
+        """Push log to bounded queue, evicting oldest entry if full."""
         if self._log_queue is not None:
+            if self._log_queue.full():
+                try:
+                    self._log_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
             try:
                 self._log_queue.put_nowait(entry)
             except asyncio.QueueFull:
                 pass
 
+    def get_monitor_log_file(self) -> Optional[Path]:
+        """Return active monitor session log file path if any."""
+        return self._monitor_log_file
+
+    def start_monitor_log(self, task_id: Optional[int] = None, log_dir: Optional[Path] = None) -> Path:
+        """Create a dedicated unified log file for the current monitoring run."""
+        target_dir = log_dir or (self._project_root / "logs")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        tid_part = f"task_{task_id}" if task_id else "session"
+        log_path = target_dir / f"monitor_{tid_part}_{ts_str}.log"
+        self._monitor_log_file = log_path
+        append_log_line(
+            log_path,
+            f"=== Monitor Run Started (task_id={task_id or 0}) -> {log_path} ===",
+            include_timestamp=True,
+        )
+        update_latest_symlink(log_path, "latest_monitor.log")
+        return log_path
+
+    def stop_monitor_log(self, reason: str = "Monitor session ended") -> None:
+        """Finalize and detach active monitor session log file."""
+        if self._monitor_log_file is not None:
+            append_log_line(self._monitor_log_file, f"=== {reason} ===", include_timestamp=True)
+            self._monitor_log_file = None
+
     async def add_system_log(self, message: str, level: str = "info"):
-        """Add a system-level log entry that will appear in the UI"""
+        """Add a system-level log entry that will appear in the UI and persist to local log files."""
         entry = self._create_log_entry(f"[SYSTEM] {message}", level)
         await self._push_log(entry)
         # Also print to terminal
         print(f"SYSTEM: {message}")
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        formatted_line = f"[{ts}] [{level.upper()}] SYSTEM: {message}"
+        if self._monitor_log_file is not None:
+            append_log_line(self._monitor_log_file, formatted_line, include_timestamp=False)
+        if self._current_log_file is not None:
+            append_log_line(self._current_log_file, formatted_line, include_timestamp=False)
 
     def _parse_log_level(self, line: str) -> str:
         """Parse log level"""
@@ -119,11 +181,16 @@ class CrawlerManager:
             self.total_collected = 0
             self.new_count = 0
             self.updated_count = 0
+            self.auth_expired = False
+            self.risk_controlled = False
+            self.verify_type = ""
             self.duplicate_count = 0
+            self.has_error = False
+            self.last_error = ""
 
             # Clear pending queue (don't replace object to avoid WebSocket broadcast coroutine holding old queue reference)
             if self._log_queue is None:
-                self._log_queue = asyncio.Queue()
+                self._log_queue = asyncio.Queue(maxsize=2000)
             else:
                 try:
                     while True:
@@ -131,62 +198,69 @@ class CrawlerManager:
                 except asyncio.QueueEmpty:
                     pass
 
-            # Build command line arguments
-            cmd = self._build_command(config)
+            # Record to database first to get task_id
+            try:
+                async with get_session() as session:
+                    if session:
+                        db_log = CollectionLog(
+                            platform=config.platform.value,
+                            crawler_type=config.crawler_type.value,
+                            keyword=config.keywords or config.specified_ids or config.creator_ids or "",
+                            status="running",
+                            start_time=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        )
+                        session.add(db_log)
+                        await session.flush()
+                        self._current_task_id = db_log.id
+                        await session.commit()
+                        
+                        # Create fresh timestamped log file per run to avoid appending onto stale history logs
+                        log_dir = self._project_root / "logs"
+                        log_dir.mkdir(exist_ok=True)
+                        ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+                        self._current_log_file = log_dir / f"task_{self._current_task_id}_{ts_str}.log"
+                        self._current_log_file.write_text("", encoding="utf-8")
+                        
+                        # Save log file path back to DB
+                        db_log.log_file_path = str(self._current_log_file.relative_to(self._project_root))
+                        await session.commit()
+            except Exception as db_e:
+                print(f"Failed to save collection log to DB: {db_e}")
+
+            # Build command line arguments with task_id
+            cmd = self._build_command(config, task_id=self._current_task_id)
 
             # Log start information
             entry = self._create_log_entry(f"Starting crawler: {' '.join(cmd)}", "info")
             await self._push_log(entry)
 
             try:
-                # Start subprocess
+                # Start subprocess with proxy env vars stripped so crawler stays direct unless IP pool is enabled
+                env_vars = self._build_subprocess_env(task_id=self._current_task_id)
+
                 self.process = subprocess.Popen(
                     cmd,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
                     encoding='utf-8',
+                    errors='replace',
                     bufsize=1,
                     cwd=str(self._project_root),
-                    env={**os.environ, "PYTHONUNBUFFERED": "1"}
+                    env=env_vars,
+                    start_new_session=(os.name != "nt")
                 )
 
                 self.status = "running"
                 self.started_at = datetime.now()
                 self.current_config = config
 
+                current_ip = utils.get_current_ip_nonblocking()
                 entry = self._create_log_entry(
-                    f"Crawler started on platform: {config.platform.value}, type: {config.crawler_type.value}",
+                    f"Crawler started on platform: {config.platform.value}, type: {config.crawler_type.value}, task_id: {self._current_task_id or 'unknown'}, IP: {current_ip}",
                     "success"
                 )
                 await self._push_log(entry)
-
-                # Record to database
-                try:
-                    async with get_session() as session:
-                        if session:
-                            db_log = CollectionLog(
-                                platform=config.platform.value,
-                                crawler_type=config.crawler_type.value,
-                                keyword=config.keywords or config.specified_ids or config.creator_ids or "",
-                                status="running",
-                                start_time=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                            )
-                            session.add(db_log)
-                            await session.flush()
-                            self._current_task_id = db_log.id
-                            await session.commit()
-                            
-                            # Create log file
-                            log_dir = self._project_root / "logs"
-                            log_dir.mkdir(exist_ok=True)
-                            self._current_log_file = log_dir / f"task_{self._current_task_id}.log"
-                            
-                            # Save log file path back to DB
-                            db_log.log_file_path = str(self._current_log_file.relative_to(self._project_root))
-                            await session.commit()
-                except Exception as db_e:
-                    print(f"Failed to save collection log to DB: {db_e}")
 
                 # Start log reading task
                 self._read_task = asyncio.create_task(self._read_output())
@@ -198,6 +272,24 @@ class CrawlerManager:
                 await self._push_log(entry)
                 return False
 
+    @staticmethod
+    def _reap_and_close_process(proc: Optional[subprocess.Popen]) -> None:
+        """Close subprocess stdout pipe and reap exited child without leaking zombie FDs."""
+        if proc is None:
+            return
+        try:
+            if proc.stdout:
+                proc.stdout.close()
+        except Exception:
+            pass
+        try:
+            if proc.poll() is None:
+                proc.wait(timeout=2)
+            else:
+                proc.wait(timeout=0)
+        except Exception:
+            pass
+
     async def stop(self) -> bool:
         """Stop crawler process"""
         async with self._lock:
@@ -205,23 +297,42 @@ class CrawlerManager:
                 return False
 
             self.status = "stopping"
+            proc = self.process
             entry = self._create_log_entry("Sending SIGTERM to crawler process...", "warning")
             await self._push_log(entry)
 
             try:
-                self.process.send_signal(signal.SIGTERM)
+                if os.name != "nt":
+                    try:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    except Exception:
+                        proc.send_signal(signal.SIGTERM)
+                else:
+                    proc.send_signal(signal.SIGTERM)
 
-                # Wait for graceful exit (up to 15 seconds)
-                for _ in range(30):
-                    if self.process.poll() is not None:
+                # Wait for graceful exit (up to 8 seconds to let main.py close CDP tabs / flush Excel)
+                for _ in range(16):
+                    if proc.poll() is not None:
                         break
                     await asyncio.sleep(0.5)
 
-                # If still not exited, force kill
-                if self.process.poll() is None:
+                # If still not exited, force kill the entire process group
+                if proc.poll() is None:
                     entry = self._create_log_entry("Process not responding, sending SIGKILL...", "warning")
                     await self._push_log(entry)
-                    self.process.kill()
+                    if os.name != "nt":
+                        try:
+                            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        except Exception:
+                            proc.kill()
+                    else:
+                        proc.kill()
+
+                await asyncio.to_thread(self._reap_and_close_process, proc)
 
                 entry = self._create_log_entry("Crawler process terminated", "info")
                 await self._push_log(entry)
@@ -231,7 +342,22 @@ class CrawlerManager:
                 await self._push_log(entry)
 
             self.status = "idle"
-            
+            self.ended_at = datetime.now()
+
+            # Allow log reading task briefly to drain trailing output before cancelling
+            if self._read_task:
+                read_task = self._read_task
+                if not read_task.done():
+                    try:
+                        await asyncio.wait_for(asyncio.shield(read_task), timeout=1.0)
+                    except (asyncio.TimeoutError, asyncio.CancelledError):
+                        read_task.cancel()
+                        try:
+                            await read_task
+                        except (asyncio.CancelledError, Exception):
+                            pass
+                self._read_task = None
+
             # Update database log
             if self._current_task_id:
                 try:
@@ -243,19 +369,14 @@ class CrawlerManager:
                             if db_log:
                                 db_log.status = "stopped"
                                 db_log.end_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                                db_log.total_count = self.total_collected
+                                final_count = self.total_collected if self.total_collected > 0 else (self.new_count + self.updated_count)
+                                db_log.total_count = final_count
                                 await session.commit()
                 except Exception as db_e:
                     print(f"Failed to update collection log in DB: {db_e}")
                 self._current_task_id = None
-            
+
             self.current_config = None
-
-            # Cancel log reading task
-            if self._read_task:
-                self._read_task.cancel()
-                self._read_task = None
-
             return True
 
     def get_status(self) -> dict:
@@ -270,7 +391,7 @@ class CrawlerManager:
             "error_message": None
         }
 
-    def _build_command(self, config: CrawlerStartRequest) -> list:
+    def _build_command(self, config: CrawlerStartRequest, task_id: Optional[int] = None) -> list:
         """Build main.py command line arguments"""
         cmd = ["uv", "run", "python", "main.py"]
 
@@ -301,11 +422,8 @@ class CrawlerManager:
         if config.max_notes_count > 0:
             cmd.extend(["--max_notes_count", str(config.max_notes_count)])
             
-        if config.start_date:
-            cmd.extend(["--start_date", config.start_date])
-            
-        if config.end_date:
-            cmd.extend(["--end_date", config.end_date])
+        cmd.extend(["--start_date", config.start_date if config.start_date else ""])
+        cmd.extend(["--end_date", config.end_date if config.end_date else ""])
 
         if config.platform.value == "wb" and config.search_sort_type:
             # For backward compatibility or internal mapping if needed
@@ -313,7 +431,186 @@ class CrawlerManager:
         elif config.search_sort_type:
             cmd.extend(["--search_sort_type", config.search_sort_type])
 
+        if hasattr(config, "weibo_exclude_verified_users"):
+            cmd.extend(["--weibo_exclude_verified_users", "true" if config.weibo_exclude_verified_users else "false"])
+
+        max_text_len = getattr(config, "max_text_length", 50)
+        cmd.extend(["--max_text_length", str(max_text_len)])
+
+        if hasattr(config, "main_mandatory_keyword") and config.main_mandatory_keyword:
+            cmd.extend(["--main_mandatory_keyword", config.main_mandatory_keyword])
+
+        if hasattr(config, "exclude_keywords") and config.exclude_keywords:
+            cmd.extend(["--exclude_keywords", config.exclude_keywords])
+
+        if hasattr(config, "enable_peer_filter"):
+            cmd.extend(["--enable_peer_filter", "true" if config.enable_peer_filter else "false"])
+
+        if hasattr(config, "peer_filter_action") and config.peer_filter_action:
+            cmd.extend(["--peer_filter_action", str(config.peer_filter_action)])
+
+        if hasattr(config, "real_user_keywords") and config.real_user_keywords:
+            cmd.extend(["--real_user_keywords", config.real_user_keywords])
+
+        if hasattr(config, "peer_author_keywords") and config.peer_author_keywords:
+            cmd.extend(["--peer_author_keywords", config.peer_author_keywords])
+
+        if hasattr(config, "peer_title_keywords") and config.peer_title_keywords:
+            cmd.extend(["--peer_title_keywords", config.peer_title_keywords])
+
+        if hasattr(config, "peer_text_keywords") and config.peer_text_keywords:
+            cmd.extend(["--peer_text_keywords", config.peer_text_keywords])
+
+        if hasattr(config, "peer_emoji_threshold") and config.peer_emoji_threshold is not None:
+            cmd.extend(["--peer_emoji_threshold", str(config.peer_emoji_threshold)])
+
+        if task_id:
+            cmd.extend(["--task_id", str(task_id)])
+
+        if getattr(config, "monitor_mode", False):
+            cmd.extend(["--monitor_mode", "true"])
+
+        # 采集来源标记：监控/采集中心/主题任务各写各的，监控只发自己采的数据
+        _collect_source = getattr(config, "collect_source", None)
+        if not _collect_source:
+            _collect_source = "monitor" if getattr(config, "monitor_mode", False) else "collection"
+        cmd.extend(["--collect_source", str(_collect_source)])
+
+        if getattr(config, "enable_insurance_sales_check", False):
+            cmd.extend(["--enable_insurance_sales_check", "true"])
+
+        if getattr(config, "enable_author_fusion", False):
+            cmd.extend(["--enable_author_fusion", "true"])
+
         return cmd
+
+    @staticmethod
+    def _extract_collected_count(line: str) -> tuple[bool, int]:
+        """Parse collected item count from both [FINAL] and live [PROGRESS] crawler stdout lines."""
+        clean_line = re.sub(r"\x1b\[[0-9;]*m", "", line or "")
+        if "Total" in clean_line and "collected" in clean_line:
+            final_match = re.search(
+                r"Total(?:\s+items)?\s+collected(?:\s+across\s+\d+\s+keyword\(s\))?\s*:\s*(\d+)",
+                clean_line,
+            )
+            if final_match:
+                return True, int(final_match.group(1))
+        if "[PROGRESS]" in clean_line and "collected:" in clean_line:
+            round_match = re.search(r"\[PROGRESS\][^\n]*?\(round total:\s*(\d+)\)\s*collected:", clean_line)
+            if round_match:
+                return False, int(round_match.group(1))
+            item_match = re.search(r"\[PROGRESS\][^\n]*?\bitem\s+(\d+)/\d+\s+collected:", clean_line)
+            if item_match:
+                return False, int(item_match.group(1))
+        return False, -1
+
+    @staticmethod
+    def _is_data_payload_log(clean_line: str) -> bool:
+        """Return True if a crawler stdout line dumps scraped post/comment dicts or AI summaries."""
+        payload_markers = (
+            "[store.",
+            "xhs note:",
+            "xhs note comment:",
+            "xhs creator:",
+            "[Storage]",
+            "[DataFilter]",
+            "Exclude item containing",
+            "🤖 [AI打标",
+            "🕵️ [作者AI画像",
+            "🛡️ [作者直判",
+        )
+        return any(marker in clean_line for marker in payload_markers)
+
+    async def _process_log_line(self, line: str, is_remaining: bool = False):
+        """Parse and dispatch a single crawler stdout line uniformly."""
+        clean_line = re.sub(r"\x1b\[[0-9;]*m", "", line or "")
+        level = self._parse_log_level(clean_line)
+        entry = self._create_log_entry(line, level)
+        await self._push_log(entry)
+
+        is_final_count, parsed_count = self._extract_collected_count(clean_line)
+        if parsed_count >= 0:
+            if is_final_count:
+                self.total_collected = parsed_count
+            else:
+                self.total_collected = max(self.total_collected, parsed_count)
+
+        if "[Storage]" in clean_line and "Status:" in clean_line:
+            if "Status: New" in clean_line:
+                self.new_count += 1
+            elif "Status: Update" in clean_line:
+                self.updated_count += 1
+            elif "Status: Duplicate" in clean_line:
+                self.duplicate_count += 1
+
+        if not self._is_data_payload_log(clean_line):
+            # Check for temporary risk control / rate limit / captcha challenge / polluted cookie context
+            is_risk_hit = any(
+                k in clean_line
+                for k in (
+                    "触发安全验证",
+                    "检测到浏览器滑块",
+                    "滑块/安全验证",
+                    "Cookie 上下文被覆写",
+                    "Cookie 上下文异常",
+                    "HTTP 461",
+                    "HTTP 471",
+                    "IPBlockError",
+                    "RiskControlError",
+                    "CAPTCHA detected",
+                    "请求过于频繁",
+                )
+            ) or bool(re.search(r"(?<![0-9a-fA-F])300012(?![0-9a-fA-F])", clean_line))
+
+            if is_risk_hit:
+                self.risk_controlled = True
+                self.last_error = "触发小红书频控/安全验证限制"
+                vt_match = re.search(r"Verifytype[:=]\s*([0-9A-Za-z_-]+)", clean_line)
+                if vt_match and vt_match.group(1).lower() != "none":
+                    self.verify_type = vt_match.group(1)
+                    self.last_error = f"触发小红书安全验证 (Verifytype={self.verify_type})"
+                elif not self.verify_type and "Cookie 上下文" in clean_line:
+                    self.verify_type = "cookie_context"
+                    self.last_error = "检测到 Cookie 上下文异常 (Verifytype=cookie_context)"
+
+            # Check for genuine login expiration (QR code / not logged in / mid-crawl expired / missing login UI)
+            if any(
+                k in clean_line
+                for k in (
+                    "waiting for scan code login",
+                    "Login xiaohongshu failed",
+                    "未登录",
+                    "请扫码",
+                    "请重新扫码",
+                    "登录态已失效",
+                    "AuthExpiredError",
+                    "点击登录按钮失败",
+                    "仍未找到二维码",
+                )
+            ):
+                self.auth_expired = True
+
+            # Check for crawler fatal error or CDP connection block
+            if "Crawler failed:" in clean_line or "Traceback (most recent call last)" in clean_line or "CDP 浏览器连接失败" in clean_line:
+                self.has_error = True
+                self.last_error = line
+
+        prefix = "CRAWLER (remaining): " if is_remaining else "CRAWLER: "
+        print(f"{prefix}{line}")
+
+        ip_tag = f" [IP: {utils.get_current_ip_nonblocking()}]" if "[IP:" not in line else ""
+        if self._current_log_file:
+            append_log_line(
+                self._current_log_file,
+                f"[{datetime.now().strftime('%H:%M:%S')}] [{level.upper()}]{ip_tag} {line}",
+                include_timestamp=False,
+            )
+        if self._monitor_log_file:
+            append_log_line(
+                self._monitor_log_file,
+                f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] [{level.upper()}]{ip_tag} {prefix}{line}",
+                include_timestamp=False,
+            )
 
     async def _read_output(self):
         """Asynchronously read process output"""
@@ -328,33 +625,7 @@ class CrawlerManager:
                 if line:
                     line = line.strip()
                     if line:
-                        level = self._parse_log_level(line)
-                        entry = self._create_log_entry(line, level)
-                        await self._push_log(entry)
-                        
-                        # Parse total collected count if present
-                        if "Total" in line and "collected:" in line:
-                            try:
-                                import re
-                                match = re.search(r"Total(?: items)? collected: (\d+)", line)
-                                if match:
-                                    self.total_collected = int(match.group(1))
-                            except:
-                                pass
-                        
-                        # Parse storage status
-                        if "[Storage]" in line and "Status:" in line:
-                            if "Status: New" in line: self.new_count += 1
-                            elif "Status: Update" in line: self.updated_count += 1
-                            elif "Status: Duplicate" in line: self.duplicate_count += 1
-                        
-                        # Print to main terminal for real-time visibility
-                        print(f"CRAWLER: {line}")
-                        
-                        # Save to file
-                        if self._current_log_file:
-                            with open(self._current_log_file, "a", encoding="utf-8") as f:
-                                f.write(f"[{datetime.now().strftime('%H:%M:%S')}] [{level.upper()}] {line}\n")
+                        await self._process_log_line(line, is_remaining=False)
 
             # Process ended
             if self.process and self.process.stdout:
@@ -365,29 +636,17 @@ class CrawlerManager:
                     for line in remaining.strip().split('\n'):
                         line = line.strip()
                         if line:
-                            level = self._parse_log_level(line)
-                            entry = self._create_log_entry(line, level)
-                            await self._push_log(entry)
-                            
-                            # Parse total collected count from remaining output
-                            if "Total" in line and "collected:" in line:
-                                try:
-                                    import re
-                                    match = re.search(r"Total(?: items)? collected: (\d+)", line)
-                                    if match:
-                                        self.total_collected = int(match.group(1))
-                                except:
-                                    pass
-                            
-                            print(f"CRAWLER (remaining): {line}")
+                            await self._process_log_line(line, is_remaining=True)
 
             # Process ended
             if self.status == "running":
                 exit_code = self.process.returncode if self.process else -1
-                if exit_code == 0:
+                if exit_code == 0 and not self.has_error:
                     entry = self._create_log_entry("Crawler completed successfully", "success")
                 else:
-                    entry = self._create_log_entry(f"Crawler exited with code: {exit_code}", "warning")
+                    self.has_error = True
+                    err_msg = self.last_error or f"Exited with code {exit_code}"
+                    entry = self._create_log_entry(f"Crawler failed: {err_msg}", "error")
                 await self._push_log(entry)
                 self.status = "idle"
                 self.ended_at = datetime.now()
@@ -401,14 +660,14 @@ class CrawlerManager:
                                 result = await session.execute(select(CollectionLog).where(CollectionLog.id == self._current_task_id))
                                 db_log = result.scalar_one_or_none()
                                 if db_log:
-                                    db_log.status = "completed" if exit_code == 0 else "error"
+                                    db_log.status = "completed" if (exit_code == 0 and not self.has_error) else "error"
                                     db_log.end_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                                    # Strictly use the sum of new and updated items as the ground truth
-                                    final_count = self.new_count + self.updated_count
+                                    # Strictly use the sum of new and updated items as the ground truth, fallback to total_collected if 0
+                                    final_count = self.total_collected if self.total_collected > 0 else (self.new_count + self.updated_count)
                                     db_log.total_count = final_count
                                     
                                     # Add detail summary to logs field
-                                    summary = f"Total: {final_count}, New: {self.new_count}, Updated: {self.updated_count}, Duplicates: {self.duplicate_count}"
+                                    summary = f"Total: {final_count}, New: {self.new_count}, Updated: {self.updated_count}, Duplicates: {self.duplicate_count} | IP: {utils.get_current_ip_nonblocking()}"
                                     # Save a snippet of logs
                                     log_text = summary + "\n" + "\n".join([l.message for l in self._logs[-50:]])
                                     db_log.logs = log_text
@@ -420,8 +679,35 @@ class CrawlerManager:
         except asyncio.CancelledError:
             pass
         except Exception as e:
+            self.has_error = True
+            if not self.last_error:
+                self.last_error = f"Error reading output: {str(e)}"
             entry = self._create_log_entry(f"Error reading output: {str(e)}", "error")
             await self._push_log(entry)
+            if self.status == "running":
+                self.status = "error"
+                self.ended_at = datetime.now()
+            if self._current_task_id:
+                try:
+                    async with get_session() as session:
+                        if session:
+                            from sqlalchemy import select
+                            result = await session.execute(select(CollectionLog).where(CollectionLog.id == self._current_task_id))
+                            db_log = result.scalar_one_or_none()
+                            if db_log and db_log.status == "running":
+                                db_log.status = "error"
+                                db_log.end_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                                db_log.logs = f"Output reader exception: {e}"
+                                await session.commit()
+                except Exception as db_e:
+                    print(f"Failed to update error collection log in DB: {db_e}")
+                self._current_task_id = None
+        finally:
+            if self.status == "running" and self.process and self.process.poll() is not None:
+                self.status = "idle"
+                self.ended_at = self.ended_at or datetime.now()
+            if self.process and self.process.poll() is not None:
+                self._reap_and_close_process(self.process)
 
 
 # Global singleton

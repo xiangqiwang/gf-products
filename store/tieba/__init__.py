@@ -72,6 +72,12 @@ async def update_tieba_note(note_item: TiebaNote):
     Returns:
 
     """
+    from tools.data_filter import should_skip_item
+    skip, reason = should_skip_item(note_item, platform="tieba")
+    if skip:
+        utils.logger.info(f"[store.tieba.update_tieba_note] Skipping tieba note: {reason}")
+        return
+
     note_item.source_keyword = source_keyword_var.get()
     save_note_item = note_item.model_dump()
     save_note_item.update({"last_modify_ts": utils.get_current_timestamp()})

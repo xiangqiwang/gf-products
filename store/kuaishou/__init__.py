@@ -57,6 +57,13 @@ async def update_kuaishou_video(video_item: Dict):
     if not video_id:
         return
     user_info = video_item.get("author", {})
+
+    from tools.data_filter import should_skip_item
+    skip, reason = should_skip_item(video_item, user_info=user_info, platform="kuaishou")
+    if skip:
+        utils.logger.info(f"[store.kuaishou.update_kuaishou_video] Skipping video {video_id}: {reason}")
+        return
+
     save_content_item = {
         "video_id": video_id,
         "video_type": str(video_item.get("type")),

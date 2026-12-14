@@ -47,7 +47,7 @@ from var import crawler_type_var, source_keyword_var
 from .client import WeiboClient
 from .exception import DataFetchError
 from .field import SearchType
-from .help import filter_search_result_card
+from .help import filter_search_result_card, is_verified_user, get_mblog_text
 from .login import WeiboLogin
 
 
@@ -93,7 +93,7 @@ class WeiboCrawler(AbstractCrawler):
                 await self.browser_context.add_init_script(path="libs/stealth.min.js")
 
 
-            self.context_page = await self.browser_context.new_page()
+            self.context_page = await self.get_or_create_page(self.browser_context)
             await self.context_page.goto(self.index_url)
             await asyncio.sleep(2)
 
@@ -155,9 +155,16 @@ class WeiboCrawler(AbstractCrawler):
         }
         
         # Priority: Global SEARCH_SORT_TYPE > Platform specific WEIBO_SEARCH_TYPE
-        if config.SEARCH_SORT_TYPE in sort_mapping:
-            search_type = sort_mapping[config.SEARCH_SORT_TYPE]
-            utils.logger.info(f"[WeiboCrawler.search] Using global sort: {config.SEARCH_SORT_TYPE} -> {search_type.value}")
+        raw_sorts = [t.strip().lower() for t in config.SEARCH_SORT_TYPE.split(",") if t.strip()] if getattr(config, "SEARCH_SORT_TYPE", None) else []
+        primary_sort = None
+        for s in raw_sorts:
+            if s in sort_mapping:
+                primary_sort = s
+                break
+
+        if primary_sort:
+            search_type = sort_mapping[primary_sort]
+            utils.logger.info(f"[WeiboCrawler.search] Using sort: {primary_sort} -> {search_type.value}")
         else:
             # Fallback to existing weibo specific config
             weibo_search_type_map = {
@@ -172,14 +179,17 @@ class WeiboCrawler(AbstractCrawler):
 
         valid_count = 0
         consecutive_skip_pages = 0
-        max_search_pages = 50  # Hard limit to avoid infinite loops
+        import math
+        target_count = config.CRAWLER_MAX_NOTES_COUNT or 20
+        max_search_pages = max(50, math.ceil(target_count / 20) * 3)
 
         # Support both comma and space separators for keywords
         import re
         keyword_list = [k.strip() for k in re.split(r'[,，\s]+', config.KEYWORDS) if k.strip()]
         
-        for keyword in keyword_list:
-            source_keyword_var.set(keyword)
+        for raw_keyword in keyword_list:
+            keyword = raw_keyword
+            source_keyword_var.set(raw_keyword)
             utils.logger.info(f"[WeiboCrawler.search] Current search keyword: {keyword}")
             page = start_page
             
@@ -206,11 +216,19 @@ class WeiboCrawler(AbstractCrawler):
                     mblog: Dict = note_item.get("mblog")
                     if not mblog:
                         continue
-                        
+
                     # If full text fetching is enabled, get full text for this note
                     if config.ENABLE_WEIBO_FULL_TEXT:
                         note_item = await self.get_note_full_text(note_item)
                         mblog = note_item.get("mblog") # Refresh mblog after full text fetch
+
+                    user_info: Dict = mblog.get("user", {})
+                    # Unified filter for verified user and text length limit
+                    from tools.data_filter import should_skip_item
+                    skip, reason = should_skip_item(note_item, user_info=user_info, platform="weibo")
+                    if skip:
+                        utils.logger.info(f"[WeiboCrawler.search] {reason}. Skipping note.")
+                        continue
                     
                     # Validate date range if configured
                     if config.START_DATE or config.END_DATE:

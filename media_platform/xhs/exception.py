@@ -31,3 +31,20 @@ class IPBlockError(RequestError):
 
 class NoteNotFoundError(RequestError):
     """Note does not exist or is abnormal"""
+
+
+class RiskControlError(RequestError):
+    """Triggered HTTP 461/471 risk control or captcha verification"""
+
+    def __init__(self, message: str, status_code: int = 461, verify_type: str = "", verify_uuid: str = ""):
+        super().__init__(message)
+        self.status_code = status_code
+        self.verify_type = verify_type
+        self.verify_uuid = verify_uuid
+
+
+class AuthExpiredError(RequestError):
+    """Mid-crawl authentication/session expiration confirmed by XHS selfinfo"""
+
+
+FATAL_CRAWL_ERRORS = (RiskControlError, IPBlockError, AuthExpiredError)

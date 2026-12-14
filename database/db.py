@@ -47,7 +47,7 @@ async def init_db(db_type: str = None):
     await init_table_schema(db_type)
 
 async def close():
-    """
-    Placeholder for closing database connections if needed in the future.
-    """
-    pass
+    """Dispose cached async database engines cleanly on shutdown."""
+    from database.db_session import dispose_all_engines
+
+    await dispose_all_engines()

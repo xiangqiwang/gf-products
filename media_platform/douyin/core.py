@@ -21,6 +21,7 @@ import asyncio
 import os
 import datetime
 import random
+import math
 from asyncio import Task
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -95,7 +96,7 @@ class DouYinCrawler(AbstractCrawler):
                 # stealth.min.js is a js script to prevent the website from detecting the crawler.
                 await self.browser_context.add_init_script(path="libs/stealth.min.js")
 
-            self.context_page = await self.browser_context.new_page()
+            self.context_page = await self.get_or_create_page(self.browser_context)
             await self.context_page.goto(self.index_url)
 
             self.dy_client = await self.create_douyin_client(httpx_proxy_format)
@@ -138,15 +139,23 @@ class DouYinCrawler(AbstractCrawler):
             "general": SearchSortType.GENERAL,
             "popular": SearchSortType.MOST_LIKE
         }
-        dy_sort = sort_mapping.get(config.SEARCH_SORT_TYPE, SearchSortType.GENERAL)
+        raw_sorts = [t.strip().lower() for t in config.SEARCH_SORT_TYPE.split(",") if t.strip()] if getattr(config, "SEARCH_SORT_TYPE", None) else []
+        primary_sort = raw_sorts[0] if raw_sorts else "general"
+        dy_sort = sort_mapping.get(primary_sort, SearchSortType.GENERAL)
         
         start_page = config.START_PAGE  # start page number
         valid_count = 0
         consecutive_skip_pages = 0
-        max_search_pages = 50
+        target_count = config.CRAWLER_MAX_NOTES_COUNT or 20
+        max_search_pages = max(50, math.ceil(target_count / 20) * 3)
 
-        for keyword in config.KEYWORDS.split(","):
-            source_keyword_var.set(keyword)
+        for raw_keyword in config.KEYWORDS.split(","):
+            raw_keyword = raw_keyword.strip()
+            if not raw_keyword:
+                continue
+
+            keyword = raw_keyword
+            source_keyword_var.set(raw_keyword)
             utils.logger.info(f"[DouYinCrawler.search] Current keyword: {keyword}")
             page = start_page
             dy_search_id = ""
@@ -196,6 +205,12 @@ class DouYinCrawler(AbstractCrawler):
                                 utils.logger.info(f"[DouYinCrawler.search] Note date {post_date_str} is later than END_DATE {config.END_DATE}. Skipping.")
                                 continue
                                 
+                        from tools.data_filter import should_skip_item
+                        skip, reason = should_skip_item(aweme_info, user_info=aweme_info.get("author", {}), platform="douyin")
+                        if skip:
+                            utils.logger.info(f"[DouYinCrawler.search] {reason}. Skipping aweme {aweme_info.get('aweme_id')}.")
+                            continue
+
                         page_aweme_list.append(aweme_info.get("aweme_id", ""))
                         await douyin_store.update_douyin_aweme(aweme_item=aweme_info)
                         await self.get_aweme_media(aweme_item=aweme_info)

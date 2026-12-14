@@ -43,3 +43,52 @@ def filter_search_result_card(card_list: List[Dict]) -> List[Dict]:
                     note_list.append(card_group_item)
 
     return note_list
+
+
+def is_verified_user(user_info: Dict) -> bool:
+    """
+    Check if a Weibo user object is a verified user (Gold V, Blue V, Yellow V, Red V, etc.)
+    :param user_info: User dict from Weibo post/comment API
+    :return: True if user is verified, False otherwise
+    """
+    if not isinstance(user_info, dict):
+        return False
+
+    # 1. Check verified boolean flag
+    if user_info.get("verified", False):
+        return True
+
+    # 2. Check verified_type integer code (-1 is normal user)
+    verified_type = user_info.get("verified_type", -1)
+    if verified_type != -1:
+        return True
+
+    # 3. Check verified_type_ext
+    verified_type_ext = user_info.get("verified_type_ext", 0)
+    if verified_type_ext > 0:
+        return True
+
+    return False
+
+
+def get_mblog_text(mblog: Dict) -> str:
+    """
+    Extract full clean text from Weibo mblog dictionary
+    Handles longText, text_raw, raw_text, text and strips HTML tags/entities
+    """
+    import re
+    if not isinstance(mblog, dict):
+        return ""
+
+    text = ""
+    long_text = mblog.get("longText")
+    if isinstance(long_text, dict) and long_text.get("longTextContent"):
+        text = long_text.get("longTextContent")
+
+    if not text:
+        text = mblog.get("text_raw") or mblog.get("raw_text") or mblog.get("text") or ""
+
+    clean_text = re.sub(r"<.*?>", "", text)
+    clean_text = re.sub(r"&[a-zA-Z]+;", " ", clean_text)
+    return clean_text.strip()
+

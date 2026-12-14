@@ -189,7 +189,7 @@ class WeiboClient(ProxyRefreshMixin):
             "mid": mid_id,
             "max_id_type": max_id_type,
         }
-        if max_id > 0:
+        if max_id and max_id > 0:
             params.update({"max_id": max_id})
         referer_url = f"https://m.weibo.cn/detail/{mid_id}"
         headers = copy.copy(self.headers)
@@ -218,18 +218,24 @@ class WeiboClient(ProxyRefreshMixin):
         max_id_type = 0
         while not is_end and len(result) < max_count:
             comments_res = await self.get_note_comments(note_id, max_id, max_id_type)
-            max_id: int = comments_res.get("max_id")
-            max_id_type: int = comments_res.get("max_id_type")
-            comment_list: List[Dict] = comments_res.get("data", [])
-            is_end = max_id == 0
+            if not comments_res or not isinstance(comments_res, dict):
+                break
+            raw_max_id = comments_res.get("max_id")
+            max_id = int(raw_max_id) if raw_max_id is not None else 0
+            raw_max_id_type = comments_res.get("max_id_type")
+            max_id_type = int(raw_max_id_type) if raw_max_id_type is not None else 0
+            comment_list: List[Dict] = comments_res.get("data", []) or []
+            if not comment_list or max_id == 0:
+                is_end = True
             if len(result) + len(comment_list) > max_count:
                 comment_list = comment_list[:max_count - len(result)]
-            if callback:  # If callback function exists, execute it
+            if callback and comment_list:  # If callback function exists, execute it
                 await callback(note_id, comment_list)
             await asyncio.sleep(crawl_interval)
             result.extend(comment_list)
-            sub_comment_result = await self.get_comments_all_sub_comments(note_id, comment_list, callback)
-            result.extend(sub_comment_result)
+            if comment_list:
+                sub_comment_result = await self.get_comments_all_sub_comments(note_id, comment_list, callback)
+                result.extend(sub_comment_result)
         return result
 
     @staticmethod

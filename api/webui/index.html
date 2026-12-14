@@ -3,26 +3,32 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>MediaCrawler Data Center</title>
+    <title>XQEyes UGC商机嗅探</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css">
+    <link rel="stylesheet" href="/static/style.css?v=20261206_v4">
 </head>
 <body>
     <div class="app-container">
         <!-- Sidebar Navigation -->
         <aside class="sidebar">
             <div class="brand">
-                <h1>MediaCrawler</h1>
+                <h1>XQEyes UGC商机嗅探</h1>
             </div>
             <nav class="nav-menu">
                 <a href="#" class="nav-item active" data-target="collection">
                     <span class="icon">🕷️</span> 采集中心
+                </a>
+                <a href="#" class="nav-item" data-target="monitor">
+                    <span class="icon">📡</span> 实时监控
                 </a>
                 <a href="#" class="nav-item" data-target="query">
                     <span class="icon">📊</span> 数据查询
                 </a>
                 <a href="#" class="nav-item" data-target="history">
                     <span class="icon">📜</span> 采集历史
+                </a>
+                <a href="#" class="nav-item" data-target="filters">
+                    <span class="icon">🛡️</span> 过滤记录查询
                 </a>
             </nav>
         </aside>
@@ -39,7 +45,19 @@
                 <div class="card form-card">
                     <form id="crawler-form">
                         <div class="form-group">
-                            <label>目标平台</label>
+                            <label>运行模式</label>
+                            <div class="platform-tiled-container" id="run-mode-selector">
+                                <div class="platform-tile active" data-value="single">👤 单任务采集</div>
+                                <div class="platform-tile" data-value="topic">🎯 主题批量采集</div>
+                            </div>
+                            <input type="hidden" id="run_mode" name="run_mode" value="single">
+                            <div style="margin-top:8px;padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:0.8rem;color:#475569;line-height:1.5;">
+                                📌 采集中心只负责<b>入库</b>，<b>不会发送邮件</b>。需要自动巡检 + 邮件速报请到「📡 实时监控」，且监控只发送它自己采集到的数据。
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label id="platform-label">目标平台</label>
                             <div class="platform-tiled-container" id="platform-selector">
                                 <div class="platform-tile active" data-value="xhs">📕 小红书</div>
                                 <div class="platform-tile" data-value="wb">👁️ 微博</div>
@@ -51,26 +69,49 @@
                             <input type="hidden" id="platform" name="platform" value="xhs">
                         </div>
                         
-                        <div class="form-group">
+                        <div class="form-group single-only-field">
                             <label for="crawler_type">采集模式</label>
-                            <select id="crawler_type" name="crawler_type" required>
+                            <select id="crawler_type" name="crawler_type">
                                 <option value="search">关键词搜索 (Search)</option>
                                 <option value="detail">指定帖子 (Detail)</option>
                                 <option value="creator">创作者主页 (Creator)</option>
                             </select>
                         </div>
 
-                        <div class="form-group">
-                            <label for="login_type">登录方式</label>
-                            <select id="login_type" name="login_type" required>
-                                <option value="qrcode">扫码登录 (QR Code)</option>
-                                <option value="cookie">Cookie登录</option>
-                            </select>
+                        <div class="form-group single-only-field">
+                            <label for="login_type">登录方式与账号缓存管理</label>
+                            <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                                <select id="login_type" name="login_type" style="flex: 1; min-width: 160px;">
+                                    <option value="qrcode">扫码登录 (QR Code)</option>
+                                    <option value="cookie">Cookie登录</option>
+                                </select>
+                                <button type="button" class="btn btn-secondary-outline" id="btn-crawler-check-env" style="white-space: nowrap; font-size: 0.88rem; padding: 7px 12px;">
+                                    🩺 检测当前环境
+                                </button>
+                                <button type="button" class="btn btn-secondary-outline" id="btn-clear-login" style="white-space: nowrap; font-size: 0.88rem; padding: 7px 12px;">
+                                    🧹 清除小红书登录态
+                                </button>
+                            </div>
+                            <div id="crawler-env-check-panel" style="display: none; margin-top: 12px;"></div>
                         </div>
 
-                        <div class="form-group">
+                        <div class="form-group single-only-field">
                             <label for="keyword">搜索关键词 (或帖子ID)</label>
-                            <input type="text" id="keyword" name="keyword" placeholder="输入采集关键词，支持用英文逗号(,)分隔多个词..." required>
+                            <input type="text" id="keyword" name="keyword" placeholder="输入采集关键词，支持用英文逗号(,)分隔多个词..." value="车险,意外险,健康险,医疗险,宠物保险,想买保险,求推荐保险">
+                        </div>
+
+                        <!-- Topic Mode Fields -->
+                        <div class="form-group topic-only-field" style="display: none;">
+                            <label for="topic_title">监测主题名称</label>
+                            <div style="display: flex; gap: 10px;">
+                                <input type="text" id="topic_title" placeholder="例如：编程副业..." style="flex: 1;">
+                                <button type="button" class="btn btn-secondary-outline" id="btn-analyze-topic" style="white-space: nowrap;">✨ AI 智能拓词</button>
+                            </div>
+                        </div>
+
+                        <div class="form-group topic-only-field" style="display: none;">
+                            <label for="topic_keywords">任务关键词 (用逗号分隔，可由 AI 生成或手动修改)</label>
+                            <textarea id="topic_keywords" placeholder="AI 拓词生成的关键词将展示在这里，您也可直接编辑，如：程序员兼职, 编程接单, 软件开发..." rows="3" style="width: 100%; font-family: inherit; font-size: 0.95rem; line-height: 1.5; padding: 10px;"></textarea>
                         </div>
 
                         <div class="inline-form">
@@ -93,12 +134,148 @@
                         <!-- Global Advanced Settings -->
                         <div id="advanced-settings" class="advanced-settings">
                             <div class="form-group">
-                                <label for="search_sort_type">搜索排序方式</label>
-                                <select id="search_sort_type" name="search_sort_type">
-                                    <option value="latest" selected>最新 (实时优先)</option>
-                                    <option value="general">综合 (相关度优先)</option>
-                                    <option value="popular">热门 (点赞最高)</option>
-                                </select>
+                                <label>搜索排序方式 (可多选，默认全部勾选)</label>
+                                <div class="platform-tiled-container" id="sort-selector">
+                                    <div class="platform-tile active" data-value="latest">⏱️ 最新</div>
+                                    <div class="platform-tile active" data-value="general">🌀 综合</div>
+                                    <div class="platform-tile active" data-value="popular">🔥 热门</div>
+                                </div>
+                                <input type="hidden" id="search_sort_type" name="search_sort_type" value="latest,general,popular">
+                            </div>
+                            <div class="form-group" style="margin-top: 14px;">
+                                <label>融合搜索</label>
+                                <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; font-weight: 500; font-size: 0.9rem; line-height: 1.45;">
+                                    <input type="checkbox" id="enable_author_fusion" name="enable_author_fusion" checked
+                                           style="width: 17px; height: 17px; margin-top: 2px; accent-color: var(--accent-color); cursor: pointer;">
+                                    <span>🔎 同时匹配同名作者的作品
+                                        <span style="color:#64748b;font-weight:400;font-size:0.82rem;display:block;margin-top:2px;">
+                                            例：搜「红旗」除了内容含红旗的笔记，还会补采昵称叫「红旗 / 一汽红旗」的博主近期作品（每位作者最多 5 篇，会多出少量请求）
+                                        </span>
+                                    </span>
+                                </label>
+                            </div>
+                            <div class="form-group" style="margin-top: 14px;">
+                                <label>评论抓取配置</label>
+                                <div style="display: flex; gap: 24px; align-items: center; padding: 6px 0; flex-wrap: wrap;">
+                                    <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 500; font-size: 0.9rem;">
+                                        <input type="checkbox" id="enable_comments" name="enable_comments" checked
+                                               style="width: 17px; height: 17px; accent-color: var(--accent-color); cursor: pointer;">
+                                        💬 抓取帖子评论（默认开启）
+                                    </label>
+                                    <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 500; font-size: 0.9rem;">
+                                        <input type="checkbox" id="enable_sub_comments" name="enable_sub_comments"
+                                               style="width: 17px; height: 17px; accent-color: var(--accent-color); cursor: pointer;">
+                                        🔁 抓取子评论（回复，较慢）
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="form-group" id="weibo-filter-group" style="margin-top: 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 16px;">
+                                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                                    <label style="font-size: 1rem; font-weight: 700; color: #1e293b; margin-bottom: 0;">🛡️ 数据清洗与智能防营销配置（纯规则引擎·零Token开销·完全透明可见）</label>
+                                    <div style="display: flex; gap: 10px;">
+                                        <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-reset-rules" style="font-size: 0.8rem; padding: 3px 10px;">🔄 恢复默认规则词</button>
+                                        <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-clear-rules" style="font-size: 0.8rem; padding: 3px 10px;">🧹 清空规则词</button>
+                                    </div>
+                                </div>
+
+                                <div style="display: flex; gap: 20px; align-items: center; padding: 6px 0; flex-wrap: wrap; border-bottom: 1px dashed #cbd5e1; padding-bottom: 10px; margin-bottom: 12px;">
+                                    <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; font-size: 0.9rem; color: #0f172a;">
+                                        <input type="checkbox" id="enable_peer_filter" name="enable_peer_filter" checked
+                                               style="width: 17px; height: 17px; accent-color: var(--accent-color); cursor: pointer;">
+                                        ⚡ 开启智能同行营销清洗与真实发声识别
+                                    </label>
+                                    <label style="display: flex; align-items: center; gap: 6px; font-size: 0.88rem; color: #475569;">
+                                        同行处理策略:
+                                        <select id="peer_filter_action" name="peer_filter_action" style="padding: 4px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.85rem;">
+                                            <option value="tag" selected>🏷️ 智能打标入库 (推荐，可查可导，保留评论区客户)</option>
+                                            <option value="drop">🚫 直接拦截丢弃 (不存入数据库，记入过滤日志)</option>
+                                        </select>
+                                    </label>
+                                    <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 500; font-size: 0.88rem; color: #475569;">
+                                        <input type="checkbox" id="weibo_exclude_verified_users" name="weibo_exclude_verified_users" checked
+                                               style="width: 15px; height: 15px; accent-color: var(--accent-color); cursor: pointer;">
+                                        过滤蓝标/金标官方认证
+                                    </label>
+                                </div>
+
+                                <!-- Transparent Visible Rules Section -->
+                                <div id="transparent-rules-container" style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 12px;">
+                                    <!-- Positive Real User Whitelist -->
+                                    <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; padding: 10px 12px;">
+                                        <label for="real_user_keywords_input" style="font-size: 0.88rem; font-weight: 700; color: #166534; display: flex; justify-content: space-between;">
+                                            <span>🎯 真实用户保护词 (命中优先豁免保留)</span>
+                                            <span style="font-size: 0.78rem; font-weight: 400; color: #15803d;">多词逗号/换行隔开</span>
+                                        </label>
+                                        <textarea id="real_user_keywords_input" name="real_user_keywords_input" rows="3"
+                                                  placeholder="输入保护关键词或正则..."
+                                                  style="width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid #86efac; font-size: 0.84rem; font-family: monospace; resize: vertical; margin-top: 4px;">广告勿扰, 推销勿来, 广告勿来, 拒绝推销, 中介勿扰, 业务员勿扰, 广告勿进, 求推荐, 真诚发问, 帮忙看看, 大家看看, 纠结, 现身说法, 说下感受, 正颌手术, 肠胃镜, 拼团还差人, 有人拼</textarea>
+                                        <div style="font-size: 0.76rem; color: #166534; margin-top: 2px;">说明：含上述词的贴子会被判定为真实用户声音，优先保护不被营销规则误杀。</div>
+                                    </div>
+
+                                    <!-- Author Nickname Blacklist -->
+                                    <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; padding: 10px 12px;">
+                                        <label for="peer_author_keywords_input" style="font-size: 0.88rem; font-weight: 700; color: #991b1b; display: flex; justify-content: space-between;">
+                                            <span>👤 同行/营销作者昵称排除词</span>
+                                            <span style="font-size: 0.78rem; font-weight: 400; color: #b91c1c;">命中即定性同行</span>
+                                        </label>
+                                        <textarea id="peer_author_keywords_input" name="peer_author_keywords_input" rows="3"
+                                                  placeholder="输入同行昵称特征词..."
+                                                  style="width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid #fca5a5; font-size: 0.84rem; font-family: monospace; resize: vertical; margin-top: 4px;">保险, 规划, 顾问, 经纪, 诊所, 学堂, 带病体, 团队, 产险, 寿险, 代理, 说保, 话保, 话bx, 财富管理, 大童, 小雨伞, 银保众联, PA, ℡, 微信号</textarea>
+                                        <div style="font-size: 0.76rem; color: #991b1b; margin-top: 2px;">说明：发帖人昵称包含上述词汇直接定性为行业从业人员或中介号。</div>
+                                    </div>
+
+                                    <!-- Title Pattern Blacklist -->
+                                    <div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 10px 12px;">
+                                        <label for="peer_title_keywords_input" style="font-size: 0.88rem; font-weight: 700; color: #92400e; display: flex; justify-content: space-between;">
+                                            <span>📢 营销套路/软广标题排除词</span>
+                                            <span style="font-size: 0.78rem; font-weight: 400; color: #b45309;">标题模式特征</span>
+                                        </label>
+                                        <textarea id="peer_title_keywords_input" name="peer_title_keywords_input" rows="3"
+                                                  placeholder="输入营销标题套路词..."
+                                                  style="width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid #fcd34d; font-size: 0.84rem; font-family: monospace; resize: vertical; margin-top: 4px;">全网最细, 一张图, 一图, 保姆级, 最全, 避坑, 深度解读, 深度解析, 横向对比, 盘点, 别乱买, 建议等等, 幸亏没买, 后背一凉, 办卡送, 送宠物险, 送险, 福瑞版, 她享保, 好孕安康, 慢病百万医</textarea>
+                                        <div style="font-size: 0.76rem; color: #92400e; margin-top: 2px;">说明：标题带有自媒体盘点、焦虑制造、赠险引流或产品展业宣发名称。</div>
+                                    </div>
+
+                                    <!-- Sales Text & Poster Emojis -->
+                                    <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px;">
+                                        <label for="peer_text_keywords_input" style="font-size: 0.88rem; font-weight: 700; color: #334155; display: flex; justify-content: space-between;">
+                                            <span>💬 营销话术与展业海报排版检测</span>
+                                            <span style="font-size: 0.78rem; font-weight: 400; color: #64748b;">导流动作与Emoji</span>
+                                        </label>
+                                        <textarea id="peer_text_keywords_input" name="peer_text_keywords_input" rows="2"
+                                                  placeholder="输入营销话术或转化动作词..."
+                                                  style="width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.84rem; font-family: monospace; resize: vertical; margin-top: 4px;">评论区留言办卡, 私信我, 找我, 滴滴我, 快来联系, 出单, 家庭单多人多折, 除五类严重既往症, 万内赔付, 保险行业信息差, 保险同业, 做父母的，求的就是一份踏实安心, 趁早规划.*被拒保, 清凉一夏平安伴, 贵州学平险, 免健告百万医疗</textarea>
+                                        <div style="display: flex; gap: 8px; align-items: center; margin-top: 6px;">
+                                            <span style="font-size: 0.82rem; color: #475569; font-weight: 600;">🎨 展业海报Emoji检测阈值:</span>
+                                            <input type="number" id="peer_emoji_threshold_input" name="peer_emoji_threshold_input" value="3" min="0" max="20"
+                                                   style="width: 50px; padding: 2px 4px; border-radius: 4px; border: 1px solid #cbd5e1; font-size: 0.84rem; text-align: center;">
+                                            <span style="font-size: 0.76rem; color: #64748b;">个图标（检测图标集: 🏡🏥🔟👑👶💡💰🔸☀️🤔☂️🛡️💊）</span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <!-- Basic Length & Mandatory Filters -->
+                                <div style="display: flex; gap: 16px; align-items: center; padding-top: 8px; border-top: 1px dashed #e2e8f0; flex-wrap: wrap;">
+                                    <div style="display: flex; gap: 6px; align-items: center;">
+                                        <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.88rem;">
+                                            <input type="checkbox" id="enable_max_text_length" name="enable_max_text_length">
+                                            📏 字数上限
+                                        </label>
+                                        <input type="number" id="max_text_length_input" name="max_text_length_input" value="1000" min="1"
+                                               style="width: 65px; padding: 2px 5px; border-radius: 4px; border: 1px solid #ccc; font-size: 0.85rem; text-align: center;">
+                                        <span style="font-size: 0.82rem; color: #64748b;">字</span>
+                                    </div>
+                                    <div style="display: flex; gap: 6px; align-items: center;">
+                                        <label style="font-size: 0.88rem; color: #334155;">🔑 必含词:</label>
+                                        <input type="text" id="main_mandatory_keyword_input" name="main_mandatory_keyword_input" placeholder="可选，命中任一即可"
+                                               style="width: 180px; padding: 3px 8px; border-radius: 4px; border: 1px solid #ccc; font-size: 0.84rem;">
+                                    </div>
+                                    <div style="display: flex; gap: 6px; align-items: center;">
+                                        <label style="font-size: 0.88rem; color: #334155;">🚫 补充排除词:</label>
+                                        <input type="text" id="exclude_keywords_input" name="exclude_keywords_input" placeholder="可选，逗号分隔"
+                                               style="width: 180px; padding: 3px 8px; border-radius: 4px; border: 1px solid #ccc; font-size: 0.84rem;">
+                                    </div>
+                                </div>
                             </div>
                         </div>
 
@@ -131,6 +308,51 @@
                 <div class="status-indicator">
                     <span>当前状态: </span>
                     <span id="crawler-status" class="status-idle">空闲</span>
+                </div>
+
+                <!-- Topic Monitoring Status Panel -->
+                <div id="topic-monitoring-panel" style="display: none; margin-top: 24px;">
+                    <div class="inline-form" style="gap: 24px; margin-bottom: 24px;">
+                        <!-- Execution Progress & Panel -->
+                        <div class="card summary-card" id="topic-progress-card" style="flex: 1; margin-bottom: 0; display: flex; flex-direction: column; min-height: 320px;">
+                            <div class="summary-header">
+                                <h3>⚡ 监测队列状态</h3>
+                                <span class="status-badge" id="topic-status-badge">空闲</span>
+                            </div>
+                            
+                            <div id="topic-progress-bar-container" style="margin-top: 15px; display: none;">
+                                <div style="display: flex; justify-content: space-between; font-size: 0.9rem; font-weight: 600; margin-bottom: 6px;">
+                                    <span>总体进度</span>
+                                    <span id="topic-progress-text">已完成 0 / 0 轮 (0%)</span>
+                                </div>
+                                <div style="background-color: #e0e0e0; border-radius: 4px; overflow: hidden; height: 12px; width: 100%;">
+                                    <div id="topic-progress-bar" style="background-color: var(--success-color, #2ecc71); height: 100%; width: 0%; transition: width 0.3s ease;"></div>
+                                </div>
+                            </div>
+
+                            <div class="results-table-container" style="flex-grow: 1; max-height: 250px; overflow-y: auto; margin-top: 15px;">
+                                <table class="data-table mini-table">
+                                    <thead>
+                                        <tr>
+                                            <th style="width: 50px;">轮次</th>
+                                            <th style="width: 70px;">平台</th>
+                                            <th style="width: 70px;">排序</th>
+                                            <th>关键词</th>
+                                            <th style="width: 90px;">状态</th>
+                                            <th style="width: 70px;">采集数</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="topic-subtasks-body">
+                                        <tr>
+                                            <td colspan="6" class="text-center">队列暂无运行，请配置并开始任务</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+
+
                 </div>
             </section>
 
@@ -175,6 +397,29 @@
                             <input type="datetime-local" id="q_end" name="end_time">
                         </div>
 
+                        <div class="form-group">
+                            <label for="q_order_by">排序方式</label>
+                            <select id="q_order_by" name="order_by" style="padding: 7px 10px; border-radius: 6px; border: 1px solid #ccc; font-size: 0.88rem; background: #fff;">
+                                <option value="real_voice_desc" selected>🎯 真实声音优先 (最新在先)</option>
+                                <option value="real_voice_asc">🎯 真实声音优先 (最早在先)</option>
+                                <option value="last_modify_ts_desc">⏱️ 任务执行时间 (最新在先)</option>
+                                <option value="last_modify_ts_asc">⏱️ 任务执行时间 (最早在先)</option>
+                                <option value="create_time_desc">📅 帖子发布时间 (最新在先)</option>
+                                <option value="create_time_asc">📅 帖子发布时间 (最早在先)</option>
+                                <option value="liked_count_desc">👍 点赞互动数 (最高在先)</option>
+                                <option value="affluence_desc">💎 消费潜力 (高分在先)</option>
+                                <option value="affluence_asc">💎 消费潜力 (低分在先)</option>
+                            </select>
+                        <div class="form-group">
+                            <label for="q_quality_tag">🎯 数据属性筛选</label>
+                            <select id="q_quality_tag" name="quality_tag" style="padding: 7px 10px; border-radius: 6px; border: 1px solid #ccc; font-size: 0.88rem; background: #fff;">
+                                <option value="all" selected>🌟 全部内容</option>
+                                <option value="real_user">🎯 仅看真实用户发声</option>
+                                <option value="peer_marketing">📢 仅看同行营销内容</option>
+                                <option value="normal">❓ 普通未分类</option>
+                            </select>
+                        </div>
+
                         <div class="form-actions align-bottom">
                             <button type="submit" class="btn btn-primary">查询数据</button>
                         </div>
@@ -182,20 +427,33 @@
                 </div>
 
                 <div class="card data-card">
-                    <div class="table-responsive">
+                    <div class="table-toolbar">
+                        <button type="button" class="btn btn-secondary btn-sm" id="btn-select-all">全选</button>
+                        <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-select-none">取消选择</button>
+                        <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-select-unexported">一键选择未导出</button>
+                        <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-select-real-users" style="color: #059669; border-color: #059669; font-weight: 600;">🎯 一键选择真实用户</button>
+                        <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-mark-creators" title="勾选记录后，将其作者统一标记为保险销售（目前支持小红书）" style="color: #b91c1c; border-color: #fca5a5; font-weight: 600;">🚨 标记选中作者为保险销售</button>
+                        <span style="flex-grow: 1;"></span>
+                        <span id="selection-count" style="margin-right: 15px; font-weight: 600; color: #4F81BD; font-size: 0.9rem; display: none;">已选择 0 条数据</span>
+                        <button type="button" class="btn btn-danger-outline btn-sm" id="btn-delete-selected" style="margin-right: 10px;">🗑️ 删除选中数据</button>
+                        <button type="button" class="btn btn-success btn-sm" id="btn-export-excel">📥 导出选中数据</button>
+                    </div>
+                    <div class="table-responsive" tabindex="0" role="region" aria-label="数据查询结果表格">
                         <table class="data-table" id="data-table">
                             <thead>
                                 <tr id="table-head-row">
                                     <th>标题</th>
                                     <th>发布时间</th>
                                     <th>点赞</th>
+                                    <th>数据属性</th>
+                                    <th>真实用户声音</th>
                                     <th>链接</th>
                                 </tr>
                             </thead>
                             <tbody id="table-body">
                                 <!-- Data rows -->
                                 <tr>
-                                    <td colspan="4" class="text-center">暂无数据，请尝试查询</td>
+                                    <td colspan="6" class="text-center">暂无数据，请尝试查询</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -242,6 +500,652 @@
                     </div>
                 </div>
             </section>
+
+            <!-- Filter Records View -->
+            <section id="filters" class="view-section">
+                <header class="section-header">
+                    <h2>过滤记录查询</h2>
+                    <p>查看采集过程中被“大V认证”、“字数限制”、“必含关键词”、“排除关键词”拦截的帖子记录，支持按任务次数筛选。</p>
+                </header>
+
+                <!-- Filter Controls Card -->
+                <div class="card form-card" style="margin-bottom: 20px;">
+                    <div style="display: flex; gap: 16px; align-items: center; flex-wrap: wrap;">
+                        <div class="form-group" style="margin-bottom: 0; min-width: 280px; flex: 2;">
+                            <label for="filter-task-select" style="font-size: 0.9rem; font-weight: 600;">🎯 选择任务 (按任务次数查询):</label>
+                            <select id="filter-task-select" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid #ccc; font-size: 0.88rem;">
+                                <option value="">🔄 全部任务</option>
+                            </select>
+                        </div>
+
+                        <div class="form-group" style="margin-bottom: 0; min-width: 140px; flex: 1;">
+                            <label for="filter-platform-select" style="font-size: 0.9rem; font-weight: 600;">目标平台:</label>
+                            <select id="filter-platform-select" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid #ccc; font-size: 0.88rem;">
+                                <option value="all">全部平台</option>
+                                <option value="xhs">📕 小红书</option>
+                                <option value="wb">👁️ 微博</option>
+                                <option value="dy">🎵 抖音</option>
+                                <option value="bili">📺 B站</option>
+                                <option value="ks">🎬 快手</option>
+                                <option value="tieba">💬 贴吧</option>
+                                <option value="zhihu">💡 知乎</option>
+                            </select>
+                        </div>
+
+                        <div class="form-group" style="margin-bottom: 0; min-width: 160px; flex: 1;">
+                            <label for="filter-type-select" style="font-size: 0.9rem; font-weight: 600;">过滤原因类型:</label>
+                            <select id="filter-type-select" style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid #ccc; font-size: 0.88rem;">
+                                <option value="all">全部类型</option>
+                                <option value="peer_marketing">🛡️ 同行营销</option>
+                                <option value="verified_user">👑 大V认证</option>
+                                <option value="text_length">📏 字数超限</option>
+                                <option value="exclude_keyword">🚫 命中排除词</option>
+                                <option value="mandatory_keyword">🔑 缺失必含词</option>
+                            </select>
+                        </div>
+
+                        <div class="form-group" style="margin-bottom: 0; min-width: 200px; flex: 2;">
+                            <label for="filter-search-input" style="font-size: 0.9rem; font-weight: 600;">关键词搜索:</label>
+                            <input type="text" id="filter-search-input" placeholder="搜索标题/正文/博主/原因..." style="width: 100%; padding: 8px 12px; border-radius: 6px; border: 1px solid #ccc; font-size: 0.88rem;">
+                        </div>
+
+                        <div style="display: flex; gap: 8px; align-self: flex-end; margin-top: 10px;">
+                            <button type="button" class="btn btn-primary" id="btn-filter-query" style="padding: 8px 16px;">🔍 查询</button>
+                            <button type="button" class="btn btn-secondary-outline" id="btn-filter-refresh" style="padding: 8px 14px;">🔄 刷新</button>
+                            <button type="button" class="btn btn-danger-outline" id="btn-filter-clear" style="padding: 8px 12px; color: #ef4444; border: 1px solid #ef4444;">🗑️ 清空记录</button>
+                        </div>
+                    </div>
+
+                    <div id="filter-stats-bar" style="margin-top: 14px; padding-top: 10px; border-top: 1px dashed #e2e8f0; display: flex; gap: 15px; font-size: 0.88rem; flex-wrap: wrap; color: #475569;">
+                        <span>📊 过滤统计:</span>
+                        <span id="stat-total" style="font-weight: 600; color: #1e293b;">总计: 0 条</span>
+                        <span id="stat-peer" style="color: #be123c; font-weight: 500;">🛡️ 同行营销: 0 条</span>
+                        <span id="stat-verified" style="color: #ea580c; font-weight: 500;">👑 大V: 0 条</span>
+                        <span id="stat-length" style="color: #0284c7; font-weight: 500;">📏 字数: 0 条</span>
+                        <span id="stat-exclude" style="color: #dc2626; font-weight: 500;">🚫 排除词: 0 条</span>
+                        <span id="stat-mandatory" style="color: #7c3aed; font-weight: 500;">🔑 缺失必含词: 0 条</span>
+                    </div>
+                </div>
+
+                <!-- Filter Records Table Card -->
+                <div class="card data-card">
+                    <div class="table-responsive">
+                        <table class="data-table" id="filter-data-table">
+                            <thead>
+                                <tr>
+                                    <th style="width: 50px;">序号</th>
+                                    <th style="width: 140px;">任务 / 平台</th>
+                                    <th style="width: 120px;">过滤类型</th>
+                                    <th style="width: 240px;">详细拦截原因</th>
+                                    <th style="width: 130px;">博主昵称</th>
+                                    <th>标题与正文摘要</th>
+                                    <th style="width: 140px;">发帖时间</th>
+                                    <th style="width: 140px;">拦截时间</th>
+                                    <th style="width: 80px;">原帖</th>
+                                </tr>
+                            </thead>
+                            <tbody id="filter-table-body">
+                                <tr>
+                                    <td colspan="9" class="text-center">暂无过滤记录</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <div class="pagination-footer">
+                        <div class="pagination-info" id="filter-pagination-info">
+                            显示 0 条结果
+                        </div>
+                        <div class="pagination-controls">
+                            <button id="filter-prev-page" class="btn btn-secondary btn-sm" disabled>上一页</button>
+                            <span id="filter-current-page-display">第 1 页</span>
+                            <button id="filter-next-page" class="btn btn-secondary btn-sm" disabled>下一页</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Monitor View -->
+            <section id="monitor" class="view-section">
+                <header class="section-header">
+                    <h2>📡 小红书实时监控与 126 邮箱速报</h2>
+                    <p>7×24小时无人值守监测小红书最新动态，一旦发现新帖即刻通过 126 邮箱发送速报；登录态失效自动告警。</p>
+                </header>
+
+                <div class="card form-card" style="margin-bottom: 20px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 10px; flex-wrap: wrap;">
+                        <h3 style="margin: 0; font-size: 1.1rem; color: #1e293b;">⚙️ 监控巡检规则与 126 邮箱配置</h3>
+                        <div style="display: flex; align-items: center; gap: 10px;">
+                            <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-monitor-check-env" style="font-size: 0.84rem; padding: 4px 12px;">
+                                🩺 检测当前环境
+                            </button>
+                            <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-monitor-test-email-top" style="font-size: 0.84rem; padding: 4px 12px;">
+                                📨 测试发信
+                            </button>
+                            <span id="monitor-status-badge" class="badge" style="background: #e2e8f0; color: #475569; padding: 4px 10px; border-radius: 20px; font-weight: 600; font-size: 0.85rem;">⚪ 已停止</span>
+                        </div>
+                    </div>
+
+                    <!-- One-Click Environment Check Result Panel -->
+                    <div id="monitor-env-check-panel" style="display: none; margin-bottom: 16px;"></div>
+
+                    <!-- Auth Expired / Risk Circuit-Breaker Alert Banner -->
+                    <div id="monitor-auth-alert" style="display: none; padding: 14px 18px; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; margin-bottom: 16px; color: #991b1b;">
+                        <div id="monitor-auth-alert-title" style="font-weight: 700; font-size: 0.95rem; margin-bottom: 4px;">🚨 紧急提醒：小红书登录态已失效！</div>
+                        <div id="monitor-auth-alert-desc" style="font-size: 0.88rem; line-height: 1.5;">系统已自动暂停巡检发信以保护账号。已发送告警邮件至您的 126 邮箱。请前往【采集中心】重新扫码登录，扫码成功后点击下方【🔄 恢复监控】即可继续运行。</div>
+                    </div>
+
+                    <form id="monitor-form">
+                        <!-- Primary Monitor Row: Keywords & Interval -->
+                        <div class="inline-form">
+                            <div class="form-group" style="flex: 2;">
+                                <label for="monitor_keywords">监控关键词 (英文逗号 , 分隔多词；每词独立查询、分别计数)</label>
+                                <input type="text" id="monitor_keywords" placeholder="例如：意外险,健康险,医疗险,宠物险,想买保险,求推荐保险,无锡车险" value="意外险,健康险,医疗险,宠物险,想买保险,求推荐保险,无锡车险">
+                            </div>
+                            <div class="form-group" style="flex: 1;">
+                                <label for="monitor_interval">爬虫抓取节奏 (保护账号)</label>
+                                <select id="monitor_interval">
+                                    <option value="480">🛡️ 每 8 小时 / 8h (极低频挂机)</option>
+                                    <option value="240">🛡️ 每 4 小时 / 4h (超低频)</option>
+                                    <option value="120">🛡️ 每 2 小时 / 2h (超低频稳妥)</option>
+                                    <option value="60" selected>⏱️ 每 1 小时 (默认 · 安全节奏)</option>
+                                    <option value="30">⏱️ 每 30 分钟 (平稳)</option>
+                                    <option value="15">⏱️ 每 15 分钟 (较频繁)</option>
+                                    <option value="10">⚠️ 每 10 分钟</option>
+                                    <option value="5">⚡ 每 5 分钟 (高频敏感)</option>
+                                </select>
+                            </div>
+                            <div class="form-group" style="flex: 1.5; min-width: 310px;">
+                                <label for="monitor_email_first_delay">发信触发策略 (独立于爬虫 · 支持定时 / 定量两种模式)</label>
+                                <div style="display: flex; flex-direction: column; gap: 8px;">
+                                    <div id="monitor-email-mode-selector" style="display: flex; gap: 8px; flex-wrap: wrap;">
+                                        <label style="display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 6px; cursor: pointer; font-size: 0.84rem; font-weight: 600; background: #f8fafc; margin: 0;">
+                                            <input type="radio" id="monitor_email_mode_interval" name="email_dispatch_mode" value="interval" checked>
+                                            <span>⏱️ 按时间周期发信</span>
+                                        </label>
+                                        <label style="display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid #86efac; border-radius: 6px; cursor: pointer; font-size: 0.84rem; font-weight: 600; background: #f0fdf4; color: #166534; margin: 0;">
+                                            <input type="radio" id="monitor_email_mode_count" name="email_dispatch_mode" value="count">
+                                            <span>🎯 按真实信息条数发信 (M/N)</span>
+                                        </label>
+                                    </div>
+                                    <div id="monitor-email-interval-panel" style="display: flex; flex-direction: column; gap: 6px;">
+                                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                            <span style="font-size: 0.84rem; color: #334155; font-weight: 600; min-width: 44px;">第一次</span>
+                                            <input type="number" id="monitor_email_first_delay" name="email_first_delay_minutes"
+                                                   value="10" min="1" max="10080"
+                                                   style="width: 72px; padding: 6px 8px; text-align: center; font-weight: 600;">
+                                            <span style="font-size: 0.84rem; color: #475569;">分钟之后</span>
+                                            <select id="monitor_email_first_preset" aria-label="第一次发信延迟预设"
+                                                    style="width: auto; min-width: 118px; padding: 6px 10px; font-size: 0.84rem;">
+                                                <option value="5">⚡ 5 分钟</option>
+                                                <option value="10" selected>⏱️ 10 分钟</option>
+                                                <option value="15">⏱️ 15 分钟</option>
+                                                <option value="30">⏱️ 30 分钟</option>
+                                                <option value="60">⏱️ 1 小时</option>
+                                                <option value="120">🛡️ 2 小时 / 2h</option>
+                                                <option value="240">🛡️ 4 小时 / 4h</option>
+                                                <option value="480">🛡️ 8 小时 / 8h</option>
+                                                <option value="custom">✏️ 自定义</option>
+                                            </select>
+                                        </div>
+                                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                            <span style="font-size: 0.84rem; color: #334155; font-weight: 600; min-width: 44px;">之后每</span>
+                                            <input type="number" id="monitor_email_interval_input" name="email_interval_minutes"
+                                                   value="60" min="1" max="10080"
+                                                   style="width: 72px; padding: 6px 8px; text-align: center; font-weight: 600;">
+                                            <span style="font-size: 0.84rem; color: #475569;">分钟一次</span>
+                                            <select id="monitor_email_interval" aria-label="后续发信间隔预设"
+                                                    style="width: auto; min-width: 118px; padding: 6px 10px; font-size: 0.84rem;">
+                                                <option value="5">⚡ 5 分钟</option>
+                                                <option value="10">⏱️ 10 分钟</option>
+                                                <option value="15">⏱️ 15 分钟</option>
+                                                <option value="30">⏱️ 30 分钟</option>
+                                                <option value="60" selected>⏱️ 1 小时</option>
+                                                <option value="120">🛡️ 2 小时 / 2h</option>
+                                                <option value="240">🛡️ 4 小时 / 4h</option>
+                                                <option value="480">🛡️ 8 小时 / 8h</option>
+                                                <option value="custom">✏️ 自定义</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div id="monitor-email-count-panel" style="display: none; flex-direction: column; gap: 6px; padding: 8px 10px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px;">
+                                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                            <span style="font-size: 0.84rem; color: #166534; font-weight: 600;">每爬满 M =</span>
+                                            <input type="number" id="monitor_ai_eval_batch_size" name="ai_eval_batch_size"
+                                                   value="5" min="1" max="200"
+                                                   style="width: 66px; padding: 5px 6px; text-align: center; font-weight: 700;">
+                                            <span style="font-size: 0.84rem; color: #334155;">条新帖，调用 1 次 Ollama 判真</span>
+                                        </div>
+                                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                            <span style="font-size: 0.84rem; color: #166534; font-weight: 600;">累计识别 N =</span>
+                                            <input type="number" id="monitor_email_real_voice_threshold" name="email_real_voice_threshold"
+                                                   value="3" min="1" max="100"
+                                                   style="width: 66px; padding: 5px 6px; text-align: center; font-weight: 700;">
+                                            <span style="font-size: 0.84rem; color: #334155;">条真实信息，立刻触发发信</span>
+                                        </div>
+                                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                            <span style="font-size: 0.84rem; color: #166534; font-weight: 600;">最长等待</span>
+                                            <input type="number" id="monitor_email_max_wait_minutes" name="email_max_wait_minutes"
+                                                   value="10" min="1" max="10080"
+                                                   style="width: 66px; padding: 5px 6px; text-align: center; font-weight: 700;">
+                                            <span style="font-size: 0.84rem; color: #334155;">分钟（超时未满 N 条也兜底发信）</span>
+                                        </div>
+                                    </div>
+                                    <div id="monitor-email-schedule-preview" style="font-size: 0.76rem; color: #0369a1; line-height: 1.35;">
+                                        ⏳ 策略：启动 10 分钟后首次检查发信，之后每 1 小时(60分钟) 检查一次
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Capacity & Date Range Row -->
+                        <div class="inline-form" style="margin-top: 12px;">
+                            <div class="form-group" style="flex: 1;">
+                                <label for="monitor_max_notes_count">最大采集数量 (每个关键词独立上限)</label>
+                                <input type="number" id="monitor_max_notes_count" name="monitor_max_notes_count" placeholder="默认200" value="200" min="1">
+                            </div>
+                            <div class="form-group" style="flex: 1;">
+                                <label for="monitor_start_date">发布时间范围 (起始)</label>
+                                <input type="date" id="monitor_start_date" name="monitor_start_date">
+                            </div>
+                            <div class="form-group" style="flex: 1;">
+                                <label for="monitor_end_date">发布时间范围 (结束 · 跨零点自动延展/可留空)</label>
+                                <input type="date" id="monitor_end_date" name="monitor_end_date">
+                            </div>
+                        </div>
+
+                        <!-- Search Sort Type -->
+                        <div class="form-group" style="margin-top: 14px;">
+                            <label>搜索排序方式 (可多选，默认选中最新发布)</label>
+                            <div class="platform-tiled-container" id="monitor-sort-selector">
+                                <div class="platform-tile active" data-value="latest">⏱️ 最新</div>
+                                <div class="platform-tile" data-value="general">🌀 综合</div>
+                                <div class="platform-tile" data-value="popular">🔥 热门</div>
+                            </div>
+                            <input type="hidden" id="monitor_search_sort_type" name="monitor_search_sort_type" value="latest">
+                        </div>
+
+                        <!-- Comments Fetching Settings -->
+                        <div class="form-group" style="margin-top: 14px;">
+                            <label>评论抓取配置</label>
+                            <div style="display: flex; gap: 24px; align-items: center; padding: 6px 0; flex-wrap: wrap;">
+                                <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 500; font-size: 0.9rem;">
+                                    <input type="checkbox" id="monitor_enable_comments" name="monitor_enable_comments" checked
+                                           style="width: 17px; height: 17px; accent-color: var(--accent-color); cursor: pointer;">
+                                    💬 抓取帖子评论（默认开启；将自动跳过 0 评论帖并按完整设置抓取）
+                                </label>
+                                <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 500; font-size: 0.9rem;">
+                                    <input type="checkbox" id="monitor_enable_sub_comments" name="monitor_enable_sub_comments" checked
+                                           style="width: 17px; height: 17px; accent-color: var(--accent-color); cursor: pointer;">
+                                    🔁 抓取子评论（回复，默认开启）
+                                </label>
+                            </div>
+                            <div id="monitor-load-warning" style="display: none; margin-top: 8px; padding: 10px 12px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; font-size: 0.82rem; color: #92400e; line-height: 1.5;"></div>
+                        </div>
+
+                        <!-- Data Clean & Anti-Marketing Rule Engine (Migrated from Collection Center) -->
+                        <div class="form-group" id="monitor-filter-group" style="margin-top: 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 16px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                                <label style="font-size: 1rem; font-weight: 700; color: #1e293b; margin-bottom: 0;">🛡️ 数据清洗与智能防营销配置（纯规则引擎·零Token开销·完全透明可见）</label>
+                                <div style="display: flex; gap: 10px;">
+                                    <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-monitor-reset-rules" style="font-size: 0.8rem; padding: 3px 10px;">🔄 恢复默认规则词</button>
+                                    <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-monitor-clear-rules" style="font-size: 0.8rem; padding: 3px 10px;">🧹 清空规则词</button>
+                                </div>
+                            </div>
+
+                            <div style="display: flex; gap: 20px; align-items: center; padding: 6px 0; flex-wrap: wrap; border-bottom: 1px dashed #cbd5e1; padding-bottom: 10px; margin-bottom: 12px;">
+                                <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; font-size: 0.9rem; color: #0f172a;">
+                                    <input type="checkbox" id="monitor_enable_peer_filter" name="monitor_enable_peer_filter" checked
+                                           style="width: 17px; height: 17px; accent-color: var(--accent-color); cursor: pointer;">
+                                    ⚡ 开启智能同行营销清洗与真实发声识别
+                                </label>
+                                <label style="display: flex; align-items: center; gap: 6px; font-size: 0.88rem; color: #475569;">
+                                    同行处理策略:
+                                    <select id="monitor_peer_filter_action" name="monitor_peer_filter_action" style="padding: 4px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.85rem;">
+                                        <option value="tag" selected>🏷️ 智能打标入库 (推荐，可查可导，邮件标示)</option>
+                                        <option value="drop">🚫 直接拦截丢弃 (不存入数据库，不发送邮件)</option>
+                                    </select>
+                                </label>
+                                <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 500; font-size: 0.88rem; color: #475569;">
+                                    <input type="checkbox" id="monitor_exclude_verified_users" name="monitor_exclude_verified_users" checked
+                                           style="width: 15px; height: 15px; accent-color: var(--accent-color); cursor: pointer;">
+                                    过滤蓝标/金标官方认证
+                                </label>
+                            </div>
+
+                            <!-- Transparent Visible Rules Section -->
+                            <div id="monitor-transparent-rules-container" style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 12px;">
+                                <!-- Positive Real User Whitelist -->
+                                <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; padding: 10px 12px;">
+                                    <label for="monitor_real_user_keywords_input" style="font-size: 0.88rem; font-weight: 700; color: #166534; display: flex; justify-content: space-between;">
+                                        <span>🎯 真实用户保护词 (命中优先豁免保留)</span>
+                                        <span style="font-size: 0.78rem; font-weight: 400; color: #15803d;">多词逗号/换行隔开</span>
+                                    </label>
+                                    <textarea id="monitor_real_user_keywords_input" name="monitor_real_user_keywords_input" rows="3"
+                                              placeholder="输入保护关键词或正则..."
+                                              style="width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid #86efac; font-size: 0.84rem; font-family: monospace; resize: vertical; margin-top: 4px;">广告勿扰, 推销勿来, 广告勿来, 拒绝推销, 中介勿扰, 业务员勿扰, 广告勿进, 求推荐, 真诚发问, 帮忙看看, 大家看看, 纠结, 现身说法, 说下感受, 正颌手术, 肠胃镜, 拼团还差人, 有人拼</textarea>
+                                    <div style="font-size: 0.76rem; color: #166534; margin-top: 2px;">说明：含上述词的贴子会被判定为真实用户声音，优先保护不被营销规则误杀。</div>
+                                </div>
+
+                                <!-- Author Nickname Blacklist -->
+                                <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; padding: 10px 12px;">
+                                    <label for="monitor_peer_author_keywords_input" style="font-size: 0.88rem; font-weight: 700; color: #991b1b; display: flex; justify-content: space-between;">
+                                        <span>👤 同行/营销作者昵称排除词</span>
+                                        <span style="font-size: 0.78rem; font-weight: 400; color: #b91c1c;">命中即定性同行</span>
+                                    </label>
+                                    <textarea id="monitor_peer_author_keywords_input" name="monitor_peer_author_keywords_input" rows="3"
+                                              placeholder="输入同行昵称特征词..."
+                                              style="width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid #fca5a5; font-size: 0.84rem; font-family: monospace; resize: vertical; margin-top: 4px;">保险, 规划, 顾问, 经纪, 诊所, 学堂, 带病体, 团队, 产险, 寿险, 代理, 说保, 话保, 话bx, 财富管理, 大童, 小雨伞, 银保众联, PA, ℡, 微信号</textarea>
+                                    <div style="font-size: 0.76rem; color: #991b1b; margin-top: 2px;">说明：发帖人昵称包含上述词汇直接定性为行业从业人员或中介号。</div>
+                                </div>
+
+                                <!-- Title Pattern Blacklist -->
+                                <div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 10px 12px;">
+                                    <label for="monitor_peer_title_keywords_input" style="font-size: 0.88rem; font-weight: 700; color: #92400e; display: flex; justify-content: space-between;">
+                                        <span>📢 营销套路/软广标题排除词</span>
+                                        <span style="font-size: 0.78rem; font-weight: 400; color: #b45309;">标题模式特征</span>
+                                    </label>
+                                    <textarea id="monitor_peer_title_keywords_input" name="monitor_peer_title_keywords_input" rows="3"
+                                              placeholder="输入营销标题套路词..."
+                                              style="width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid #fcd34d; font-size: 0.84rem; font-family: monospace; resize: vertical; margin-top: 4px;">全网最细, 一张图, 一图, 保姆级, 最全, 避坑, 深度解读, 深度解析, 横向对比, 盘点, 别乱买, 建议等等, 幸亏没买, 后背一凉, 办卡送, 送宠物险, 送险, 福瑞版, 她享保, 好孕安康, 慢病百万医</textarea>
+                                    <div style="font-size: 0.76rem; color: #92400e; margin-top: 2px;">说明：标题带有自媒体盘点、焦虑制造、赠险引流或产品展业宣发名称。</div>
+                                </div>
+
+                                <!-- Sales Text & Poster Emojis -->
+                                <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px;">
+                                    <label for="monitor_peer_text_keywords_input" style="font-size: 0.88rem; font-weight: 700; color: #334155; display: flex; justify-content: space-between;">
+                                        <span>💬 营销话术与展业海报排版检测</span>
+                                        <span style="font-size: 0.78rem; font-weight: 400; color: #64748b;">导流动作与Emoji</span>
+                                    </label>
+                                    <textarea id="monitor_peer_text_keywords_input" name="monitor_peer_text_keywords_input" rows="2"
+                                              placeholder="输入营销话术或转化动作词..."
+                                              style="width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.84rem; font-family: monospace; resize: vertical; margin-top: 4px;">评论区留言办卡, 私信我, 找我, 滴滴我, 快来联系, 出单, 家庭单多人多折, 除五类严重既往症, 万内赔付, 保险行业信息差, 保险同业, 做父母的，求的就是一份踏实安心, 趁早规划.*被拒保, 清凉一夏平安伴, 贵州学平险, 免健告百万医疗</textarea>
+                                    <div style="display: flex; gap: 8px; align-items: center; margin-top: 6px;">
+                                        <span style="font-size: 0.82rem; color: #475569; font-weight: 600;">🎨 展业海报Emoji检测阈值:</span>
+                                        <input type="number" id="monitor_peer_emoji_threshold_input" name="monitor_peer_emoji_threshold_input" value="3" min="0" max="20"
+                                               style="width: 50px; padding: 2px 4px; border-radius: 4px; border: 1px solid #cbd5e1; font-size: 0.84rem; text-align: center;">
+                                        <span style="font-size: 0.76rem; color: #64748b;">个图标（检测图标集: 🏡🏥🔟👑👶💡💰🔸☀️🤔☂️🛡️💊）</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Basic Length & Mandatory Filters -->
+                            <div style="display: flex; gap: 16px; align-items: center; padding-top: 8px; border-top: 1px dashed #e2e8f0; flex-wrap: wrap;">
+                                <div style="display: flex; gap: 6px; align-items: center;">
+                                    <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.88rem;">
+                                        <input type="checkbox" id="monitor_enable_max_text_length" name="monitor_enable_max_text_length">
+                                        📏 字数上限
+                                    </label>
+                                    <input type="number" id="monitor_max_text_length_input" name="monitor_max_text_length_input" value="1000" min="1"
+                                           style="width: 65px; padding: 2px 5px; border-radius: 4px; border: 1px solid #ccc; font-size: 0.85rem; text-align: center;">
+                                    <span style="font-size: 0.82rem; color: #64748b;">字</span>
+                                </div>
+                                <div style="display: flex; gap: 6px; align-items: center;">
+                                    <label style="font-size: 0.88rem; color: #334155;">🔑 必含词:</label>
+                                    <input type="text" id="monitor_main_mandatory_keyword_input" name="monitor_main_mandatory_keyword_input" placeholder="可选，命中任一即可"
+                                           style="width: 180px; padding: 3px 8px; border-radius: 4px; border: 1px solid #ccc; font-size: 0.84rem;">
+                                </div>
+                                <div style="display: flex; gap: 6px; align-items: center;">
+                                    <label style="font-size: 0.88rem; color: #334155;">🚫 补充排除词:</label>
+                                    <input type="text" id="monitor_exclude_keywords_input" name="monitor_exclude_keywords_input" placeholder="可选，逗号分隔"
+                                           style="width: 180px; padding: 3px 8px; border-radius: 4px; border: 1px solid #ccc; font-size: 0.84rem;">
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Local AI Verification & Real-User-Voice Priority Switch -->
+                        <div class="form-group" id="monitor-ai-tag-group" style="margin-top: 14px; background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 8px; padding: 14px 16px;">
+                            <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap;">
+                                <div style="display: flex; flex-direction: column; gap: 10px;">
+                                    <label for="monitor_enable_ai_tag" style="display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 700; font-size: 0.94rem; color: #0c4a6e; margin: 0;">
+                                        <input type="checkbox" id="monitor_enable_ai_tag" name="enable_ai_tag" class="ai-switch-control" switch aria-describedby="monitor-ai-tag-help" checked>
+                                        <span>🤖 是否调用模型打标帖子是真实用户（帖子正文与评论区校验）</span>
+                                    </label>
+                                    <label for="monitor_enable_insurance_sales_check" style="display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 700; font-size: 0.94rem; color: #7c2d12; margin: 0;">
+                                        <input type="checkbox" id="monitor_enable_insurance_sales_check" name="enable_insurance_sales_check" class="ai-switch-control" switch aria-describedby="monitor-ai-tag-help" checked>
+                                        <span>🛡️ 是否调用模型打标作者是保险销售（非硬广抓取主页约20条列表并画像）</span>
+                                    </label>
+                                    <label for="monitor_only_send_real_user_voice" style="display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 700; font-size: 0.94rem; color: #15803d; margin: 0;">
+                                        <input type="checkbox" id="monitor_only_send_real_user_voice" name="only_send_real_user_voice" class="ai-switch-control" switch aria-describedby="monitor-ai-tag-help" checked>
+                                        <span>🎯 只发含有真实用户声音的帖子（过滤无真实声音的普通/营销帖）</span>
+                                    </label>
+                                </div>
+                                <div style="display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                    <label for="monitor_ai_model" style="font-size: 0.84rem; font-weight: 600; color: #0369a1; margin: 0;">共用本地模型 (Ollama):</label>
+                                    <select id="monitor_ai_model" name="ai_model"
+                                            style="width: auto; min-width: 245px; padding: 5px 10px; border-radius: 6px; border: 1px solid #7dd3fc; font-size: 0.85rem; background: #ffffff;">
+                                        <option value="qwen3.5:2b-q4_K_M" selected>qwen3.5:2b-q4_K_M (默认 · 更高准确度约1.9GB)</option>
+                                        <option value="qwen3.5:0.8b-q8_0">qwen3.5:0.8b-q8_0 (轻量高速 · 超低内存约1GB)</option>
+                                        <option value="custom">✏️ 自定义模型名...</option>
+                                    </select>
+                                    <input type="text" id="monitor_custom_ai_model" name="custom_ai_model"
+                                           placeholder="输入模型 tag (如 qwen3:1.7b)"
+                                           autocorrect="off" autocapitalize="none" spellcheck="false"
+                                           style="display: none; width: 195px; padding: 5px 10px; border-radius: 6px; border: 1px solid #7dd3fc; font-size: 0.85rem; background: #ffffff; font-family: monospace;">
+                                    <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-refresh-ai-models"
+                                            style="font-size: 0.78rem; padding: 4px 8px; color: #0369a1; border-color: #7dd3fc;">
+                                        🔄 刷新列表
+                                    </button>
+                                </div>
+                            </div>
+                            <div id="monitor-ai-tag-help" style="font-size: 0.82rem; color: #0369a1; margin-top: 10px; line-height: 1.55;">
+                                <strong>两个开关共用所选本地 Ollama 模型</strong>（默认 <code>qwen3.5:2b-q4_K_M</code>，强制 <code>think=false</code> 线性串行，全程打印可用内存与 Swap）：<br>
+                                • <strong>帖子真实用户打标</strong>：逐条校验主帖与评论区是否含真用户需求，将含真实声音置顶后再发邮件并落库。<br>
+                                • <strong>作者保险销售打标</strong>：先查历史作者库缓存与显性昵称规则（0 请求）；对未核查且<strong>非硬广</strong>的新帖，在爬虫内通过列表接口获取作者简介与最近约 20 篇标题交给本地模型一次判定。命中保险销售后仅把<strong>主帖发帖人</strong>视作商业引流，若同时开启上方“帖子真实用户打标”，仍会继续独立识别评论区里是否有真实买家咨询并计入 UGC 声音。<br>
+                                • <strong>只发真实声音开关</strong>：默认开启；开启后本批中未含真实用户声音的普通/营销帖仅入库保存、不发送邮件，若整批都无真实声音则本轮静默跳过发信。
+                            </div>
+                        </div>
+
+                        <!-- 126 Email Configuration Box -->
+                        <div id="monitor-email-config-box" style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin: 14px 0;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 10px; flex-wrap: wrap;">
+                                <label style="font-size: 0.95rem; font-weight: 700; color: #1e293b; margin: 0;">📧 126 邮箱发送与接收设置</label>
+                                <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-test-email" style="font-size: 0.82rem; padding: 4px 12px;">📨 发送测试邮件 (含表格+Excel附件)</button>
+                            </div>
+                            <div class="inline-form">
+                                <div class="form-group">
+                                    <label for="monitor_sender_email">主发件邮箱 (支持 126/163/QQ)</label>
+                                    <input type="text" id="monitor_sender_email" value="pagetmore@126.com">
+                                </div>
+                                <div class="form-group">
+                                    <label for="monitor_auth_code">主发件邮箱授权密码 (SMTP专用码)</label>
+                                    <input type="password" id="monitor_auth_code" value="GQZhDcvnAWhE7mAz">
+                                </div>
+                                <div class="form-group">
+                                    <label for="monitor_receiver_emails">👑 超级收件箱 (收全部消息+告警邮件，多个逗号隔开)</label>
+                                    <input type="text" id="monitor_receiver_emails" value="pagetmore2@126.com">
+                                </div>
+                            </div>
+                            <div id="monitor-receiver-rules-card" style="margin-top: 14px; padding: 14px 16px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;">
+                                <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;">
+                                    <div>
+                                        <div style="font-size: 0.92rem; font-weight: 700; color: #1e293b;">
+                                            📬 分类收件箱配置 (按所属关键词分流，不收告警邮件)
+                                            <span id="receiver-rules-count-badge" style="font-size: 0.78rem; font-weight: 600; color: #0369a1; background: #e0f2fe; padding: 2px 9px; border-radius: 999px; margin-left: 6px;">默认 2 个空槽位</span>
+                                        </div>
+                                        <div style="font-size: 0.8rem; color: #64748b; margin-top: 3px;">
+                                            按“邮箱地址 + 所属关键词 + 排除关键词”分发：只收对应关键词抓到的笔记与 Excel；<strong>所属关键词留空</strong>则收全部关键词内容，但<strong>始终不收</strong>告警与运维提醒。若内容（标题、正文、标签、昵称、评论区）含有任一<strong>排除关键词</strong>（英文逗号隔开），则不向对应邮箱发送；👑 <strong>超级收件箱不受排除限制</strong>。
+                                        </div>
+                                    </div>
+                                    <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                                        <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-save-receiver-config" style="font-size: 0.82rem; padding: 6px 12px;">💾 保存收件箱配置</button>
+                                        <button type="button" class="btn btn-primary btn-sm" id="btn-add-receiver-row" style="font-size: 0.82rem; padding: 6px 14px;">➕ 新增收件箱</button>
+                                    </div>
+                                </div>
+                                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; padding: 8px 12px; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 6px;">
+                                    <label for="monitor_classified_exclude_keywords" style="font-size: 0.82rem; font-weight: 700; color: #c2410c; margin: 0; white-space: nowrap;">🚫 分类收件箱全局排除词 (超级收件箱不排除):</label>
+                                    <input type="text" id="monitor_classified_exclude_keywords" placeholder="可选，多个关键词用英文逗号隔开（如 平安,人保）；作用于下方所有分类收件箱" style="flex: 1; min-width: 220px; background: #ffffff;">
+                                </div>
+                                <div id="monitor-receiver-rules-rows" style="display: flex; flex-direction: column; gap: 8px;"></div>
+                                <div id="monitor-receiver-save-status" style="display: none; margin-top: 8px; font-size: 0.8rem;"></div>
+                            </div>
+                            <div id="monitor-sender-pool-card" style="margin-top: 14px; padding: 14px 16px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;">
+                                <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;">
+                                    <div>
+                                        <div style="font-size: 0.92rem; font-weight: 700; color: #1e293b;">
+                                            🔄 备用轮巡发件箱池 (防限流/容灾自动切换，可选)
+                                            <span id="sender-pool-count-badge" style="font-size: 0.78rem; font-weight: 600; color: #2563eb; background: #eff6ff; padding: 2px 9px; border-radius: 999px; margin-left: 6px;">当前仅 1 个主邮箱</span>
+                                        </div>
+                                        <div style="font-size: 0.8rem; color: #64748b; margin-top: 3px;">
+                                            逐行填写备用发件邮箱与 SMTP 授权码。开启多个后正常按顺序轮巡发送；若某邮箱限流/报错倒下，立即隔离冷却并当场切下一个邮箱补发。
+                                        </div>
+                                    </div>
+                                    <div style="display: flex; gap: 8px; align-items: center;">
+                                        <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-toggle-bulk-sender-paste" style="font-size: 0.82rem; padding: 6px 12px;">📋 批量粘贴多行</button>
+                                        <button type="button" class="btn btn-primary btn-sm" id="btn-add-sender-row" style="font-size: 0.82rem; padding: 6px 14px;">➕ 添加备用邮箱</button>
+                                    </div>
+                                </div>
+
+                                <div id="monitor-sender-pool-rows" style="display: flex; flex-direction: column; gap: 8px;"></div>
+
+                                <div id="monitor-sender-bulk-box" style="display: none; margin-top: 12px; padding-top: 12px; border-top: 1px dashed #e2e8f0;">
+                                    <label for="monitor_sender_pool_bulk" style="font-size: 0.82rem; color: #475569; margin-bottom: 6px; display: block;">每行一个（支持英文逗号、空格、Tab 或冒号分隔，例如：<code>backup1@126.com, AUTH_CODE_1</code>）：</label>
+                                    <textarea id="monitor_sender_pool_bulk" rows="3" style="width: 100%; min-height: 86px; font-family: monospace; font-size: 0.88rem; line-height: 1.5;" placeholder="backup1@126.com,AUTH_CODE_1&#10;backup2@163.com,AUTH_CODE_2"></textarea>
+                                    <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
+                                        <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-cancel-bulk-sender" style="font-size: 0.8rem; padding: 5px 12px;">收起</button>
+                                        <button type="button" class="btn btn-primary btn-sm" id="btn-apply-bulk-sender" style="font-size: 0.8rem; padding: 5px 14px;">✅ 导入到上方列表</button>
+                                    </div>
+                                </div>
+
+                                <textarea id="monitor_sender_pool" style="display: none;" aria-hidden="true"></textarea>
+                            </div>
+                            <div id="monitor-test-email-result" style="display: none; margin-top: 12px;"></div>
+                        </div>
+
+                        <div style="display: flex; gap: 12px; align-items: center; margin-top: 18px;">
+                            <button type="submit" class="btn btn-primary" id="btn-start-monitor" style="padding: 10px 24px; font-weight: 600;">
+                                🚀 启动持续监控
+                            </button>
+                            <button type="button" class="btn btn-secondary" id="btn-stop-monitor" disabled style="padding: 10px 24px; font-weight: 600;">
+                                ⏹️ 停止监控
+                            </button>
+                            <button type="button" class="btn btn-secondary-outline" id="btn-resume-monitor" style="display: none; padding: 10px 20px; font-weight: 600; color: #059669; border-color: #059669;">
+                                🔄 扫码完成后恢复监控
+                            </button>
+                        </div>
+                    </form>
+                </div>
+
+                <!-- Monitor Stats Metric Cards -->
+                <div class="metrics-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-bottom: 20px;">
+                    <div class="card metric-card" style="padding: 16px;">
+                        <div style="font-size: 0.85rem; color: #64748b;">监控运行状态</div>
+                        <div id="stat-monitor-status" style="font-size: 1.25rem; font-weight: 700; color: #1e293b; margin-top: 4px;">未启动</div>
+                    </div>
+                    <div class="card metric-card" style="padding: 16px;">
+                        <div style="font-size: 0.85rem; color: #64748b;">累计巡检轮次</div>
+                        <div id="stat-total-runs" style="font-size: 1.25rem; font-weight: 700; color: #2563eb; margin-top: 4px;">0 次</div>
+                    </div>
+                    <div class="card metric-card" style="padding: 16px;">
+                        <div style="font-size: 0.85rem; color: #64748b;">累计捕获新帖</div>
+                        <div id="stat-notes-found" style="font-size: 1.25rem; font-weight: 700; color: #16a34a; margin-top: 4px;">0 篇</div>
+                    </div>
+                    <div class="card metric-card" style="padding: 16px;">
+                        <div style="font-size: 0.85rem; color: #64748b;">累计发送邮件速报</div>
+                        <div id="stat-emails-sent" style="font-size: 1.25rem; font-weight: 700; color: #ea580c; margin-top: 4px;">0 封</div>
+                    </div>
+                    <div class="card metric-card" style="padding: 16px;">
+                        <div style="font-size: 0.85rem; color: #64748b;">下次检查 / 爬虫窗口</div>
+                        <div id="stat-next-run" style="font-size: 0.92rem; font-weight: 600; color: #475569; margin-top: 6px; line-height: 1.4;">-</div>
+                    </div>
+                </div>
+
+                <!-- Two-column: Left = Recent Notes Stream, Right = Patrol Logs -->
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
+                    <!-- Left: Recent Notes -->
+                    <div class="card" style="padding: 20px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+                            <h3 style="margin: 0; font-size: 1rem; color: #1e293b;">🌟 监控捕获的最新笔记流 (实时推送记录)</h3>
+                            <span class="badge" style="background: #e0f2fe; color: #0284c7;" id="recent-notes-count">0 篇</span>
+                        </div>
+                        <div id="monitor-recent-notes-container" style="max-height: 480px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;">
+                            <div style="text-align: center; color: #94a3b8; padding: 40px 0;">暂未捕获到新增发布的笔记，启动监控后此处将实时滚动呈现。</div>
+                        </div>
+                    </div>
+
+                    <!-- Right: Patrol History Records -->
+                    <div class="card" style="padding: 20px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+                            <h3 style="margin: 0; font-size: 1rem; color: #1e293b;">📜 巡检流水与推送日志</h3>
+                            <button class="btn btn-secondary-outline btn-sm" id="btn-refresh-monitor-logs" style="font-size: 0.8rem; padding: 2px 10px;">刷新</button>
+                        </div>
+                        <div style="max-height: 480px; overflow-y: auto;">
+                            <table class="data-table" style="font-size: 0.88rem;">
+                                <thead>
+                                    <tr>
+                                        <th style="width: 140px;">巡检时间</th>
+                                        <th style="width: 70px;">新帖数</th>
+                                        <th style="width: 80px;">邮件</th>
+                                        <th>执行日志与摘要</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="monitor-logs-body">
+                                    <tr>
+                                        <td colspan="4" class="text-center" style="color: #94a3b8; padding: 30px;">暂无巡检记录</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 保险销售识别词表 -->
+                <div class="card" style="padding: 20px; margin-top: 20px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 8px;">
+                        <h3 style="margin: 0; font-size: 1rem; color: #1e293b;">🛡️ 保险销售识别词表</h3>
+                        <div style="display: flex; gap: 8px; align-items: center;">
+                            <span class="badge" style="background: #f1f5f9; color: #475569;" id="sales-kw-path-badge">未加载</span>
+                            <button class="btn btn-secondary-outline btn-sm" id="btn-refresh-sales-kw" style="font-size: 0.8rem; padding: 4px 10px;">刷新</button>
+                            <button class="btn btn-primary btn-sm" id="btn-save-sales-kw" style="font-size: 0.8rem; padding: 4px 12px;">保存词表</button>
+                        </div>
+                    </div>
+                    <p style="margin: 0 0 14px 0; font-size: 0.82rem; color: #64748b; line-height: 1.5;">
+                        命中「硬特征词」直接判定为保险从业者（零 token，无需模型）；命中「弱特征词」仅作为疑似线索交给模型裁决（降低误杀）。
+                        每行一个词，或用中英文逗号分隔；保存后运行中的监控按文件修改时间自动热加载，无需重启。
+                    </p>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+                        <div>
+                            <label style="display: block; font-size: 0.85rem; font-weight: 600; color: #b91c1c; margin-bottom: 6px;">
+                                硬特征词（直判销售）· <span id="hard-kw-count">0</span>
+                            </label>
+                            <textarea id="monitor-hard-keywords" rows="9" style="width: 100%; box-sizing: border-box; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.82rem; line-height: 1.5; padding: 8px 10px; border: 1px solid #e2e8f0; border-radius: 6px; resize: vertical;"></textarea>
+                        </div>
+                        <div>
+                            <label style="display: block; font-size: 0.85rem; font-weight: 600; color: #b45309; margin-bottom: 6px;">
+                                弱特征词（交模型裁决）· <span id="weak-kw-count">0</span>
+                            </label>
+                            <textarea id="monitor-weak-keywords" rows="9" style="width: 100%; box-sizing: border-box; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.82rem; line-height: 1.5; padding: 8px 10px; border: 1px solid #e2e8f0; border-radius: 6px; resize: vertical;"></textarea>
+                        </div>
+                    </div>
+                    <div id="monitor-sales-kw-status" style="margin-top: 12px; display: none;"></div>
+                </div>
+
+                <!-- 门控误伤复核池 -->
+                <div class="card" style="padding: 20px; margin-top: 20px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 8px;">
+                        <div style="display: flex; align-items: center; gap: 10px;">
+                            <h3 style="margin: 0; font-size: 1rem; color: #1e293b;">🔍 门控误伤复核池</h3>
+                            <span class="badge" style="background: #fef2f2; color: #b91c1c;" id="review-queue-count">0 条待处理</span>
+                        </div>
+                        <div style="display: flex; gap: 8px; align-items: center;">
+                            <select id="review-filter-status" style="font-size: 0.82rem; padding: 4px 8px; border: 1px solid #e2e8f0; border-radius: 6px; background: #fff;">
+                                <option value="pending" selected>待处理</option>
+                                <option value="approved">已通过</option>
+                                <option value="rejected">已驳回</option>
+                                <option value="all">全部</option>
+                            </select>
+                            <button class="btn btn-secondary-outline btn-sm" id="btn-refresh-review-queue" style="font-size: 0.8rem; padding: 4px 10px;">刷新</button>
+                        </div>
+                    </div>
+                    <p style="margin: 0 0 12px 0; font-size: 0.82rem; color: #64748b; line-height: 1.5;">
+                        作者被判为保险销售、但标题/正文含强求购信号（如「求推荐」「怎么买」「求链接」）的笔记会进入此池，默认仍按销售处理、不进邮件；
+                        人工确认是真实客户后可一键「通过」，系统会把该作者恢复为非销售并重跑该帖打标。
+                    </p>
+                    <div id="review-queue-list" style="display: flex; flex-direction: column; gap: 10px; max-height: 520px; overflow-y: auto;">
+                        <div style="text-align: center; color: #94a3b8; padding: 30px 0;">加载中...</div>
+                    </div>
+                </div>
+            </section>
         </main>
     </div>
 
@@ -271,6 +1175,10 @@
                             <label>起止时间</label>
                             <span id="detail-time">-</span>
                         </div>
+                        <div class="summary-item-mini">
+                            <label>出口 IP</label>
+                            <span id="detail-ip" style="font-weight:600;color:#0284c7;">-</span>
+                        </div>
                     </div>
                 </div>
                 <div class="results-table-container">
@@ -283,7 +1191,9 @@
                                 <th style="width: 60px;">性别</th>
                                 <th style="width: 90px;">粉丝数</th>
                                 <th style="width: 100px;">IP属地</th>
+                                <th style="width: 140px;">发帖时间</th>
                                 <th style="width: 110px;">互动数据</th>
+                                <th>评论内容</th>
                                 <th style="width: 80px;">链接</th>
                             </tr>
                         </thead>
@@ -296,7 +1206,7 @@
         </div>
     </div>
 
-    <script src="/static/app.js?v=20260516"></script>
+    <script src="/static/app.js?v=20261206_v4"></script>
     <script>
         // Use a robust observer to force and LOCK the one-year range
         (function() {
@@ -316,7 +1226,7 @@
             
             const startStr = fmt(lastYear);
             const endStr = fmt(now);
-            const targets = ['start_date', 'end_date', 'q_start', 'q_end'];
+            const targets = [];
 
             function apply() {
                 targets.forEach(id => {

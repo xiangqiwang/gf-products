@@ -22,6 +22,7 @@ import asyncio
 import os
 import datetime
 import time
+import math
 from asyncio import Task
 from typing import Dict, List, Optional, Tuple
 
@@ -93,7 +94,7 @@ class KuaishouCrawler(AbstractCrawler):
                 await self.browser_context.add_init_script(path="libs/stealth.min.js")
 
 
-            self.context_page = await self.browser_context.new_page()
+            self.context_page = await self.get_or_create_page(self.browser_context)
             await self.context_page.goto(f"{self.index_url}?isHome=1")
 
             # Create a client to interact with the kuaishou website.
@@ -136,11 +137,17 @@ class KuaishouCrawler(AbstractCrawler):
         start_page = config.START_PAGE
         valid_count = 0
         consecutive_skip_pages = 0
-        max_search_pages = 50
+        target_count = config.CRAWLER_MAX_NOTES_COUNT or 20
+        max_search_pages = max(50, math.ceil(target_count / 20) * 3)
 
-        for keyword in config.KEYWORDS.split(","):
+        for raw_keyword in config.KEYWORDS.split(","):
+            raw_keyword = raw_keyword.strip()
+            if not raw_keyword:
+                continue
+
+            keyword = raw_keyword
             search_session_id = ""
-            source_keyword_var.set(keyword)
+            source_keyword_var.set(raw_keyword)
             utils.logger.info(f"[KuaishouCrawler.search] Current search keyword: {keyword}")
             page = start_page
             
@@ -190,6 +197,12 @@ class KuaishouCrawler(AbstractCrawler):
                                 utils.logger.info(f"[KuaishouCrawler.search] Video date {post_date_str} is later than END_DATE {config.END_DATE}. Skipping.")
                                 continue
                         
+                        from tools.data_filter import should_skip_item
+                        skip, reason = should_skip_item(video_detail, user_info=video_detail.get("author", {}), platform="kuaishou")
+                        if skip:
+                            utils.logger.info(f"[KuaishouCrawler.search] {reason}. Skipping video {photo_info.get('id')}.")
+                            continue
+
                         video_id_list.append(photo_info.get("id"))
                         await kuaishou_store.update_kuaishou_video(video_item=video_detail)
                         

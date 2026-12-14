@@ -65,6 +65,7 @@ class WanDouHttpProxy(ProxyProvider):
         # If the quantity in cache is insufficient, get from IP provider to supplement, then store in cache
         need_get_count = num - len(ip_cache_list)
         self.params.update({"num": min(need_get_count, 100)})  # Maximum 100
+
         ip_infos = []
         async with make_async_client() as client:
             url = self.api_path + "?" + urlencode(self.params)

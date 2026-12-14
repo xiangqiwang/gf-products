@@ -1,0 +1,251 @@
+# -*- coding: utf-8 -*-
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+from typing import Any, Optional, List
+from api.services.monitor_service import DEFAULT_MONITOR_KEYWORDS, monitor_service
+from api.services.env_check_service import env_check_service
+from tools.local_ai_tagger import DEFAULT_AI_MODEL, list_available_ai_models
+
+router = APIRouter(prefix="/monitor", tags=["monitor"])
+
+
+class ReceiverRuleItem(BaseModel):
+    name: Optional[str] = ""
+    email: Optional[str] = ""
+    keywords: Optional[str] = ""
+    exclude_keywords: Optional[str] = ""
+
+
+class ReceiverConfigRequest(BaseModel):
+    super_receiver_emails: Optional[str] = None
+    receiver_emails: Optional[str] = None
+    classified_exclude_keywords: Optional[str] = ""
+    receiver_rules: Optional[List[ReceiverRuleItem]] = None
+
+
+class SalesKeywordsConfigRequest(BaseModel):
+    hard_keywords: Optional[List[str]] = None
+    weak_keywords: Optional[List[str]] = None
+
+
+class EnvCheckRequest(BaseModel):
+    probe_detail: Optional[bool] = True
+    keywords: Optional[str] = "猫咪"
+    search_sort_type: Optional[str] = "latest"
+    sender_email: Optional[str] = ""
+    auth_code: Optional[str] = ""
+
+
+class MonitorStartRequest(BaseModel):
+    title: Optional[str] = "小红书实时监控"
+    keywords: Optional[str] = DEFAULT_MONITOR_KEYWORDS
+    interval_minutes: Optional[int] = 60
+    email_dispatch_mode: Optional[str] = "interval"
+    email_first_delay_minutes: Optional[int] = 10
+    email_interval_minutes: Optional[int] = 60
+    ai_eval_batch_size: Optional[int] = 5
+    email_real_voice_threshold: Optional[int] = 3
+    email_max_wait_minutes: Optional[int] = 10
+    max_notes_count: Optional[int] = 200
+    start_date: Optional[str] = ""
+    end_date: Optional[str] = ""
+    search_sort_type: Optional[str] = "latest"
+    enable_comments: Optional[bool] = True
+    enable_sub_comments: Optional[bool] = True
+    enable_peer_filter: Optional[bool] = True
+    peer_filter_action: Optional[str] = "tag"
+    exclude_verified_users: Optional[bool] = True
+    real_user_keywords: Optional[str] = ""
+    peer_author_keywords: Optional[str] = ""
+    peer_title_keywords: Optional[str] = ""
+    peer_text_keywords: Optional[str] = ""
+    peer_emoji_threshold: Optional[int] = 3
+    max_text_length: Optional[int] = 0
+    main_mandatory_keyword: Optional[str] = ""
+    exclude_keywords: Optional[str] = ""
+    enable_ai_tag: Optional[bool] = True
+    enable_insurance_sales_check: Optional[bool] = True
+    only_send_real_user_voice: Optional[bool] = True
+    ai_model: Optional[str] = DEFAULT_AI_MODEL
+    ai_keep_alive: Optional[str] = "90s"
+    sender_email: Optional[str] = "pagetmore@126.com"
+    auth_code: Optional[str] = "GQZhDcvnAWhE7mAz"
+    sender_pool: Optional[Any] = ""
+    receiver_emails: Optional[str] = "pagetmore2@126.com"
+    classified_exclude_keywords: Optional[str] = ""
+    receiver_rules: Optional[List[ReceiverRuleItem]] = None
+
+
+class TestEmailRequest(BaseModel):
+    sender_email: str
+    auth_code: str
+    receiver_emails: Optional[str] = ""
+    sender_pool: Optional[Any] = ""
+    classified_exclude_keywords: Optional[str] = ""
+    receiver_rules: Optional[List[ReceiverRuleItem]] = None
+    keywords: Optional[str] = ""
+    include_sample_report: Optional[bool] = True
+
+
+@router.get("/status")
+async def get_monitor_status():
+    """获取当前实时监控运行状态与指标"""
+    return await monitor_service.get_status()
+
+
+@router.post("/start")
+async def start_monitor_task(request: MonitorStartRequest):
+    """启动小红书实时监控任务"""
+    if not (request.keywords or "").strip():
+        raise HTTPException(status_code=400, detail="监控关键词不能为空")
+    data = request.model_dump() if hasattr(request, "model_dump") else request.dict()
+    res = await monitor_service.start_monitor(data)
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("msg", "启动监控失败"))
+    return res
+
+
+@router.post("/stop")
+async def stop_monitor_task():
+    """停止实时监控任务"""
+    res = await monitor_service.stop_monitor()
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("msg", "停止监控失败"))
+    return res
+
+
+@router.post("/test_email")
+async def test_email_endpoint(request: TestEmailRequest):
+    """测试 126 邮箱发信连通性（默认附带正文汇总表与自动导出 Excel 附件）"""
+    if not request.sender_email or not request.auth_code:
+        raise HTTPException(status_code=400, detail="发件邮箱与授权码均不能为空")
+    raw_rules = [
+        (r.model_dump() if hasattr(r, "model_dump") else r.dict())
+        for r in (request.receiver_rules or [])
+    ]
+    has_rule_email = any((r.get("email") or "").strip() for r in raw_rules)
+    if not (request.receiver_emails or "").strip() and not has_rule_email:
+        raise HTTPException(status_code=400, detail="请至少填写超级收件箱或一个有效分类收件箱地址")
+    res = await monitor_service.test_email(
+        sender_email=request.sender_email,
+        auth_code=request.auth_code,
+        receiver_emails=(request.receiver_emails or ""),
+        sender_pool=request.sender_pool or "",
+        receiver_rules=raw_rules,
+        keywords=request.keywords or "",
+        include_sample_report=True if request.include_sample_report is None else bool(request.include_sample_report),
+    )
+    if not res.get("success") and int(res.get("sender_pool_count", 1) or 1) <= 1:
+        raise HTTPException(status_code=400, detail=res.get("msg", "邮件测试失败"))
+    return res
+
+
+@router.get("/receiver_config")
+async def get_receiver_config():
+    """读取已保存的超级收件箱与分类收件箱关键词映射配置"""
+    return await monitor_service.load_receiver_config()
+
+
+@router.post("/receiver_config")
+async def save_receiver_config(request: ReceiverConfigRequest):
+    """保存超级收件箱与分类收件箱关键词映射配置（同时热更新运行中监控任务）"""
+    super_raw = (
+        request.super_receiver_emails
+        if request.super_receiver_emails is not None
+        else (request.receiver_emails if request.receiver_emails is not None else "")
+    )
+    raw_rules = [
+        (r.model_dump() if hasattr(r, "model_dump") else r.dict())
+        for r in (request.receiver_rules or [])
+    ]
+    return await monitor_service.save_receiver_config(
+        super_receiver_emails=super_raw,
+        receiver_rules=raw_rules,
+        classified_exclude_keywords=request.classified_exclude_keywords or "",
+        apply_to_running=True,
+    )
+
+
+@router.get("/sales_keywords_config")
+async def get_sales_keywords_config():
+    """读取保险销售识别词表（hard=直判 / weak=疑似信号交模型裁决）"""
+    return await monitor_service.load_sales_keywords_config()
+
+
+@router.post("/sales_keywords_config")
+async def save_sales_keywords_config(request: SalesKeywordsConfigRequest):
+    """保存保险销售识别词表；运行中的监控按文件 mtime 自动热加载"""
+    res = await monitor_service.save_sales_keywords_config(
+        hard_keywords=request.hard_keywords,
+        weak_keywords=request.weak_keywords,
+    )
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("msg", "保存失败"))
+    return res
+
+
+class ReviewActionRequest(BaseModel):
+    review_note: Optional[str] = ""
+
+
+@router.get("/review_queue")
+async def get_review_queue(status: str = "pending", limit: int = 200):
+    """门控误伤复核池列表"""
+    return await monitor_service.list_review_queue(status=status, limit=limit)
+
+
+@router.post("/review_queue/{note_id}/approve")
+async def approve_review_item(note_id: str, request: Optional[ReviewActionRequest] = None):
+    """复核通过：恢复作者为非销售，并重跑该帖打标"""
+    res = await monitor_service.review_note_action(
+        note_id, "approved", (request.review_note if request else "") or ""
+    )
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("msg", "操作失败"))
+    return res
+
+
+@router.post("/review_queue/{note_id}/reject")
+async def reject_review_item(note_id: str, request: Optional[ReviewActionRequest] = None):
+    """复核驳回：维持销售判定"""
+    res = await monitor_service.review_note_action(
+        note_id, "rejected", (request.review_note if request else "") or ""
+    )
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("msg", "操作失败"))
+    return res
+
+
+@router.get("/records")
+async def get_monitor_records(limit: int = 20):
+    """获取监控巡检历史流水记录"""
+    return await monitor_service.get_records(limit=limit)
+
+
+@router.post("/resume")
+async def resume_monitor():
+    """重新扫码后恢复监控"""
+    return await monitor_service.resume_after_login()
+
+
+@router.get("/ai_models")
+async def get_supported_ai_models():
+    """获取支持的本地 Ollama 模型列表及本地安装状态"""
+    return await list_available_ai_models()
+
+
+@router.post("/check_env")
+async def check_environment(request: Optional[EnvCheckRequest] = None):
+    """一键运行环境体检（模拟真实爬虫发包：网络/分流IP、CDP浏览器与Cookie、selfinfo+search+feed探活、数据库与邮箱SMTP鉴权）"""
+    probe_detail = True if request is None or request.probe_detail is None else bool(request.probe_detail)
+    keywords = (request.keywords if request and request.keywords else "猫咪").strip() or "猫咪"
+    sort_type = (request.search_sort_type if request and request.search_sort_type else "latest").strip() or "latest"
+    sender_email = (request.sender_email if request and request.sender_email else "").strip()
+    auth_code = (request.auth_code if request and request.auth_code else "").strip()
+    return await env_check_service.run_full_check(
+        probe_detail=probe_detail,
+        keywords=keywords,
+        search_sort_type=sort_type,
+        sender_email=sender_email,
+        auth_code=auth_code,
+    )

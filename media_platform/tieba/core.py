@@ -104,7 +104,7 @@ class TieBaCrawler(AbstractCrawler):
             # Inject anti-detection scripts - for Baidu's special detection
             await self._inject_anti_detection_scripts()
 
-            self.context_page = await self.browser_context.new_page()
+            self.context_page = await self.get_or_create_page(self.browser_context)
 
             # First visit Baidu homepage, then click Tieba link to avoid triggering security verification
             await self._navigate_to_tieba_via_baidu()
@@ -170,10 +170,17 @@ class TieBaCrawler(AbstractCrawler):
         start_page = config.START_PAGE
         valid_count = 0
         consecutive_skip_pages = 0
-        max_search_pages = 50
+        import math
+        target_count = config.CRAWLER_MAX_NOTES_COUNT or 20
+        max_search_pages = max(50, math.ceil(target_count / 20) * 3)
 
-        for keyword in config.KEYWORDS.split(","):
-            source_keyword_var.set(keyword)
+        for raw_keyword in config.KEYWORDS.split(","):
+            raw_keyword = raw_keyword.strip()
+            if not raw_keyword:
+                continue
+
+            keyword = raw_keyword
+            source_keyword_var.set(raw_keyword)
             utils.logger.info(
                 f"[BaiduTieBaCrawler.search] Current search keyword: {keyword}"
             )
@@ -217,8 +224,14 @@ class TieBaCrawler(AbstractCrawler):
                             if config.END_DATE and post_date_str > config.END_DATE:
                                 utils.logger.info(f"[BaiduTieBaCrawler.search] Note date {post_date_str} is later than END_DATE {config.END_DATE}. Skipping.")
                                 continue
-                        
+                        from tools.data_filter import should_skip_item
+                        skip, reason = should_skip_item(note_detail, platform="tieba")
+                        if skip:
+                            utils.logger.info(f"[BaiduTieBaCrawler.search] {reason}. Skipping note.")
+                            continue
+
                         note_id_list.append(note_detail.note_id)
+                        await tieba_store.update_tieba_note(note_detail)
                         valid_count += 1
                         page_valid_count += 1
                         utils.logger.info(f"[PROGRESS] Tieba item \033[32m{valid_count}/{config.CRAWLER_MAX_NOTES_COUNT}\033[0m collected: {note_detail.title[:20]}...")

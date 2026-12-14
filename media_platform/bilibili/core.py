@@ -24,6 +24,7 @@
 
 import asyncio
 import os
+import math
 # import random  # Removed as we now use fixed config.CRAWLER_MAX_SLEEP_SEC intervals
 from asyncio import Task
 from typing import Dict, List, Optional, Tuple, Union
@@ -92,7 +93,7 @@ class BilibiliCrawler(AbstractCrawler):
                 # stealth.min.js is a js script to prevent the website from detecting the crawler.
                 await self.browser_context.add_init_script(path="libs/stealth.min.js")
 
-            self.context_page = await self.browser_context.new_page()
+            self.context_page = await self.get_or_create_page(self.browser_context)
             await self.context_page.goto(self.index_url)
 
             # Create a client to interact with the xiaohongshu website.
@@ -194,10 +195,16 @@ class BilibiliCrawler(AbstractCrawler):
         start_page = config.START_PAGE  # start page number
         valid_count = 0
         consecutive_skip_pages = 0
-        max_search_pages = 50
+        target_count = config.CRAWLER_MAX_NOTES_COUNT or 20
+        max_search_pages = max(50, math.ceil(target_count / 20) * 3)
 
-        for keyword in config.KEYWORDS.split(","):
-            source_keyword_var.set(keyword)
+        for raw_keyword in config.KEYWORDS.split(","):
+            raw_keyword = raw_keyword.strip()
+            if not raw_keyword:
+                continue
+
+            keyword = raw_keyword
+            source_keyword_var.set(raw_keyword)
             utils.logger.info(f"[BilibiliCrawler.search_by_keywords] Current search keyword: {keyword}")
             page = start_page
             
@@ -246,7 +253,12 @@ class BilibiliCrawler(AbstractCrawler):
                         if not video_detail:
                             continue
                             
-                        view_info = video_detail.get("View", {})
+                        from tools.data_filter import should_skip_item
+                        skip, reason = should_skip_item(video_detail, user_info=view_info.get("owner", {}), platform="bilibili")
+                        if skip:
+                            utils.logger.info(f"[BilibiliCrawler.search_by_keywords] {reason}. Skipping video {aid}.")
+                            continue
+
                         video_id_list.append(view_info.get("aid"))
                         await bilibili_store.update_bilibili_video(video_detail)
                         await bilibili_store.update_up_info(video_detail)

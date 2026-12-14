@@ -52,10 +52,17 @@ class BiliStoreFactory:
 
 
 async def update_bilibili_video(video_item: Dict):
-    video_item_view: Dict = video_item.get("View")
-    video_user_info: Dict = video_item_view.get("owner")
-    video_item_stat: Dict = video_item_view.get("stat")
+    video_item_view: Dict = video_item.get("View") or {}
+    video_user_info: Dict = video_item_view.get("owner") or {}
+    video_item_stat: Dict = video_item_view.get("stat") or {}
     video_id = str(video_item_view.get("aid"))
+
+    from tools.data_filter import should_skip_item
+    skip, reason = should_skip_item(video_item, user_info=video_user_info, platform="bilibili")
+    if skip:
+        utils.logger.info(f"[store.bilibili.update_bilibili_video] Skipping video {video_id}: {reason}")
+        return
+
     save_content_item = {
         "video_id": video_id,
         "video_type": "video",

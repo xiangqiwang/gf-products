@@ -347,6 +347,152 @@ def parse_creator_info_from_url(url: str) -> CreatorUrlInfo:
     raise ValueError(f"Unable to parse creator info from URL: {url}")
 
 
+EXPECTED_XHS_PC_APPID = "xhs-pc-web"
+
+
+def is_xhs_verify_or_captcha_page(page_url: str = "", visible_text: str = "") -> bool:
+    """Detect whether the current browser URL or visible challenge text indicates a real XHS slider/captcha gate.
+
+    Only pass rendered/visible text (not raw HTML with <script> bundles) to avoid false positives on /explore.
+    """
+    raw_url = (page_url or "").strip()
+    url_lower = raw_url.lower()
+    parsed_path = urllib.parse.urlparse(url_lower).path
+    if "website-login/captcha" in url_lower or "/captcha" in parsed_path or parsed_path.endswith("/verify"):
+        return True
+
+    text = (visible_text or "").strip()
+    if not text:
+        return False
+
+    # Strip HTML script/style blocks defensively in case raw HTML was passed by any caller
+    import re
+    cleaned = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", text, flags=re.IGNORECASE | re.DOTALL)
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    return any(
+        phrase in cleaned
+        for phrase in (
+            "请通过安全验证",
+            "请完成安全验证",
+            "向右滑动填充拼图",
+            "拖动下方滑块",
+            "请向右滑动完成",
+        )
+    )
+
+
+def inspect_xhs_cookie_context(cookie_dict: dict, page_url: str = "") -> dict:
+    """Validate critical XHS PC-Web cookies and browser URL context to catch overwritten appid/verify redirects."""
+    cookies = cookie_dict or {}
+    web_session = (cookies.get("web_session") or "").strip()
+    a1 = (cookies.get("a1") or "").strip()
+    gid = (cookies.get("gid") or "").strip()
+    xsecappid = (cookies.get("xsecappid") or "").strip()
+
+    url_lower = (page_url or "").lower()
+    is_verify_page = is_xhs_verify_or_captcha_page(page_url=page_url)
+    is_login_page = any(token in url_lower for token in ("/login", "website-login/")) and not is_verify_page
+    polluted_xsecappid = bool(xsecappid and xsecappid != EXPECTED_XHS_PC_APPID)
+
+    if is_verify_page:
+        return {
+            "ok": False,
+            "code": "browser_verify_page",
+            "reason": f"浏览器当前停留在安全验证/滑块页 ({page_url[:80]})",
+            "advice": "请在 Chrome 调试窗口中手动完成滑块或安全验证，确认可正常浏览小红书首页后再恢复。",
+            "web_session_ok": bool(web_session),
+            "a1_ok": bool(a1),
+            "gid_ok": bool(gid),
+            "xsecappid": xsecappid,
+            "xsecappid_ok": not polluted_xsecappid and bool(xsecappid),
+            "polluted_xsecappid": polluted_xsecappid,
+            "is_verify_page": True,
+            "is_login_page": False,
+        }
+
+    if not web_session:
+        return {
+            "ok": False,
+            "code": "missing_web_session",
+            "reason": "浏览器 Cookie 中缺少 web_session，尚未登录或已退登",
+            "advice": "请在 Chrome 调试窗口访问 https://www.xiaohongshu.com/explore 重新扫码/手机号登录。",
+            "web_session_ok": False,
+            "a1_ok": bool(a1),
+            "gid_ok": bool(gid),
+            "xsecappid": xsecappid,
+            "xsecappid_ok": not polluted_xsecappid and bool(xsecappid),
+            "polluted_xsecappid": polluted_xsecappid,
+            "is_verify_page": False,
+            "is_login_page": is_login_page,
+        }
+
+    if polluted_xsecappid:
+        return {
+            "ok": False,
+            "code": "polluted_xsecappid",
+            "reason": f"Cookie 上下文被覆写: xsecappid={xsecappid} (PC Web 正常应为 {EXPECTED_XHS_PC_APPID})",
+            "advice": (
+                "浏览器曾打开验证页/登录页/其它子域导致 xsecappid 被覆写。请在 Chrome 调试窗口"
+                "重新打开 https://www.xiaohongshu.com/explore 刷新页面（如有滑块请完成验证），确认恢复后再运行。"
+            ),
+            "web_session_ok": True,
+            "a1_ok": bool(a1),
+            "gid_ok": bool(gid),
+            "xsecappid": xsecappid,
+            "xsecappid_ok": False,
+            "polluted_xsecappid": True,
+            "is_verify_page": False,
+            "is_login_page": is_login_page,
+        }
+
+    if not a1:
+        return {
+            "ok": False,
+            "code": "missing_a1",
+            "reason": "浏览器 Cookie 中缺少 a1 指纹字段",
+            "advice": "请在 Chrome 调试窗口刷新 https://www.xiaohongshu.com/explore 首页使页面重新写入完整指纹 Cookie。",
+            "web_session_ok": True,
+            "a1_ok": False,
+            "gid_ok": bool(gid),
+            "xsecappid": xsecappid,
+            "xsecappid_ok": not polluted_xsecappid and bool(xsecappid),
+            "polluted_xsecappid": False,
+            "is_verify_page": False,
+            "is_login_page": is_login_page,
+        }
+
+    if is_login_page:
+        return {
+            "ok": False,
+            "code": "browser_login_page",
+            "reason": f"浏览器当前停留在登录页 ({page_url[:80]})",
+            "advice": "请在 Chrome 调试窗口完成登录并跳转回小红书探索页。",
+            "web_session_ok": True,
+            "a1_ok": True,
+            "gid_ok": bool(gid),
+            "xsecappid": xsecappid,
+            "xsecappid_ok": not polluted_xsecappid and bool(xsecappid),
+            "polluted_xsecappid": False,
+            "is_verify_page": False,
+            "is_login_page": True,
+        }
+
+    return {
+        "ok": True,
+        "code": "ok",
+        "reason": "Cookie 上下文正常",
+        "advice": "",
+        "web_session_ok": True,
+        "a1_ok": True,
+        "gid_ok": bool(gid),
+        "xsecappid": xsecappid,
+        "xsecappid_ok": xsecappid == EXPECTED_XHS_PC_APPID,
+        "polluted_xsecappid": False,
+        "is_verify_page": False,
+        "is_login_page": False,
+    }
+
+
 if __name__ == '__main__':
     _img_url = "https://sns-img-bd.xhscdn.com/7a3abfaf-90c1-a828-5de7-022c80b92aa3"
     # Get image URL addresses under multiple CDNs for a single image
