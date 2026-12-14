@@ -21,6 +21,7 @@
 import argparse
 import ipaddress
 import logging
+import os
 import re
 import threading
 import time
@@ -176,6 +177,22 @@ _HL_RULES = [
 ]
 _USE_COLOR = bool(getattr(sys.stdout, "isatty", lambda: False)())
 
+# ==================== 日志分级策略 ====================
+# 终端：只保留关键工作进度（默认 INFO），格式精简
+# 文件：尽可能详细（默认 DEBUG），带模块/行号/函数/线程/异常堆栈，便于 AI 排查
+_CONSOLE_LOG_LEVEL = os.getenv("CONSOLE_LOG_LEVEL", "INFO").upper()
+_FILE_LOG_LEVEL = os.getenv("FILE_LOG_LEVEL", "DEBUG").upper()
+# 终端默认不打印 IP（每行一个 IP 是最大噪音源），需要时设 CONSOLE_SHOW_IP=1
+_CONSOLE_SHOW_IP = os.getenv("CONSOLE_SHOW_IP", "0").strip() in ("1", "true", "yes", "on")
+
+_LEVEL_SHORT = {
+    "DEBUG": "DBG",
+    "INFO": "INF",
+    "WARNING": "WRN",
+    "ERROR": "ERR",
+    "CRITICAL": "CRT",
+}
+
 
 def _short_tag(record: logging.LogRecord) -> str:
     stem = Path(record.pathname).stem
@@ -203,45 +220,120 @@ def _highlight(text: str) -> str:
 
 
 class CompactFormatter(logging.Formatter):
-    """紧凑可读日志：时间 级别 模块 [IP] 消息（终端带高亮，写文件时自动去色）。"""
+    """终端专用精简格式：HH:MM:SS 级别 模块 消息。
+
+    设计原则——终端只看「关键工作进度」，细节一律进日志文件：
+    - 不打印线程/进程/文件名/行号（排查时看文件）
+    - 默认不打印 IP（``CONSOLE_SHOW_IP=1`` 可打开）
+    - 级别压成 3 字母，模块名压成短标签，尽量把宽度留给消息本体
+    """
+
+    def __init__(self, show_ip: bool = _CONSOLE_SHOW_IP):
+        super().__init__()
+        self.show_ip = show_ip
 
     def format(self, record: logging.LogRecord) -> str:
         ts = self.formatTime(record, "%H:%M:%S")
-        level = record.levelname
+        level = _LEVEL_SHORT.get(record.levelname, record.levelname[:3])
         tag = _short_tag(record)
-        ip = getattr(record, "ip", "") or "-"
         msg = _highlight(record.getMessage())
+        ip = getattr(record, "ip", "") or "-"
+
         if _USE_COLOR:
-            color = _LEVEL_COLORS.get(level, "")
-            return f"{_DIM}{ts}{_RESET} {color}{level:<7}{_RESET} {_BOLD}{tag:<9}{_RESET} {_DIM}[IP: {ip}]{_RESET} {msg}"
-        return f"{ts} {level:<7} {tag:<9} [IP: {ip}] {msg}"
+            color = _LEVEL_COLORS.get(record.levelname, "")
+            ip_part = f"{_DIM}[{ip}]{_RESET} " if self.show_ip else ""
+            return f"{_DIM}{ts}{_RESET} {color}{level}{_RESET} {_BOLD}{tag:<8}{_RESET} {ip_part}{msg}"
+
+        ip_part = f"[{ip}] " if self.show_ip else ""
+        return f"{ts} {level} {tag:<8} {ip_part}{msg}"
+
+
+class DetailedFormatter(logging.Formatter):
+    """日志文件专用详细格式，目标是「只靠这一行就能定位问题」。
+
+    含：毫秒时间戳、级别、pid、线程、记录器名、文件:行号:函数、IP、完整消息，
+    以及异常堆栈（exc_info）和调用栈（stack_info）。
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        ts = self.formatTime(record, "%Y-%m-%d %H:%M:%S")
+        msecs = int(getattr(record, "msecs", 0) or 0)
+        line = (
+            f"{ts}.{msecs:03d} "
+            f"{record.levelname:<8} "
+            f"pid={record.process} "
+            f"tid={record.threadName or record.thread} "
+            f"{record.name} "
+            f"[{record.filename}:{record.lineno}:{record.funcName or '-'}] "
+            f"[ip={getattr(record, 'ip', '-') or '-'}] "
+            f"{record.getMessage()}"
+        )
+        if record.exc_info:
+            line += "\n" + self.formatException(record.exc_info)
+        if record.stack_info:
+            line += "\n" + self.formatStack(record.stack_info)
+        return line
+
+
+class AutoExcInfoFilter(logging.Filter):
+    """日志文件侧自动补全异常堆栈。
+
+    项目里有 260+ 处 ``logger.error/warning(f"...{e}")`` 没有传 ``exc_info``，
+    导致日志里只剩异常消息、丢失调用栈，事后无法定位断点。
+
+    本过滤器在记录格式化前检查：若该记录没有 ``exc_info`` 且当前线程正处于
+    ``except`` 块内（``sys.exc_info()`` 非空），则自动把堆栈挂上去。
+    只挂在文件 handler 上，终端仍然只显示一行，不会被堆栈刷屏。
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.exc_info is None and record.levelno >= logging.WARNING:
+            exc = sys.exc_info()
+            if exc and exc[0] is not None:
+                record.exc_info = exc
+        return True
 
 
 def init_loging_config():
-    level = logging.INFO
+    console_level = getattr(logging, _CONSOLE_LOG_LEVEL, logging.INFO)
+
     formatter = CompactFormatter()
     handler = logging.StreamHandler()
     handler.addFilter(IPFilter())
     handler.setFormatter(formatter)
+    # 终端只看 INFO 及以上，DEBUG 细节留给日志文件
+    handler.setLevel(console_level)
 
     _logger = logging.getLogger("MediaCrawler")
-    _logger.setLevel(level)
+    # 记录器本身放到 DEBUG：DEBUG 记录照样生成，由各 handler 级别决定去哪
+    _logger.setLevel(logging.DEBUG)
     if _logger.hasHandlers():
         _logger.handlers.clear()
     _logger.addHandler(handler)
     _logger.propagate = False
 
-    # Also configure root logger format
+    # 根记录器保持与控制台同级，避免第三方库 DEBUG 泛滥
     root_logger = logging.getLogger()
-    root_logger.setLevel(level)
+    root_logger.setLevel(console_level)
     if not root_logger.hasHandlers():
         root_handler = logging.StreamHandler()
         root_handler.addFilter(IPFilter())
         root_handler.setFormatter(formatter)
+        root_handler.setLevel(console_level)
         root_logger.addHandler(root_handler)
 
-    # Disable httpx INFO level logs
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    # 第三方库噪音统一压到 WARNING
+    for _noisy in (
+        "httpx",
+        "httpcore",
+        "urllib3",
+        "asyncio",
+        "PIL",
+        "matplotlib",
+        "charset_normalizer",
+        "sqlalchemy.engine",
+    ):
+        logging.getLogger(_noisy).setLevel(logging.WARNING)
 
     return _logger
 

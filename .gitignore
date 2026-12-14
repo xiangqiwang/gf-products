@@ -187,3 +187,6 @@ database/*.db
 /database/*.db-*
 /logs/
 .DS_Store
+
+# pytest 临时目录（--basetemp=.pytest_tmp）
+.pytest_tmp/

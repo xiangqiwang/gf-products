@@ -12,6 +12,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from tools.utils import AutoExcInfoFilter, DetailedFormatter, IPFilter
+
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[mK]")
 _LOG_WRITE_LOCK = threading.Lock()
 _LEADING_TS_RE = re.compile(r"^(\[\d{2}:\d{2}:\d{2}\]|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})")
@@ -112,11 +114,19 @@ class _TeeTextIO:
 
 
 class _MirrorLogHandler(logging.Handler):
-    """Write Python logging records cleanly into the active run log file(s)."""
+    """Write Python logging records cleanly into the active run log file(s).
+
+    日志文件走「尽可能详细」策略：DEBUG 级全量落盘，格式含毫秒时间戳、进程/线程、
+    记录器名、文件:行号:函数、IP 与异常堆栈，便于事后由 AI 定位问题。
+    """
 
     def __init__(self, session: "RunLogSession"):
-        super().__init__(level=logging.INFO)
+        super().__init__(level=logging.DEBUG)
         self._session = session
+        self.addFilter(IPFilter())
+        # 自动补全异常堆栈：代码里 260+ 处 error/warning 没传 exc_info，这里兜住
+        self.addFilter(AutoExcInfoFilter())
+        self.setFormatter(DetailedFormatter())
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
@@ -162,10 +172,6 @@ class RunLogSession:
         # Ensure console logging StreamHandlers keep writing directly to orig_stderr/orig_stdout
         # so logger records are NOT duplicated through _TeeTextIO while still captured by _MirrorLogHandler.
         loggers_to_check = [logging.getLogger("MediaCrawler"), logging.getLogger()]
-        formatter = logging.Formatter(
-            fmt="%(asctime)s %(name)s %(levelname)s [%(filename)s:%(lineno)d] - %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
-        )
         for lg in loggers_to_check:
             for h in lg.handlers:
                 if isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler):
@@ -181,15 +187,9 @@ class RunLogSession:
         sys.stdout = self._tee_stdout  # type: ignore[assignment]
         sys.stderr = self._tee_stderr  # type: ignore[assignment]
 
+        # 文件侧固定使用 DetailedFormatter（不再继承控制台的紧凑格式）
         handler = _MirrorLogHandler(self)
         mc_logger = logging.getLogger("MediaCrawler")
-        if mc_logger.handlers:
-            for h in mc_logger.handlers:
-                if h.formatter is not None:
-                    handler.setFormatter(h.formatter)
-                    break
-        if handler.formatter is None:
-            handler.setFormatter(formatter)
 
         self._log_handler = handler
         mc_logger.addHandler(handler)
