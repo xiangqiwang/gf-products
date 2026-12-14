@@ -434,8 +434,10 @@ def test_webui_contains_ai_switch_and_real_voice_column():
     assert "monitor_enable_ai_tag" in res_html.text
     assert 'type="checkbox" id="monitor_enable_ai_tag" name="enable_ai_tag" class="ai-switch-control" switch aria-describedby="monitor-ai-tag-help" checked' in res_html.text
     assert 'type="checkbox" id="monitor_enable_insurance_sales_check" name="enable_insurance_sales_check" class="ai-switch-control" switch aria-describedby="monitor-ai-tag-help" checked' in res_html.text
-    assert '<option value="qwen3.5:2b-q4_K_M" selected>' in res_html.text
-    assert '<option value="qwen3.5:0.8b-q8_0">' in res_html.text
+    # 模型下拉由 JS 动态加载，HTML 里不得硬编码未安装的模型名
+    assert '<option value="">⏳ 正在加载可用模型...</option>' in res_html.text
+    assert 'qwen3.5:2b-q4_K_M' not in res_html.text
+    assert 'qwen3.5:0.8b-q8_0' not in res_html.text
     assert "monitor_custom_ai_model" in res_html.text
 
     res_js = client.get("/static/app.js")

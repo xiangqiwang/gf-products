@@ -2743,18 +2743,18 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     function getSelectedAiModel() {
-        const selectedVal = monitorAiModelSelect ? monitorAiModelSelect.value : 'qwen3.5:2b-q4_K_M';
+        const selectedVal = monitorAiModelSelect ? monitorAiModelSelect.value : '';
+        if (!selectedVal) return '';  // 列表未加载/加载失败，不返回硬编码的未安装模型
         if (selectedVal === 'custom') {
-            const customVal = ((monitorCustomAiModelInput || {}).value || '').trim();
-            return customVal || 'qwen3.5:2b-q4_K_M';
+            return ((monitorCustomAiModelInput || {}).value || '').trim();
         }
-        return (selectedVal || 'qwen3.5:2b-q4_K_M').trim();
+        return selectedVal.trim();
     }
 
     // 完整候选列表：首选模型 + 勾选的备用模型（去重，首选始终第一）
     function getSelectedAiModels() {
         const primary = getSelectedAiModel();
-        const out = [primary];
+        const out = primary ? [primary] : [];
         selectedFallbackModels.forEach((m) => {
             if (m && m !== primary && !out.includes(m)) out.push(m);
         });
@@ -2878,6 +2878,9 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         } catch (err) {
             console.warn('Load available AI models failed:', err);
+            if (monitorAiModelSelect && monitorAiModelSelect.options.length === 1) {
+                monitorAiModelSelect.options[0].textContent = '❌ 模型列表加载失败，请点刷新';
+            }
         } finally {
             if (btnRefreshAiModels) {
                 btnRefreshAiModels.disabled = false;
@@ -2998,6 +3001,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const enableInsuranceSalesCheck = Boolean(monitorEnableInsuranceCheckCb && monitorEnableInsuranceCheckCb.checked);
             const onlySendRealUserVoice = monitorOnlyRealVoiceCb ? Boolean(monitorOnlyRealVoiceCb.checked) : true;
             const aiModel = getSelectedAiModel();
+            if ((enableAiTag || enableInsuranceSalesCheck) && !aiModel) {
+                alert('模型列表尚未加载成功，请点击「🔄 刷新列表」后再启动（或关闭 AI 打标开关）。');
+                return;
+            }
 
             const sender = document.getElementById('monitor_sender_email').value.trim();
             const auth = document.getElementById('monitor_auth_code').value.trim();
