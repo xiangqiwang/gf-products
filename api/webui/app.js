@@ -2630,7 +2630,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const monitorAiModelSelect = document.getElementById('monitor_ai_model');
     const monitorCustomAiModelInput = document.getElementById('monitor_custom_ai_model');
     const btnRefreshAiModels = document.getElementById('btn-refresh-ai-models');
+    const btnToggleFallback = document.getElementById('btn-toggle-fallback-models');
+    const fallbackBox = document.getElementById('monitor_fallback_models_box');
+    const fallbackList = document.getElementById('monitor_fallback_models_list');
+    const fallbackCountEl = document.getElementById('fallback-count');
     const monitorLoadWarningEl = document.getElementById('monitor-load-warning');
+    // 已勾选的备用模型（按勾选顺序），用于失败自动切换
+    let selectedFallbackModels = [];
+    let allAiModels = [];
 
     function formatMinutesReadable(mins) {
         const m = Math.max(1, parseInt(mins, 10) || 1);
@@ -2744,6 +2751,59 @@ document.addEventListener('DOMContentLoaded', () => {
         return (selectedVal || 'qwen3.5:2b-q4_K_M').trim();
     }
 
+    // 完整候选列表：首选模型 + 勾选的备用模型（去重，首选始终第一）
+    function getSelectedAiModels() {
+        const primary = getSelectedAiModel();
+        const out = [primary];
+        selectedFallbackModels.forEach((m) => {
+            if (m && m !== primary && !out.includes(m)) out.push(m);
+        });
+        return out;
+    }
+
+    function updateFallbackCount() {
+        if (fallbackCountEl) fallbackCountEl.textContent = `(${selectedFallbackModels.length})`;
+    }
+
+    function renderFallbackCheckboxes() {
+        if (!fallbackList) return;
+        fallbackList.innerHTML = '';
+        const primary = getSelectedAiModel();
+        const candidates = allAiModels.filter((m) => m.name !== primary && m.name !== 'custom');
+        if (!candidates.length) {
+            fallbackList.innerHTML = '<span style="font-size:0.78rem;color:#94a3b8;">暂无其他可用模型</span>';
+            return;
+        }
+        candidates.forEach((m) => {
+            const label = document.createElement('label');
+            label.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-size:0.8rem;color:#334155;cursor:pointer;padding:2px 6px;border:1px solid #ccfbf1;border-radius:6px;background:#fff;';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = selectedFallbackModels.includes(m.name);
+            cb.dataset.modelName = m.name;
+            cb.style.cssText = 'margin:0;cursor:pointer;';
+            const txt = document.createTextNode(m.label || m.name);
+            cb.addEventListener('change', () => {
+                if (cb.checked) {
+                    if (!selectedFallbackModels.includes(m.name)) selectedFallbackModels.push(m.name);
+                } else {
+                    selectedFallbackModels = selectedFallbackModels.filter((x) => x !== m.name);
+                }
+                updateFallbackCount();
+            });
+            label.appendChild(cb);
+            label.appendChild(txt);
+            fallbackList.appendChild(label);
+        });
+        updateFallbackCount();
+    }
+
+    // 设置备用模型（用于加载已保存配置回显）
+    function setFallbackModels(names) {
+        selectedFallbackModels = (names || []).filter((n) => n && n !== getSelectedAiModel());
+        renderFallbackCheckboxes();
+    }
+
     if (monitorAiModelSelect && monitorCustomAiModelInput) {
         monitorAiModelSelect.addEventListener('change', () => {
             monitorCustomAiModelInput.style.display = monitorAiModelSelect.value === 'custom' ? 'inline-block' : 'none';
@@ -2764,6 +2824,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!resp.ok) return;
             const data = await resp.json();
             const models = data.models || [];
+            allAiModels = models.slice();
             if (models.length > 0) {
                 monitorAiModelSelect.innerHTML = '';
                 // 按 group 分组，组顺序跟随后端返回（主后端组排前面）
@@ -2812,6 +2873,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (monitorCustomAiModelInput) {
                     monitorCustomAiModelInput.style.display = monitorAiModelSelect.value === 'custom' ? 'inline-block' : 'none';
                 }
+                renderFallbackCheckboxes();
                 updateMonitorLoadWarning();
             }
         } catch (err) {
@@ -2826,6 +2888,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (btnRefreshAiModels) {
         btnRefreshAiModels.addEventListener('click', () => loadAvailableAiModels(true));
+    }
+    if (btnToggleFallback && fallbackBox) {
+        btnToggleFallback.addEventListener('click', () => {
+            const show = fallbackBox.style.display === 'none';
+            fallbackBox.style.display = show ? 'block' : 'none';
+            if (show) renderFallbackCheckboxes();
+        });
+    }
+    if (monitorAiModelSelect) {
+        monitorAiModelSelect.addEventListener('change', () => renderFallbackCheckboxes());
+    }
+    if (monitorCustomAiModelInput) {
+        monitorCustomAiModelInput.addEventListener('input', () => renderFallbackCheckboxes());
     }
     loadAvailableAiModels(false);
 
@@ -2979,6 +3054,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         enable_insurance_sales_check: enableInsuranceSalesCheck,
                         only_send_real_user_voice: onlySendRealUserVoice,
                         ai_model: aiModel,
+                        ai_models: getSelectedAiModels(),
                         sender_email: sender,
                         auth_code: auth,
                         sender_pool: senderPool,

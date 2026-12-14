@@ -58,6 +58,30 @@ from tools.local_ai_tagger import (
 from tools.run_logger import get_active_run_log_path
 from tools import utils
 
+
+def _resolve_ai_model_candidates(config: dict) -> list:
+    """从监控配置/启动 payload 解析模型候选列表（优先级：ai_models 列表 > ai_model 单值）。
+
+    兼容三种格式：ai_models 为 list（可含 dict）、ai_models/ai_model 为逗号串、ai_model 为单值。
+    """
+    raw = config.get("ai_models")
+    names: list = []
+    if isinstance(raw, list):
+        for x in raw:
+            name = str((x or {}).get("name") if isinstance(x, dict) else x or "").strip()
+            if name and name not in names:
+                names.append(name)
+    elif isinstance(raw, str) and raw.strip():
+        names = [s.strip() for s in raw.split(",") if s.strip()]
+    if not names:
+        single = str(config.get("ai_model") or "").strip()
+        names = [s.strip() for s in single.split(",") if s.strip()] if single else []
+    return names[:8]  # 限制候选数量，避免误配置导致过多重试
+
+
+_resolve_ai_models_from_payload = _resolve_ai_model_candidates
+
+
 DEFAULT_MONITOR_KEYWORDS = "意外险,健康险,医疗险,宠物险,想买保险,求推荐保险,无锡车险"
 DEFAULT_SUPER_RECEIVER_EMAILS = "pagetmore2@126.com"
 DEFAULT_RECEIVER_RULES: List[Dict[str, str]] = [
@@ -1278,7 +1302,9 @@ class MonitorService:
             enable_insurance_sales_check = True if raw_ins_check is None else bool(raw_ins_check)
             raw_only_real = config_data.get("only_send_real_user_voice")
             only_send_real_user_voice = True if raw_only_real is None else bool(raw_only_real)
-            ai_model = str(config_data.get("ai_model") or DEFAULT_AI_MODEL).strip() or DEFAULT_AI_MODEL
+            parsed_ai_models = _resolve_ai_models_from_payload(config_data)
+            ai_models = parsed_ai_models or [DEFAULT_AI_MODEL]
+            ai_model = ai_models[0]  # 向后兼容：单数字段保存首选模型
             ai_keep_alive = str(config_data.get("ai_keep_alive") or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE
             title = str(config_data.get("title") or "").strip() or f"小红书监控: {keywords}"
 
@@ -1343,6 +1369,7 @@ class MonitorService:
                 "enable_insurance_sales_check": enable_insurance_sales_check,
                 "only_send_real_user_voice": only_send_real_user_voice,
                 "ai_model": ai_model,
+                "ai_models": ai_models,
                 "ai_keep_alive": ai_keep_alive,
                 "email_dispatch_mode": email_dispatch_mode,
                 "email_first_delay_minutes": email_first_delay_minutes,
@@ -1423,6 +1450,7 @@ class MonitorService:
                 "enable_insurance_sales_check": enable_insurance_sales_check,
                 "only_send_real_user_voice": only_send_real_user_voice,
                 "ai_model": ai_model,
+                "ai_models": ai_models,
                 "ai_keep_alive": ai_keep_alive,
                 "sender_email": sender_email,
                 "auth_code": auth_code,
@@ -1666,6 +1694,7 @@ class MonitorService:
             "enable_insurance_sales_check",
             "only_send_real_user_voice",
             "ai_model",
+            "ai_models",
             "ai_keep_alive",
             "email_dispatch_mode",
             "email_first_delay_minutes",
@@ -2951,7 +2980,8 @@ class MonitorService:
         if not notes_to_tag:
             return sort_notes_by_real_user_voice(notes)
 
-        ai_model = (self.current_config.get("ai_model") or DEFAULT_AI_MODEL).strip() or DEFAULT_AI_MODEL
+        ai_models = _resolve_ai_model_candidates(self.current_config)
+        ai_model = ai_models[0] if ai_models else DEFAULT_AI_MODEL
         ai_keep_alive = (self.current_config.get("ai_keep_alive") or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE
         raw_db = sqlite_db_config.get("db_path")
         db_path_obj = Path(raw_db) if raw_db else None
@@ -2962,15 +2992,17 @@ class MonitorService:
         if use_post_tag:
             mode_parts.append("帖子真实声音校验")
         crawler_state_label = "爬虫仍在运行中" if crawler_is_busy else "爬虫已结束释放"
-        _backend = resolve_ai_provider()
+        _backend = resolve_ai_provider(model=ai_model)
         _backend_label = "本地 Ollama" if _backend == "ollama" else "远程 OpenAI 兼容 API"
+        _model_label = ai_model if len(ai_models) <= 1 else f"{ai_model} (+{len(ai_models) - 1} 个备用，失败自动切换)"
         await crawler_manager.add_system_log(
-            f"🤖 [开启模型打标: {' + '.join(mode_parts)}] 后端: {_backend_label} | 模型: {ai_model} (线性串行) | 共 {len(notes_to_tag)} 条 | {crawler_state_label}",
+            f"🤖 [开启模型打标: {' + '.join(mode_parts)}] 后端: {_backend_label} | 模型: {_model_label} (线性串行) | 共 {len(notes_to_tag)} 条 | {crawler_state_label}",
             "info",
         )
         summary = await tag_notes_batch_serially(
             notes=notes_to_tag,
             model=ai_model,
+            models=ai_models,
             keep_alive=ai_keep_alive,
             db_path=db_path_obj,
             log_fn=crawler_manager.add_system_log,
@@ -3028,7 +3060,8 @@ class MonitorService:
             self._batch_theme_cache[signature] = ""
             return ""
 
-        ai_model = (self.current_config.get("ai_model") or DEFAULT_AI_MODEL).strip() or DEFAULT_AI_MODEL
+        ai_models = _resolve_ai_model_candidates(self.current_config)
+        ai_model = ai_models[0] if ai_models else DEFAULT_AI_MODEL
         ai_keep_alive = (self.current_config.get("ai_keep_alive") or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE
         theme = ""
         try:
@@ -3036,6 +3069,7 @@ class MonitorService:
                 new_notes=notes,
                 keyword=keyword,
                 model=ai_model,
+                models=ai_models,
                 keep_alive=ai_keep_alive,
             )
         except Exception as exc:

@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import openpyxl
 import pytest
 from fastapi.testclient import TestClient
@@ -2042,6 +2043,54 @@ def test_sort_real_voice_comment_missing_ts_falls_back_to_post_time():
     ]
     sorted_notes = sort_notes_by_real_user_voice(notes)
     assert [n["note_id"] for n in sorted_notes] == ["comm_no_ts_15", "post_12", "post_09"]
+
+
+@pytest.mark.asyncio
+async def test_model_fallback_switches_on_failure():
+    """首选模型失败时自动切到下一个候选模型，且调用顺序正确。"""
+    from tools.local_ai_tagger import LocalOllamaTagger
+
+    schema = {"type": "object", "properties": {"intent": {"type": "string"}}, "required": ["intent"]}
+    calls = []
+
+    async def fake_post(url, json=None, headers=None, **kw):
+        calls.append(json["model"])
+        mock_resp = MagicMock()
+        if json["model"] == "BAD-MODEL:1":
+            mock_resp.status_code = 500
+            mock_resp.text = "overloaded"
+            mock_resp.json.return_value = {}
+        else:
+            mock_resp.status_code = 200
+            mock_resp.json.return_value = {
+                "message": {"content": '{"intent": "明确求购"}'}
+            }
+        return mock_resp
+
+    tagger = LocalOllamaTagger(models=["BAD-MODEL:1", "qwen3.5:4b"])
+    client = httpx.AsyncClient()
+    client.post = fake_post
+    result = await tagger._chat_json(client, "sys", "user", schema)
+
+    assert result == {"intent": "明确求购"}
+    assert calls == ["BAD-MODEL:1", "qwen3.5:4b"]
+    assert tagger.model == "qwen3.5:4b"
+
+
+def test_model_candidates_route_local_and_remote():
+    """多选候选按模型名各自路由：本地 tag -> ollama，远程命名空间 -> openai。"""
+    from tools.local_ai_tagger import LocalOllamaTagger
+
+    tagger = LocalOllamaTagger(models=["z-ai/glm-5.3-flash", "qwen3.5:4b"])
+    assert tagger.model_names == ["z-ai/glm-5.3-flash", "qwen3.5:4b"]
+    cands = tagger._candidates
+    assert cands[0]["provider"] == "openai"
+    assert cands[0]["is_remote"] is True
+    assert cands[1]["provider"] == "ollama"
+    assert "11434" in cands[1]["base_url"]  # 本地模型强制回落本机 Ollama
+    # 单值向后兼容
+    single = LocalOllamaTagger(model="qwen3.5:2b-q4_K_M")
+    assert single.model_names == ["qwen3.5:2b-q4_K_M"]
 
 
 

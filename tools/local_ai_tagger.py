@@ -1641,6 +1641,7 @@ async def infer_batch_theme(
     timeout_seconds: float = 60.0,
     api_key: str = "",
     provider: str = "",
+    models: Optional[List[str]] = None,
 ) -> str:
     """用本地模型给“一整批”线索归纳一个短主题（邮件标题后缀），失败时返回空串由调用方回退关键词。
 
@@ -1675,6 +1676,7 @@ async def infer_batch_theme(
         keep_alive=keep_alive,
         api_key=api_key,
         provider=provider,
+        models=models,
     )
     is_loopback = tagger.is_loopback
     try:
@@ -2577,25 +2579,56 @@ class LocalOllamaTagger:
         timeout_seconds: float = 90.0,
         api_key: str = "",
         provider: str = "",
+        models: Optional[List[str]] = None,
     ):
-        self.provider = resolve_ai_provider(provider, base_url, model)
         self.api_key = (api_key or DEFAULT_AI_API_KEY).strip()
-        self.base_url = resolve_ai_base_url(base_url, self.provider).rstrip("/")
         self.keep_alive = (keep_alive or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE
         self.timeout_seconds = float(timeout_seconds)
-        self.is_remote = self.provider == "openai"
 
-        resolved_model = (model or "").strip()
-        if self.is_remote and resolved_model and (":" in resolved_model) and ("/" not in resolved_model):
-            # 形如 qwen3.5:2b-q4_K_M 的 Ollama 标签，远程 API 不认识 -> 回落到远程默认模型
-            fallback = REMOTE_AI_MODELS[0]["name"]
-            utils.logger.warning(
-                f"[AI打标] 远程模式不支持本地模型名 '{resolved_model}'，已改用 '{fallback}'"
-            )
-            resolved_model = fallback
-        if not resolved_model:
-            resolved_model = DEFAULT_AI_MODEL if not self.is_remote else REMOTE_AI_MODELS[0]["name"]
-        self.model = resolved_model
+        # 构造模型候选列表：models 优先，兼容单个 model；按名字各自解析后端，支持本地/远程混排
+        raw: List[str] = []
+        for item in (models or []):
+            name = str((item or {}).get("name") if isinstance(item, dict) else item or "").strip()
+            if name and name not in raw:
+                raw.append(name)
+        if not raw:
+            single = str(model or "").strip()
+            if single:
+                raw.append(single)
+
+        self._candidates: List[Dict[str, Any]] = []
+        for name in raw:
+            p = resolve_ai_provider(provider, base_url, name)
+            self._candidates.append({
+                "name": name,
+                "provider": p,
+                "base_url": resolve_ai_base_url(base_url, p).rstrip("/"),
+                "is_remote": p == "openai",
+            })
+        if not self._candidates:
+            p = resolve_ai_provider(provider, base_url, "")
+            self._candidates.append({
+                "name": DEFAULT_AI_MODEL if p == "ollama" else REMOTE_AI_MODELS[0]["name"],
+                "provider": p,
+                "base_url": resolve_ai_base_url(base_url, p).rstrip("/"),
+                "is_remote": p == "openai",
+            })
+
+        self._model_index = 0
+        self._activate_model(0)
+
+    def _activate_model(self, index: int) -> None:
+        """切换到指定候选模型，同步其后端配置。"""
+        cand = self._candidates[index]
+        self._model_index = index
+        self.model = cand["name"]
+        self.provider = cand["provider"]
+        self.base_url = cand["base_url"]
+        self.is_remote = cand["is_remote"]
+
+    @property
+    def model_names(self) -> List[str]:
+        return [c["name"] for c in self._candidates]
 
     @property
     def is_loopback(self) -> bool:
@@ -2616,11 +2649,45 @@ class LocalOllamaTagger:
         few_shot_messages: Optional[List[Dict[str, str]]] = None,
         max_predict: int = 256,
     ) -> Dict[str, Any]:
+        """调用模型返回 JSON；当前模型失败时自动切到下一个候选模型重试。"""
         messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
         if few_shot_messages:
             messages.extend(few_shot_messages)
         messages.append({"role": "user", "content": user_prompt})
 
+        total = len(self._candidates)
+        # 从上次成功的模型开始尝试，减少无谓切换
+        start = self._model_index
+        last_exc: Optional[BaseException] = None
+        for step in range(total):
+            idx = (start + step) % total
+            self._activate_model(idx)
+            try:
+                result = await self._chat_json_once(client, messages, schema, max_predict)
+                if step > 0:
+                    utils.logger.info(
+                        f"[AI打标] 备用模型接管成功: {self.model} (第 {step + 1} 个候选)"
+                    )
+                return result
+            except Exception as exc:
+                last_exc = exc
+                utils.logger.warning(
+                    f"[AI打标] 模型 {self.model} 失败: {str(exc)[:150]}；"
+                )
+                if step + 1 < total:
+                    utils.logger.info(
+                        f"[AI打标] 尝试下一个候选: {self._candidates[(idx + 1) % total]['name']}"
+                    )
+        raise last_exc  # type: ignore[misc]
+
+    async def _chat_json_once(
+        self,
+        client: httpx.AsyncClient,
+        messages: List[Dict[str, str]],
+        schema: Dict[str, Any],
+        max_predict: int,
+    ) -> Dict[str, Any]:
+        """用当前激活的单个模型执行一次 JSON 调用（不含 fallback）。"""
         if self.is_remote:
             return await self._chat_json_openai(client, messages, schema, max_predict)
 
@@ -3085,6 +3152,7 @@ async def tag_notes_batch_serially(
     enable_insurance_sales_check: bool = False,
     api_key: str = "",
     provider: str = "",
+    models: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Sequentially validate all notes in-place using the configured LLM backend (one-by-one under global lock).
@@ -3147,7 +3215,13 @@ async def tag_notes_batch_serially(
         keep_alive=keep_alive,
         api_key=api_key,
         provider=provider,
+        models=models,
     )
+    if len(tagger.model_names) > 1:
+        await asyncio.to_thread(
+            utils.logger.info,
+            f"[AI打标] 已配置 {len(tagger.model_names)} 个候选模型（失败自动切换）: {' -> '.join(tagger.model_names)}",
+        )
 
     async def _unload_ollama_model() -> None:
         """Immediately evict loaded Ollama model from 8GB unified RAM via keep_alive=0."""

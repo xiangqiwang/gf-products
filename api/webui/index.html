@@ -926,6 +926,17 @@
                                             style="font-size: 0.78rem; padding: 4px 8px; color: #0369a1; border-color: #7dd3fc;">
                                         🔄 刷新列表
                                     </button>
+                                    <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-toggle-fallback-models"
+                                            style="font-size: 0.78rem; padding: 4px 8px; color: #0f766e; border-color: #99f6e4;">
+                                        🔀 备用模型 <span id="fallback-count" style="color:#64748b;">(0)</span>
+                                    </button>
+                                </div>
+                                <!-- 备用模型多选：勾选顺序即失败切换顺序 -->
+                                <div id="monitor_fallback_models_box" style="display: none; margin-top: 8px; padding: 10px 12px; background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 8px;">
+                                    <div style="font-size: 0.8rem; color: #0f766e; margin-bottom: 6px;">
+                                        勾选备用模型：首选模型调用失败时，按顺序自动切换（不选则仅用首选模型）
+                                    </div>
+                                    <div id="monitor_fallback_models_list" style="display: flex; flex-wrap: wrap; gap: 6px 14px;"></div>
                                 </div>
                             </div>
                             <div id="monitor-ai-tag-help" style="font-size: 0.82rem; color: #0369a1; margin-top: 10px; line-height: 1.55;">
