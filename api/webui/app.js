@@ -2752,7 +2752,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function loadAvailableAiModels(showStatus = false) {
         if (!monitorAiModelSelect) return;
-        const prevValue = monitorAiModelSelect.value || 'qwen3.5:2b-q4_K_M';
+        // showStatus=true 表示用户主动点"刷新列表"，保留其当前选择；
+        // 首次自动加载则用后端 default_model（跟随 .env 配置）。
+        const prevValue = showStatus ? (monitorAiModelSelect.value || '') : '';
         if (btnRefreshAiModels && showStatus) {
             btnRefreshAiModels.disabled = true;
             btnRefreshAiModels.textContent = '⏳ 检测中...';
@@ -2764,13 +2766,40 @@ document.addEventListener('DOMContentLoaded', () => {
             const models = data.models || [];
             if (models.length > 0) {
                 monitorAiModelSelect.innerHTML = '';
+                // 按 group 分组，组顺序跟随后端返回（主后端组排前面）
+                const groupLabels = {
+                    remote: '☁️ NVIDIA NIM 云端模型 (关闭思考)',
+                    local:  '🖥️ 本地 Ollama 模型 (think=false)',
+                };
+                const seenGroups = [];
                 models.forEach((m) => {
+                    const g = m.group || 'local';
+                    if (!seenGroups.includes(g)) seenGroups.push(g);
+                });
+                seenGroups.forEach((g) => {
+                    const inGroup = models.filter((m) => (m.group || 'local') === g);
+                    if (!inGroup.length) return;
+                    const og = document.createElement('optgroup');
+                    og.label = groupLabels[g] || g;
+                    inGroup.forEach((m) => {
+                        const opt = document.createElement('option');
+                        opt.value = m.name;
+                        let suffix = '';
+                        if (g === 'local') {
+                            suffix = data.ollama_reachable
+                                ? (m.installed ? ' · 已安装' : ' · 需先 pull')
+                                : ' · Ollama 未运行';
+                        }
+                        opt.textContent = `${m.label || m.name}${suffix}`;
+                        og.appendChild(opt);
+                    });
+                    monitorAiModelSelect.appendChild(og);
+                });
+                // 兜底：没有 group 字段的模型直接平铺
+                models.filter((m) => !m.group).forEach((m) => {
                     const opt = document.createElement('option');
                     opt.value = m.name;
-                    const statusSuffix = data.ollama_reachable
-                        ? (m.installed ? ' · 已安装' : ' · 需先pull')
-                        : '';
-                    opt.textContent = `${m.label || m.name}${statusSuffix}`;
+                    opt.textContent = m.label || m.name;
                     monitorAiModelSelect.appendChild(opt);
                 });
                 const customOpt = document.createElement('option');
@@ -2809,9 +2838,13 @@ document.addEventListener('DOMContentLoaded', () => {
         const insuranceCheckOn = Boolean(monitorEnableInsuranceCheckCb && monitorEnableInsuranceCheckCb.checked);
         const onlyRealVoiceOn = Boolean(monitorOnlyRealVoiceCb && monitorOnlyRealVoiceCb.checked);
         const aiModelName = getSelectedAiModel();
-        const memTip = /0\.[68]b|1b/i.test(aiModelName)
-            ? '超低内存模式（约 1GB 左右）'
-            : (/2b|1\.7b|1\.5b/i.test(aiModelName) ? '约 1.5~1.9GB 内存' : '会占用较高本地内存');
+        // 云端模型（含 / 命名空间）不占本地内存；本地模型按 tag 估算
+        const isCloudModel = aiModelName.includes('/');
+        const memTip = isCloudModel
+            ? '云端模型，不占用本地内存'
+            : (/0\.[68]b|1b/i.test(aiModelName)
+                ? '超低内存模式（约 1GB 左右）'
+                : (/2b|1\.7b|1\.5b/i.test(aiModelName) ? '约 1.5~1.9GB 内存' : '会占用较高本地内存'));
         const warnings = [];
         if (depth > 40) {
             warnings.push(`单轮深度设为 <strong>${depth}</strong>：将严格按您设定的 <strong>${depth} 篇</strong> 上限执行（已自动启用已入库去重、宽幅随机真人停顿防风控；如频触发滑块可适当调小深度）。`);

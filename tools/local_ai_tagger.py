@@ -77,9 +77,36 @@ def _is_loopback_url(url: str) -> bool:
     return ("127.0.0.1" in u) or ("localhost" in u) or ("0.0.0.0" in u) or ("[::1]" in u)
 
 
-def resolve_ai_provider(provider: str = "", base_url: str = "") -> str:
-    """解析打标提供方：显式指定优先，否则按 base_url 是否本机自动判断。"""
-    p = (provider or DEFAULT_AI_PROVIDER or "").strip().lower()
+def is_local_model_name(model: str) -> bool:
+    """判断模型名是否为本地 Ollama 模型：含 `:` 标签（如 qwen3.5:4b）且不带 `/` 命名空间。"""
+    m = (model or "").strip()
+    return bool(m) and (":" in m) and ("/" not in m)
+
+
+def resolve_ai_provider(
+    provider: str = "", base_url: str = "", model: str = ""
+) -> str:
+    """解析打标提供方。
+
+    优先级：显式 provider > 模型名推断 > base_url / 全局配置。
+    - 本地模型名（如 qwen3.5:4b）强制走 ollama，即使 .env 里 AI_PROVIDER=openai，
+      这样下拉列表混排本地/远程模型时，选中本地模型能正确落到本机 Ollama。
+    - 远程模型名（含 `/`，如 z-ai/glm-5.3-flash）走 openai。
+    """
+    p = (provider or "").strip().lower()
+    if p in ("ollama", "local"):
+        return "ollama"
+    if p in ("openai", "openai-compatible", "remote", "nim", "nvidia"):
+        return "openai"
+
+    # 模型名优先：本地 tag / 远程命名空间，让混排下拉自动路由
+    if is_local_model_name(model):
+        return "ollama"
+    if (model or "").strip() and "/" in (model or ""):
+        return "openai"
+
+    # 无模型名线索时才回落到全局配置 / base_url
+    p = (DEFAULT_AI_PROVIDER or "").strip().lower()
     if p in ("ollama", "local"):
         return "ollama"
     if p in ("openai", "openai-compatible", "remote", "nim", "nvidia"):
@@ -89,12 +116,15 @@ def resolve_ai_provider(provider: str = "", base_url: str = "") -> str:
 
 
 def resolve_ai_base_url(base_url: str = "", provider: str = "") -> str:
-    """解析实际请求地址：远程模式缺省回落到 NVIDIA NIM。"""
+    """解析实际请求地址：本地模式回落本机 Ollama，远程模式回落 NVIDIA NIM。"""
     if (base_url or "").strip():
         return base_url.strip().rstrip("/")
+    # 本地 Ollama 始终用本机地址，不能被全局 AI_BASE_URL（远程 NIM）污染
+    if provider == "ollama":
+        return DEFAULT_OLLAMA_URL
     if (DEFAULT_AI_BASE_URL or "").strip():
         return DEFAULT_AI_BASE_URL
-    return NVIDIA_NIM_BASE_URL if provider == "openai" else DEFAULT_OLLAMA_URL
+    return NVIDIA_NIM_BASE_URL
 
 SUPPORTED_AI_MODELS: List[Dict[str, Any]] = [
     {
@@ -115,20 +145,47 @@ SUPPORTED_AI_MODELS: List[Dict[str, Any]] = [
 async def list_available_ai_models(
     base_url: str = "", api_key: str = "", provider: str = ""
 ) -> Dict[str, Any]:
-    """返回当前提供方可用的模型列表。
+    """返回可用模型列表：远程 6 个固定模型 + 本地 Ollama 模型，混排返回。
 
-    - ollama：内置精选 + 本地已安装模型
-    - openai：远程内置清单 + 服务端 ``/models`` 实际返回（NVIDIA NIM 等）
+    每个模型带 ``group`` 字段（``remote`` / ``local``）供前端 optgroup 分组。
+    无论当前 .env 配的是 openai 还是 ollama，两边都探测，方便一个下拉里同时选择。
     """
-    resolved_provider = resolve_ai_provider(provider, base_url)
-    if resolved_provider == "openai":
-        return await _list_remote_ai_models(resolve_ai_base_url(base_url, "openai"), api_key)
+    default_model = DEFAULT_AI_MODEL
 
+    # ---- 远程：用户指定的 6 个固定模型 ----
+    remote_url = resolve_ai_base_url("", "openai")
+    key = (api_key or DEFAULT_AI_API_KEY).strip()
+    remote_reachable = False
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(
+                f"{remote_url}/models",
+                headers={"Authorization": f"Bearer {key}"} if key else {},
+            )
+            if resp.status_code == 200:
+                remote_reachable = True
+    except Exception as exc:
+        utils.logger.debug(f"[AI打标] 远程模型探测失败: {exc}")
+
+    remote_models: List[Dict[str, Any]] = []
+    for preset in REMOTE_AI_MODELS:
+        remote_models.append({
+            "name": preset["name"],
+            "label": preset["label"],
+            "mem_hint": preset["mem_hint"],
+            "is_default": preset["name"] == default_model,
+            "installed": True,
+            "source": "remote-preset",
+            "group": "remote",
+            "provider": "openai",
+        })
+
+    # ---- 本地：探测 Ollama /api/tags ----
     installed_names: List[str] = []
     ollama_reachable = False
-    clean_url = (base_url or DEFAULT_OLLAMA_URL).rstrip("/")
+    clean_url = DEFAULT_OLLAMA_URL.rstrip("/")
     try:
-        is_loopback = ("127.0.0.1" in clean_url) or ("localhost" in clean_url)
+        is_loopback = _is_loopback_url(clean_url)
         async with httpx.AsyncClient(timeout=1.5, trust_env=not is_loopback) as client:
             resp = await client.get(f"{clean_url}/api/tags")
             if resp.status_code == 200:
@@ -138,72 +195,46 @@ async def list_available_ai_models(
                     m_name = str(m.get("name") or m.get("model") or "").strip()
                     if m_name and m_name not in installed_names:
                         installed_names.append(m_name)
-    except Exception:
-        ollama_reachable = False
+    except Exception as exc:
+        utils.logger.debug(f"[AI打标] 本地 Ollama 探测失败: {exc}")
 
-    models_out: List[Dict[str, Any]] = []
-    seen: set[str] = set()
+    local_models: List[Dict[str, Any]] = []
+    seen_local: set[str] = set()
     for preset in SUPPORTED_AI_MODELS:
         name = preset["name"]
-        seen.add(name)
-        is_inst = name in installed_names
-        models_out.append({
+        seen_local.add(name)
+        local_models.append({
             **preset,
-            "installed": is_inst,
+            "installed": name in installed_names,
             "source": "preset",
+            "group": "local",
+            "provider": "ollama",
         })
-
     for extra_name in installed_names:
-        if extra_name not in seen:
-            seen.add(extra_name)
-            models_out.append({
+        if extra_name not in seen_local:
+            seen_local.add(extra_name)
+            local_models.append({
                 "name": extra_name,
                 "label": f"{extra_name} (本地已安装)",
                 "mem_hint": "本地自定义模型",
                 "is_default": False,
                 "installed": True,
                 "source": "ollama",
+                "group": "local",
+                "provider": "ollama",
             })
 
+    # 当前主后端对应的分组排在前面（ollama 环境本地优先，openai 环境云端优先）
+    current_provider = resolve_ai_provider()
+    merged = (local_models + remote_models) if current_provider == "ollama" else (remote_models + local_models)
+
     return {
-        "default_model": DEFAULT_AI_MODEL,
+        "default_model": default_model,
         "ollama_reachable": ollama_reachable,
-        "provider": "ollama",
-        "models": models_out,
-    }
-
-
-async def _list_remote_ai_models(base_url: str, api_key: str = "") -> Dict[str, Any]:
-    """远程 OpenAI 兼容服务：仅返回用户指定的 6 个固定模型。"""
-    key = (api_key or DEFAULT_AI_API_KEY).strip()
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
-    reachable = False
-    try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            resp = await client.get(f"{base_url}/models", headers=headers)
-            if resp.status_code == 200:
-                reachable = True
-    except Exception as exc:
-        utils.logger.warning(f"[AI打标] 远程模型列表获取失败: {exc}")
-
-    models_out: List[Dict[str, Any]] = []
-    for i, preset in enumerate(REMOTE_AI_MODELS):
-        models_out.append({
-            "name": preset["name"],
-            "label": preset["label"],
-            "mem_hint": preset["mem_hint"],
-            "is_default": i == 0,
-            "installed": True,  # 远程模型无需本地安装，视为始终可用
-            "source": "remote-preset",
-        })
-
-    return {
-        "default_model": REMOTE_AI_MODELS[0]["name"],
-        "ollama_reachable": False,
-        "provider": "openai",
-        "base_url": base_url,
-        "remote_reachable": reachable,
-        "models": models_out,
+        "remote_reachable": remote_reachable,
+        "provider": current_provider,
+        "base_url": remote_url,
+        "models": merged,
     }
 
 # Global serialization lock: guarantees strictly linear single-request local LLM execution
@@ -2547,7 +2578,7 @@ class LocalOllamaTagger:
         api_key: str = "",
         provider: str = "",
     ):
-        self.provider = resolve_ai_provider(provider, base_url)
+        self.provider = resolve_ai_provider(provider, base_url, model)
         self.api_key = (api_key or DEFAULT_AI_API_KEY).strip()
         self.base_url = resolve_ai_base_url(base_url, self.provider).rstrip("/")
         self.keep_alive = (keep_alive or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE

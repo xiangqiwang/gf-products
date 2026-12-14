@@ -911,7 +911,7 @@
                                     </label>
                                 </div>
                                 <div style="display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                                    <label for="monitor_ai_model" style="font-size: 0.84rem; font-weight: 600; color: #0369a1; margin: 0;">共用本地模型 (Ollama):</label>
+                                    <label for="monitor_ai_model" style="font-size: 0.84rem; font-weight: 600; color: #0369a1; margin: 0;">共用打标模型 (云端 / 本地):</label>
                                     <select id="monitor_ai_model" name="ai_model"
                                             style="width: auto; min-width: 245px; padding: 5px 10px; border-radius: 6px; border: 1px solid #7dd3fc; font-size: 0.85rem; background: #ffffff;">
                                         <option value="qwen3.5:2b-q4_K_M" selected>qwen3.5:2b-q4_K_M (默认 · 更高准确度约1.9GB)</option>
@@ -929,7 +929,7 @@
                                 </div>
                             </div>
                             <div id="monitor-ai-tag-help" style="font-size: 0.82rem; color: #0369a1; margin-top: 10px; line-height: 1.55;">
-                                <strong>两个开关共用所选本地 Ollama 模型</strong>（默认 <code>qwen3.5:2b-q4_K_M</code>，强制 <code>think=false</code> 线性串行，全程打印可用内存与 Swap）：<br>
+                                <strong>两个开关共用所选模型</strong>（可选 NVIDIA NIM 云端模型或本地 Ollama 模型；云端用 <code>reasoning_effort=low</code>、本地用 <code>think=false</code> 关闭思考，线性串行）：<br>
                                 • <strong>帖子真实用户打标</strong>：逐条校验主帖与评论区是否含真用户需求，将含真实声音置顶后再发邮件并落库。<br>
                                 • <strong>作者保险销售打标</strong>：先查历史作者库缓存与显性昵称规则（0 请求）；对未核查且<strong>非硬广</strong>的新帖，在爬虫内通过列表接口获取作者简介与最近约 20 篇标题交给本地模型一次判定。命中保险销售后仅把<strong>主帖发帖人</strong>视作商业引流，若同时开启上方“帖子真实用户打标”，仍会继续独立识别评论区里是否有真实买家咨询并计入 UGC 声音。<br>
                                 • <strong>只发真实声音开关</strong>：默认开启；开启后本批中未含真实用户声音的普通/营销帖仅入库保存、不发送邮件，若整批都无真实声音则本轮静默跳过发信。
