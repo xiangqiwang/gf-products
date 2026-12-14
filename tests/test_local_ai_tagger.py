@@ -2097,3 +2097,26 @@ def test_model_candidates_route_local_and_remote():
 
 
 
+
+
+def test_eol_model_names_normalized_to_successors():
+    """已下线模型的旧配置名自动映射到后继版本。"""
+    from tools.local_ai_tagger import LocalOllamaTagger, normalize_model_name
+
+    assert normalize_model_name("z-ai/glm-5.3") == "z-ai/glm-5.3-flash"
+    assert normalize_model_name("moonshotai/kimi-k2.6") == "moonshotai/kimi-k3.1-pro"
+    assert normalize_model_name("qwen3.5:4b") == "qwen3.5:4b"
+    tagger = LocalOllamaTagger(models=["z-ai/glm-5.3"])
+    assert tagger.model_names == ["z-ai/glm-5.3-flash"]
+
+
+def test_add_local_fallbacks_appends_only_local_installed():
+    """本地兜底只追加未重复的本地模型，去重且不覆盖首选。"""
+    from tools.local_ai_tagger import LocalOllamaTagger
+
+    tagger = LocalOllamaTagger(models=["z-ai/glm-5.3-flash"])
+    added = tagger.add_local_fallbacks(["qwen3.5:4b", "qwen3.5:4b", "z-ai/glm-5.3-flash"])
+    assert added == 1
+    assert tagger.model_names == ["z-ai/glm-5.3-flash", "qwen3.5:4b"]
+    assert tagger._candidates[1]["provider"] == "ollama"
+    assert "11434" in tagger._candidates[1]["base_url"]

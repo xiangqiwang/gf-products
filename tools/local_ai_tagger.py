@@ -58,17 +58,32 @@ DEFAULT_AI_REASONING_EFFORT = os.getenv("AI_REASONING_EFFORT", "low").strip().lo
 # NVIDIA NIM 托管 API（OpenAI 兼容），远程模式下 base_url 留空时的默认地址
 NVIDIA_NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
-# 远程固定模型（用户指定的 NVIDIA NIM 6 个模型）
-# 注：moonshotai/kimi-k2.6（2026-11-15 EOL）与 z-ai/glm-5.3（2026-10-28 EOL）已下线，调用会返回 410，
-#     保留在列表中供用户选择，实际调用时建议用后继版本。
+# 当候选列表里没有任何本地模型时，自动探测本机已安装的 Ollama 作为最后兜底。
+# 设 0 关闭。这样即使前端没勾备用模型，远程 API 全挂时仍能降级到本地。
+AUTO_LOCAL_FALLBACK = os.getenv("AI_AUTO_LOCAL_FALLBACK", "1").strip() not in ("0", "false", "no")
+
+# 远程固定模型（当前 NVIDIA NIM 实际可用）
+# 已移除 EOL 模型：moonshotai/kimi-k2.6（2026-11-15 下线）、z-ai/glm-5.3（2026-10-28 下线），
+# 两者调用均返回 410 Gone，留在列表里只会被误选后必定失败。
+# 已验证可用；kimi-k3.1-pro 高峰期限流，故不设为默认。
 REMOTE_AI_MODELS: List[Dict[str, Any]] = [
-    {"name": "moonshotai/kimi-k2.6", "label": "kimi-k2.6 (262K · 多模态 · 推理) · EOL 2026-11", "mem_hint": "云端"},
-    {"name": "z-ai/glm-5.3", "label": "glm-5.3 (1M · 推理) · EOL 2026-10", "mem_hint": "云端"},
     {"name": "z-ai/glm-5.3-flash", "label": "glm-5.3-flash (1M · 快 · 多模态 · 推理) · 推荐", "mem_hint": "云端"},
     {"name": "minimaxai/minimax-m3.1-flash", "label": "minimax-m3.1-flash (262K · 快 · 多模态 · 推理)", "mem_hint": "云端"},
     {"name": "nvidia/nemotron-3-ultra-550b-a55b", "label": "nemotron-3-ultra-550b (1M · 推理)", "mem_hint": "云端"},
-    {"name": "moonshotai/kimi-k3.1-pro", "label": "kimi-k3.1-pro (多模态 · 推理) · kimi-k2.6 后继", "mem_hint": "云端"},
+    {"name": "moonshotai/kimi-k3.1-pro", "label": "kimi-k3.1-pro (多模态 · 推理 · 高峰限流)", "mem_hint": "云端"},
 ]
+
+# 已下线模型 -> 后继版本。历史任务配置里存的是旧模型名时自动映射，避免重启后仍用坏配置。
+EOL_MODEL_ALIASES: Dict[str, str] = {
+    "z-ai/glm-5.3": "z-ai/glm-5.3-flash",
+    "moonshotai/kimi-k2.6": "moonshotai/kimi-k3.1-pro",
+}
+
+
+def normalize_model_name(name: str) -> str:
+    """把已下线的模型名映射到后继版本；未知模型原样返回。"""
+    clean = (name or "").strip()
+    return EOL_MODEL_ALIASES.get(clean, clean)
 
 
 def _is_loopback_url(url: str) -> bool:
@@ -142,13 +157,32 @@ SUPPORTED_AI_MODELS: List[Dict[str, Any]] = [
 ]
 
 
+async def probe_installed_ollama_models() -> List[str]:
+    """探测本机 Ollama 已安装的模型名；未运行或为空时返回空列表。"""
+    names: List[str] = []
+    clean_url = DEFAULT_OLLAMA_URL.rstrip("/")
+    try:
+        is_loopback = _is_loopback_url(clean_url)
+        async with httpx.AsyncClient(timeout=1.5, trust_env=not is_loopback) as client:
+            resp = await client.get(f"{clean_url}/api/tags")
+            if resp.status_code == 200:
+                for m in (resp.json() or {}).get("models") or []:
+                    name = str(m.get("name") or m.get("model") or "").strip()
+                    if name and name not in names:
+                        names.append(name)
+    except Exception:
+        pass
+    return names
+
+
 async def list_available_ai_models(
     base_url: str = "", api_key: str = "", provider: str = ""
 ) -> Dict[str, Any]:
-    """返回可用模型列表：远程 6 个固定模型 + 本地 Ollama 模型，混排返回。
+    """返回可用模型列表：远程可用模型 + 本机已安装 Ollama 模型，混排返回。
 
     每个模型带 ``group`` 字段（``remote`` / ``local``）供前端 optgroup 分组。
     无论当前 .env 配的是 openai 还是 ollama，两边都探测，方便一个下拉里同时选择。
+    本地模型只列 /api/tags 真实安装的，未 pull 的不展示。
     """
     default_model = DEFAULT_AI_MODEL
 
@@ -180,49 +214,26 @@ async def list_available_ai_models(
             "provider": "openai",
         })
 
-    # ---- 本地：探测 Ollama /api/tags ----
-    installed_names: List[str] = []
-    ollama_reachable = False
-    clean_url = DEFAULT_OLLAMA_URL.rstrip("/")
-    try:
-        is_loopback = _is_loopback_url(clean_url)
-        async with httpx.AsyncClient(timeout=1.5, trust_env=not is_loopback) as client:
-            resp = await client.get(f"{clean_url}/api/tags")
-            if resp.status_code == 200:
-                ollama_reachable = True
-                data = resp.json() or {}
-                for m in data.get("models") or []:
-                    m_name = str(m.get("name") or m.get("model") or "").strip()
-                    if m_name and m_name not in installed_names:
-                        installed_names.append(m_name)
-    except Exception as exc:
-        utils.logger.debug(f"[AI打标] 本地 Ollama 探测失败: {exc}")
+    # ---- 本地：探测 Ollama 已安装模型 ----
+    installed_names = await probe_installed_ollama_models()
+    ollama_reachable = bool(installed_names)
 
+    # 只列出本机 Ollama 真实已安装的模型（/api/tags 返回），不展示未 pull 的预设名。
+    # 未安装的模型选中后必然调用失败，且会给用户"列表里有但用不了"的错觉。
     local_models: List[Dict[str, Any]] = []
-    seen_local: set[str] = set()
-    for preset in SUPPORTED_AI_MODELS:
-        name = preset["name"]
-        seen_local.add(name)
+    for name in installed_names:
+        # 若命中内置预设则复用其友好标签，否则用模型名本身
+        preset = next((p for p in SUPPORTED_AI_MODELS if p["name"] == name), None)
         local_models.append({
-            **preset,
-            "installed": name in installed_names,
-            "source": "preset",
+            "name": name,
+            "label": (preset["label"] if preset else f"{name} (本地已安装)"),
+            "mem_hint": (preset["mem_hint"] if preset else "本地 Ollama 模型"),
+            "is_default": bool(preset and preset.get("is_default")),
+            "installed": True,
+            "source": "ollama",
             "group": "local",
             "provider": "ollama",
         })
-    for extra_name in installed_names:
-        if extra_name not in seen_local:
-            seen_local.add(extra_name)
-            local_models.append({
-                "name": extra_name,
-                "label": f"{extra_name} (本地已安装)",
-                "mem_hint": "本地自定义模型",
-                "is_default": False,
-                "installed": True,
-                "source": "ollama",
-                "group": "local",
-                "provider": "ollama",
-            })
 
     # 当前主后端对应的分组排在前面（ollama 环境本地优先，openai 环境云端优先）
     current_provider = resolve_ai_provider()
@@ -1678,6 +1689,8 @@ async def infer_batch_theme(
         provider=provider,
         models=models,
     )
+    if AUTO_LOCAL_FALLBACK and not any(not c["is_remote"] for c in tagger._candidates):
+        tagger.add_local_fallbacks(await probe_installed_ollama_models())
     is_loopback = tagger.is_loopback
     try:
         async with httpx.AsyncClient(timeout=timeout_seconds, trust_env=not is_loopback) as client:
@@ -2598,9 +2611,16 @@ class LocalOllamaTagger:
 
         self._candidates: List[Dict[str, Any]] = []
         for name in raw:
-            p = resolve_ai_provider(provider, base_url, name)
+            resolved_name = normalize_model_name(name)
+            if resolved_name != name:
+                utils.logger.warning(
+                    f"[AI打标] 模型 '{name}' 已下线，自动改用后继版本 '{resolved_name}'"
+                )
+            if resolved_name in [c["name"] for c in self._candidates]:
+                continue  # 映射后与已有候选重复，跳过
+            p = resolve_ai_provider(provider, base_url, resolved_name)
             self._candidates.append({
-                "name": name,
+                "name": resolved_name,
                 "provider": p,
                 "base_url": resolve_ai_base_url(base_url, p).rstrip("/"),
                 "is_remote": p == "openai",
@@ -2629,6 +2649,25 @@ class LocalOllamaTagger:
     @property
     def model_names(self) -> List[str]:
         return [c["name"] for c in self._candidates]
+
+    def add_local_fallbacks(self, names: List[str]) -> int:
+        """把本机已安装的 Ollama 模型追加为末尾候选，返回实际新增数量。
+
+        仅追加不在现有候选中的模型；自动按本地后端配置，作为远程 API 全挂时的最后兜底。
+        """
+        added = 0
+        for name in names or []:
+            clean = str(name or "").strip()
+            if not clean or clean in self.model_names:
+                continue
+            self._candidates.append({
+                "name": clean,
+                "provider": "ollama",
+                "base_url": DEFAULT_OLLAMA_URL.rstrip("/"),
+                "is_remote": False,
+            })
+            added += 1
+        return added
 
     @property
     def is_loopback(self) -> bool:
@@ -3217,10 +3256,21 @@ async def tag_notes_batch_serially(
         provider=provider,
         models=models,
     )
+    # 自动本地兜底：候选里没有任何本地模型时，探测本机已安装的 Ollama 追加到末尾，
+    # 避免"远程全挂但没有下一级可切、直接报错"的情况（未 pull 任何模型时探测为空、不追加）。
+    if AUTO_LOCAL_FALLBACK and not any(not c["is_remote"] for c in tagger._candidates):
+        installed = await probe_installed_ollama_models()
+        added = tagger.add_local_fallbacks(installed)
+        if added:
+            await asyncio.to_thread(
+                utils.logger.info,
+                f"[AI打标] 候选无本地模型，已自动追加 {added} 个本机 Ollama 作为最后兜底: {', '.join(installed)}",
+            )
+
     if len(tagger.model_names) > 1:
         await asyncio.to_thread(
             utils.logger.info,
-            f"[AI打标] 已配置 {len(tagger.model_names)} 个候选模型（失败自动切换）: {' -> '.join(tagger.model_names)}",
+            f"[AI打标] 候选模型链（失败自动切换）: {' -> '.join(tagger.model_names)}",
         )
 
     async def _unload_ollama_model() -> None:
