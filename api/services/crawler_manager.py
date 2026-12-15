@@ -29,6 +29,7 @@ from ..schemas import CrawlerStartRequest, LogEntry
 from database.db_session import get_session
 from database.models import CollectionLog
 from tools import utils
+from tools import sleep_guard
 from tools.run_logger import append_log_line, update_latest_symlink
 
 
@@ -75,6 +76,30 @@ class CrawlerManager:
         self._project_root = Path(__file__).parent.parent.parent
         # Log queue - for pushing to WebSocket
         self._log_queue: Optional[asyncio.Queue] = None
+        # 是否持有系统防休眠锁（macOS caffeinate）
+        self._sleep_guard_held: bool = False
+
+    def _acquire_sleep_guard(self) -> bool:
+        """爬虫运行期间阻止电脑空闲休眠（macOS caffeinate）。"""
+        if self._sleep_guard_held:
+            return True
+        try:
+            ok = sleep_guard.acquire_sleep_guard()
+        except Exception:
+            ok = False
+        if ok:
+            self._sleep_guard_held = True
+        return ok
+
+    def _release_sleep_guard(self) -> bool:
+        """爬虫结束/停止时释放防休眠锁（幂等）。"""
+        if not self._sleep_guard_held:
+            return False
+        self._sleep_guard_held = False
+        try:
+            return sleep_guard.release_sleep_guard()
+        except Exception:
+            return False
 
     @property
     def logs(self) -> List[LogEntry]:
@@ -256,8 +281,10 @@ class CrawlerManager:
                 self.current_config = config
 
                 current_ip = utils.get_current_ip_nonblocking()
+                guard_on = self._acquire_sleep_guard()
                 entry = self._create_log_entry(
-                    f"Crawler started on platform: {config.platform.value}, type: {config.crawler_type.value}, task_id: {self._current_task_id or 'unknown'}, IP: {current_ip}",
+                    f"Crawler started on platform: {config.platform.value}, type: {config.crawler_type.value}, task_id: {self._current_task_id or 'unknown'}, IP: {current_ip}"
+                    + (" | ☕ 防休眠已开启" if guard_on else ""),
                     "success"
                 )
                 await self._push_log(entry)
@@ -267,6 +294,7 @@ class CrawlerManager:
 
                 return True
             except Exception as e:
+                self._release_sleep_guard()
                 self.status = "error"
                 entry = self._create_log_entry(f"Failed to start crawler: {str(e)}", "error")
                 await self._push_log(entry)
@@ -343,6 +371,7 @@ class CrawlerManager:
 
             self.status = "idle"
             self.ended_at = datetime.now()
+            self._release_sleep_guard()
 
             # Allow log reading task briefly to drain trailing output before cancelling
             if self._read_task:
@@ -708,6 +737,7 @@ class CrawlerManager:
                 self.ended_at = self.ended_at or datetime.now()
             if self.process and self.process.poll() is not None:
                 self._reap_and_close_process(self.process)
+            self._release_sleep_guard()
 
 
 # Global singleton

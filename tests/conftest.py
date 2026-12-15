@@ -38,6 +38,9 @@ _PYTEST_DB_DIR = tempfile.mkdtemp(prefix="mc_pytest_db_")
 _PYTEST_DB_PATH = os.path.join(_PYTEST_DB_DIR, "sqlite_tables.db")
 os.environ["SQLITE_DB_PATH"] = _PYTEST_DB_PATH
 
+# 测试环境不启动 caffeinate 防休眠进程
+os.environ["DISABLE_SLEEP_GUARD"] = "1"
+
 # Pin AI backend to local Ollama so tests stay hermetic and never pick up the
 # developer's .env or the committed config/ai_api_config.json.
 os.environ["AI_API_CONFIG_FILE"] = ""

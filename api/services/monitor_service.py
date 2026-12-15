@@ -57,6 +57,7 @@ from tools.local_ai_tagger import (
 )
 from tools.run_logger import get_active_run_log_path
 from tools import utils
+from tools import sleep_guard
 
 
 def _resolve_ai_model_candidates(config: dict) -> list:
@@ -471,6 +472,30 @@ class MonitorService:
         self._ai_eval_attempted_ids: Set[str] = set()
         # 已尝试过作者核查补位的作者 user_id，避免同一监控会话内反复重试
         self._creator_backfill_attempted_uids: Set[str] = set()
+        # 是否持有系统防休眠锁（macOS caffeinate）
+        self._sleep_guard_held: bool = False
+
+    def _acquire_sleep_guard(self) -> bool:
+        """任务运行期间阻止电脑空闲休眠（macOS caffeinate）。"""
+        if self._sleep_guard_held:
+            return True
+        try:
+            ok = sleep_guard.acquire_sleep_guard()
+        except Exception:
+            ok = False
+        if ok:
+            self._sleep_guard_held = True
+        return ok
+
+    def _release_sleep_guard(self) -> bool:
+        """任务停止时释放防休眠锁。"""
+        if not self._sleep_guard_held:
+            return False
+        self._sleep_guard_held = False
+        try:
+            return sleep_guard.release_sleep_guard()
+        except Exception:
+            return False
 
     def wake_count_dispatcher(self) -> None:
         """Wake up the count-mode dispatch loop immediately when a crawl ends or task stops."""
@@ -1545,6 +1570,11 @@ class MonitorService:
                 f"📡 小红书增量监控已就绪(独立双队列)！关键词: {keywords} | 爬虫队列: {crawl_label}/轮 | 发信队列: {email_sched_desc} | 发件信箱池: {pool_cnt}个 | 深度: 每词最多{max_notes_count}篇 | 本地AI打标: {ai_mode_desc} | 仅发真实声音: {'开启' if only_send_real_user_voice else '关闭'}",
                 "success"
             )
+            if self._acquire_sleep_guard():
+                await crawler_manager.add_system_log(
+                    "☕ [防休眠] 已开启系统防休眠（caffeinate），监控运行期间阻止电脑空闲休眠。",
+                    "info",
+                )
             if self.monitor_log_file:
                 await crawler_manager.add_system_log(
                     f"📁 [本地日志] 本次监控完整运行日志同步保存至: {self.monitor_log_file} (最新快捷方式: logs/latest_monitor.log)",
@@ -1614,7 +1644,10 @@ class MonitorService:
                 except Exception as e:
                     utils.logger.error(f"[MonitorService] Error updating DB on stop: {e}")
 
+            released_guard = self._release_sleep_guard()
             await crawler_manager.add_system_log("🛑 实时监控任务已被主动停止。", "info")
+            if released_guard:
+                await crawler_manager.add_system_log("☕ [防休眠] 已释放系统防休眠。", "info")
             crawler_manager.stop_monitor_log("Monitor session stopped by user")
             return {"success": True, "msg": "监控任务已停止"}
 
@@ -1641,6 +1674,11 @@ class MonitorService:
                         pass
 
                 await crawler_manager.add_system_log("小红书状态已恢复，监控任务自动继续巡检！", "success")
+                if self._acquire_sleep_guard():
+                    await crawler_manager.add_system_log(
+                        "☕ [防休眠] 已开启系统防休眠（caffeinate），监控运行期间阻止电脑空闲休眠。",
+                        "info",
+                    )
 
                 # Ensure periodic timer loop is running (e.g., if restored after restart from auth_expired)
                 if self._timer_task is None or self._timer_task.done():
@@ -1729,6 +1767,7 @@ class MonitorService:
             )
             self.is_running = False
             self.is_crawling = False
+            self._release_sleep_guard()
             await self._cancel_and_await_tasks()
             await self._update_task_db(persist_checkpoint=True, was_crawling=was_crawling)
 
@@ -2000,6 +2039,11 @@ class MonitorService:
             f"下次发信: {self.next_run_time} (约{email_wait_desc}后) | 爬虫队列: 约{crawl_wait_desc}后继续。",
             "success",
         )
+        if self._acquire_sleep_guard():
+            await crawler_manager.add_system_log(
+                "☕ [防休眠] 已开启系统防休眠（caffeinate），监控运行期间阻止电脑空闲休眠。",
+                "info",
+            )
         return {
             "resumed": True,
             "task_id": latest_task.id,
