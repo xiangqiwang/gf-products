@@ -363,7 +363,10 @@
                         <h2>数据库查询</h2>
                         <p>检索本地 SQLite 数据库中已采集的内容数据。</p>
                     </div>
-                    <button type="button" class="btn btn-danger-outline" id="btn-clear-db">🗑️ 清除数据库</button>
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                        <button type="button" class="btn btn-danger-outline" id="btn-clear-db">🗑️ 清除数据库</button>
+                        <button type="button" class="btn btn-danger-outline" id="btn-clear-all-db" style="background:#dc2626;color:#fff;border-color:#dc2626;" title="清空所有表（含作者画像与发帖时间缓存），不可恢复">💣 清除所有数据库（真清除）</button>
+                    </div>
                 </header>
 
                 <div class="card filter-card">

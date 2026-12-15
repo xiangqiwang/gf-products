@@ -117,3 +117,40 @@ def test_clear_database_is_idempotent(monkeypatch):
         conn.commit()
     finally:
         conn.close()
+
+
+def test_clear_all_database_removes_every_table_including_caches(monkeypatch):
+    """真清除：作者画像与发帖时间缓存也必须清空，且表结构保留可继续写入。"""
+    _seed()
+
+    async def _noop_log(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(cm, "add_system_log", _noop_log, raising=False)
+
+    resp = client.post("/api/data/clear_all_database")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["deleted_creators"] >= 1
+    assert body["deleted_note_meta"] >= 1
+    assert "彻底清空所有数据库表" in body["message"]
+
+    conn = _connect()
+    try:
+        for table in ("xhs_note", "xhs_note_comment", "xhs_creator", "xhs_note_meta_cache"):
+            cnt = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            assert cnt == 0, f"{table} 应被清空，实际 {cnt}"
+        # 表结构仍存在：可以继续插入新数据
+        conn.execute(
+            "INSERT INTO xhs_note_meta_cache (note_id, post_time_ms, post_date, source_keyword, updated_ts) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("after_hard_clear", 1, "2026-12-15", "kw", 1),
+        )
+        conn.execute("DELETE FROM xhs_note_meta_cache WHERE note_id = ?", ("after_hard_clear",))
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 幂等：再次调用不报错
+    resp2 = client.post("/api/data/clear_all_database")
+    assert resp2.status_code == 200, resp2.text

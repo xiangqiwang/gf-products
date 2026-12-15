@@ -647,6 +647,44 @@ async def sqlite_query(
     return await asyncio.to_thread(_run_query)
 
 
+def _clear_sqlite_data(keep_tables: set[str]) -> Dict[str, Any]:
+    """DELETE 所有非保留表的数据并重置自增序列；keep_tables 为空表示清空全部表。"""
+    db_path = get_sqlite_db_path()
+    if not db_path.exists():
+        return {"deleted": {}, "kept": {}}
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        conn = _open_sqlite(db_path)
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+        tables = [row[0] for row in cursor.fetchall()]
+        deleted: Dict[str, int] = {}
+        kept: Dict[str, int] = {}
+        for table in tables:
+            if table in keep_tables:
+                cursor.execute(f"SELECT COUNT(*) FROM {table}")
+                kept[table] = int(cursor.fetchone()[0] or 0)
+                continue
+            cursor.execute(f"DELETE FROM {table}")
+            if cursor.rowcount and cursor.rowcount > 0:
+                deleted[table] = int(cursor.rowcount)
+            try:
+                cursor.execute("DELETE FROM sqlite_sequence WHERE name = ?", (table,))
+            except sqlite3.OperationalError:
+                pass
+        conn.commit()
+        try:
+            cursor.execute("VACUUM")
+        except sqlite3.OperationalError:
+            pass
+        return {"deleted": deleted, "kept": kept}
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 @router.post("/clear_database")
 async def clear_database():
     """清空已采集的数据，但永久保留作者画像表（xhs_creator）
@@ -658,47 +696,11 @@ async def clear_database():
     from database.db_session import create_tables
     from ..services.crawler_manager import crawler_manager
 
-    def _clear_keep_creators() -> Dict[str, Any]:
-        db_path = get_sqlite_db_path()
-        if not db_path.exists():
-            return {"deleted": {}, "kept": {}}
-        conn: Optional[sqlite3.Connection] = None
-        try:
-            conn = _open_sqlite(db_path)
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-            )
-            tables = [row[0] for row in cursor.fetchall()]
-            deleted: Dict[str, int] = {}
-            kept: Dict[str, int] = {}
-            for table in tables:
-                if table in PRESERVED_TABLES:
-                    cursor.execute(f"SELECT COUNT(*) FROM {table}")
-                    kept[table] = int(cursor.fetchone()[0] or 0)
-                    continue
-                cursor.execute(f"DELETE FROM {table}")
-                if cursor.rowcount and cursor.rowcount > 0:
-                    deleted[table] = int(cursor.rowcount)
-                try:
-                    cursor.execute("DELETE FROM sqlite_sequence WHERE name = ?", (table,))
-                except sqlite3.OperationalError:
-                    pass
-            conn.commit()
-            try:
-                cursor.execute("VACUUM")
-            except sqlite3.OperationalError:
-                pass
-            return {"deleted": deleted, "kept": kept}
-        finally:
-            if conn is not None:
-                conn.close()
-
     try:
         await crawler_manager.add_system_log(
             "Clearing collected data (xhs_creator + xhs_note_meta_cache are preserved)...", "warning"
         )
-        result = await asyncio.to_thread(_clear_keep_creators)
+        result = await asyncio.to_thread(_clear_sqlite_data, PRESERVED_TABLES)
         _MIGRATED_SQLITE_PATHS.clear()
         await create_tables()
 
@@ -722,6 +724,49 @@ async def clear_database():
     except Exception as e:
         import traceback
         err_msg = f"Failed to clear database: {str(e)}"
+        await crawler_manager.add_system_log(err_msg, "error")
+        print(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=err_msg)
+
+
+@router.post("/clear_all_database")
+async def clear_all_database():
+    """真清除：清空数据库中所有表的数据（含作者画像、发帖时间缓存等增量缓存）。
+
+    - 不删库文件、不删表结构，只 DELETE 全部表数据并重置自增序列；
+    - 与 clear_database 的区别：不再保留 PRESERVED_TABLES（xhs_creator / xhs_note_meta_cache）。
+    """
+    from database.db_session import create_tables
+    from ..services.crawler_manager import crawler_manager
+
+    try:
+        await crawler_manager.add_system_log(
+            "Hard clearing ALL database tables (including xhs_creator + xhs_note_meta_cache)...",
+            "warning",
+        )
+        result = await asyncio.to_thread(_clear_sqlite_data, set())
+        _MIGRATED_SQLITE_PATHS.clear()
+        await create_tables()
+
+        deleted_tables = result.get("deleted") or {}
+        deleted_total = sum(deleted_tables.values())
+        deleted_creators = int(deleted_tables.get("xhs_creator", 0))
+        deleted_note_meta = int(deleted_tables.get("xhs_note_meta_cache", 0))
+        msg = (
+            f"已彻底清空所有数据库表：{len(deleted_tables)} 张表共 {deleted_total} 条数据"
+            f"（含作者画像 {deleted_creators} 条、发帖时间缓存 {deleted_note_meta} 条）"
+        )
+        await crawler_manager.add_system_log(msg, "success")
+        return {
+            "message": msg,
+            "deleted_total": deleted_total,
+            "deleted_tables": deleted_tables,
+            "deleted_creators": deleted_creators,
+            "deleted_note_meta": deleted_note_meta,
+        }
+    except Exception as e:
+        import traceback
+        err_msg = f"Failed to hard clear all database tables: {str(e)}"
         await crawler_manager.add_system_log(err_msg, "error")
         print(traceback.format_exc())
         raise HTTPException(status_code=500, detail=err_msg)

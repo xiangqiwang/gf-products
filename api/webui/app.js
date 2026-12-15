@@ -227,6 +227,46 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // ---- Hard Clear ALL Database Logic（真清除：含作者画像与发帖时间缓存）----
+    const btnClearAllDb = document.getElementById('btn-clear-all-db');
+    if (btnClearAllDb) {
+        btnClearAllDb.addEventListener('click', async () => {
+            if (!confirm('⚠️ 确定要彻底清除所有数据库吗？\n\n将删除所有表的全部数据，包括：\n· 已采集的笔记与评论\n· 作者保险销售画像与消费潜力\n· 帖子发帖时间缓存\n· 监控任务与流水记录\n\n此操作不可恢复！普通「清除数据库」会保留作者画像与时间缓存，本操作不会保留任何数据。')) {
+                return;
+            }
+            if (!confirm('再次确认：真的要清空全部数据库（真清除）吗？')) {
+                return;
+            }
+            btnClearAllDb.disabled = true;
+            btnClearAllDb.textContent = '⌛ 正在彻底清除...';
+            if (btnClearDb) btnClearDb.disabled = true;
+            try {
+                const response = await fetch('/api/data/clear_all_database', { method: 'POST' });
+                const data = await response.json();
+                if (response.ok) {
+                    if (typeof selectedItems !== 'undefined') {
+                        selectedItems.clear();
+                        if (typeof updateSelectionCountUI === 'function') {
+                            updateSelectionCountUI();
+                        }
+                    }
+                    alert((data && data.message) ? data.message : '所有数据库已彻底清空。');
+                    if (document.getElementById('query').classList.contains('active')) {
+                        document.getElementById('table-body').innerHTML = '<tr><td colspan="4" class="text-center">数据库已彻底清空</td></tr>';
+                    }
+                } else {
+                    alert('清除失败: ' + (data.detail || '未知错误'));
+                }
+            } catch (e) {
+                alert('请求失败: ' + e.message);
+            } finally {
+                btnClearAllDb.disabled = false;
+                btnClearAllDb.textContent = '💣 清除所有数据库（真清除）';
+                if (btnClearDb) btnClearDb.disabled = false;
+            }
+        });
+    }
+
     // ---- Date Initialization (Local Time) ----
     const now = new Date();
     const lastWeek = new Date();
