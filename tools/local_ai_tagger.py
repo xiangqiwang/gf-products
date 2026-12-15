@@ -40,27 +40,79 @@ try:
 except Exception:  # dotenv 缺失或 .env 不存在时静默降级为纯环境变量
     pass
 
-DEFAULT_AI_MODEL = os.getenv("AI_MODEL") or os.getenv("LOCAL_AI_MODEL", "qwen3.5:2b-q4_K_M")
+
+def _load_ai_api_config() -> Dict[str, Any]:
+    """读取随仓库同步的云端 AI API 配置（config/ai_api_config.json）。
+
+    可用环境变量 AI_API_CONFIG_FILE 指定其他路径；显式设为空字符串则禁用（测试隔离用）。
+    本文件只保存云端 AI API 配置，不含 Ollama 地址/本地模型——后者始终读本机配置。
+    """
+    if "AI_API_CONFIG_FILE" in os.environ:
+        cfg_path = os.environ.get("AI_API_CONFIG_FILE", "").strip()
+        if not cfg_path:
+            return {}
+    else:
+        cfg_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "config",
+            "ai_api_config.json",
+        )
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+_AI_API_FILE_CFG = _load_ai_api_config()
+
+
+def _ai_setting(env_name: str, file_key: str, default: str = "") -> str:
+    """AI 配置取值优先级：环境变量(含本机 .env) > config/ai_api_config.json > 代码默认值。
+
+    空字符串视为未设置，避免 .env.example 里的空占位把仓库配置盖掉。
+    """
+    val = (os.getenv(env_name) or "").strip()
+    if val:
+        return val
+    fv = _AI_API_FILE_CFG.get(file_key)
+    if fv is not None:
+        s = str(fv).strip()
+        if s:
+            return s
+    return default
+
+
+DEFAULT_AI_MODEL = (
+    _ai_setting("AI_MODEL", "model", "")
+    or os.getenv("LOCAL_AI_MODEL", "qwen3.5:2b-q4_K_M")
+)
+# Ollama 始终读本机配置：本机 OLLAMA_BASE_URL（或默认 127.0.0.1:11434）+ 本机 ollama list
 DEFAULT_OLLAMA_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
 DEFAULT_KEEP_ALIVE = os.getenv("LOCAL_AI_KEEP_ALIVE", "30s")
 
 # ==================== 打标服务提供方配置 ====================
 # AI_PROVIDER: 留空自动判断 | "ollama" 本地 Ollama | "openai" 任意 OpenAI 兼容远程 API
 # 自动判断规则：AI_BASE_URL 指向非本机地址 -> openai；否则沿用本地 ollama
-DEFAULT_AI_PROVIDER = os.getenv("AI_PROVIDER", "").strip().lower()
-DEFAULT_AI_BASE_URL = os.getenv("AI_BASE_URL", "").strip().rstrip("/")
-DEFAULT_AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
+DEFAULT_AI_PROVIDER = _ai_setting("AI_PROVIDER", "provider", "").lower()
+DEFAULT_AI_BASE_URL = _ai_setting("AI_BASE_URL", "base_url", "").rstrip("/")
+DEFAULT_AI_API_KEY = _ai_setting("AI_API_KEY", "api_key", "")
 
 # 远程推理模型的思考强度。设 low 可完全关闭思维链（NVIDIA NIM 实测 reasoning_tokens=0），
 # 与本地 Ollama 的 think=false 等价，避免推理把 max_tokens 吃光导致正文为空。
-DEFAULT_AI_REASONING_EFFORT = os.getenv("AI_REASONING_EFFORT", "low").strip().lower()
+DEFAULT_AI_REASONING_EFFORT = _ai_setting("AI_REASONING_EFFORT", "reasoning_effort", "low").lower()
 
 # NVIDIA NIM 托管 API（OpenAI 兼容），远程模式下 base_url 留空时的默认地址
 NVIDIA_NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
 # 当候选列表里没有任何本地模型时，自动探测本机已安装的 Ollama 作为最后兜底。
 # 设 0 关闭。这样即使前端没勾备用模型，远程 API 全挂时仍能降级到本地。
-AUTO_LOCAL_FALLBACK = os.getenv("AI_AUTO_LOCAL_FALLBACK", "1").strip() not in ("0", "false", "no")
+AUTO_LOCAL_FALLBACK = _ai_setting("AI_AUTO_LOCAL_FALLBACK", "auto_local_fallback", "1").lower() not in (
+    "0",
+    "false",
+    "no",
+)
 
 # 远程固定模型（当前 NVIDIA NIM 实际可用）
 # 已移除 EOL 模型：moonshotai/kimi-k2.6（2026-11-15 下线）、z-ai/glm-5.3（2026-10-28 下线），

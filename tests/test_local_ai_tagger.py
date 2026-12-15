@@ -2188,3 +2188,77 @@ def test_payload_log_compact_and_detailed_format():
     # 普通消息不受影响
     assert _format_payload_compact("普通日志一条") == "普通日志一条"
     assert _format_payload_detailed("普通日志一条") == "普通日志一条"
+
+
+def test_ai_api_config_file_fallback_and_env_override(monkeypatch, tmp_path):
+    """云端 AI API 配置随仓库同步：环境变量 > config/ai_api_config.json；空串视为未设置。"""
+    from tools import local_ai_tagger as tagger
+
+    monkeypatch.setattr(tagger, "_AI_API_FILE_CFG", {
+        "provider": "openai",
+        "base_url": "https://example.com/v1",
+        "api_key": "file-key",
+        "model": "z-ai/glm-5.3-flash",
+        "reasoning_effort": "low",
+        "auto_local_fallback": True,
+    })
+    monkeypatch.delenv("AI_MODEL", raising=False)
+    monkeypatch.delenv("AI_API_KEY", raising=False)
+    # 无环境变量时用仓库配置兜底
+    assert tagger._ai_setting("AI_MODEL", "model") == "z-ai/glm-5.3-flash"
+    assert tagger._ai_setting("AI_API_KEY", "api_key") == "file-key"
+
+    # 本机环境变量优先
+    monkeypatch.setenv("AI_MODEL", "qwen3.5:4b")
+    monkeypatch.setenv("AI_API_KEY", "env-key")
+    assert tagger._ai_setting("AI_MODEL", "model") == "qwen3.5:4b"
+    assert tagger._ai_setting("AI_API_KEY", "api_key") == "env-key"
+
+    # 空字符串视为未设置，回落仓库配置
+    monkeypatch.setenv("AI_API_KEY", "")
+    assert tagger._ai_setting("AI_API_KEY", "api_key") == "file-key"
+
+    # 可指定配置文件路径；显式空串则禁用（测试隔离）
+    cfg = tmp_path / "ai.json"
+    cfg.write_text('{"provider":"openai","api_key":"k1"}', encoding="utf-8")
+    monkeypatch.setenv("AI_API_CONFIG_FILE", str(cfg))
+    assert tagger._load_ai_api_config().get("api_key") == "k1"
+    monkeypatch.setenv("AI_API_CONFIG_FILE", "")
+    assert tagger._load_ai_api_config() == {}
+
+
+def test_ai_api_config_file_fallback_and_env_override(monkeypatch, tmp_path):
+    """云端 AI API 配置随仓库同步：环境变量 > config/ai_api_config.json；空串视为未设置。"""
+    from tools import local_ai_tagger as tagger
+
+    monkeypatch.setattr(tagger, "_AI_API_FILE_CFG", {
+        "provider": "openai",
+        "base_url": "https://example.com/v1",
+        "api_key": "file-key",
+        "model": "z-ai/glm-5.3-flash",
+        "reasoning_effort": "low",
+        "auto_local_fallback": True,
+    })
+    monkeypatch.delenv("AI_MODEL", raising=False)
+    monkeypatch.delenv("AI_API_KEY", raising=False)
+    # 无环境变量时用仓库配置兜底
+    assert tagger._ai_setting("AI_MODEL", "model") == "z-ai/glm-5.3-flash"
+    assert tagger._ai_setting("AI_API_KEY", "api_key") == "file-key"
+
+    # 本机环境变量优先
+    monkeypatch.setenv("AI_MODEL", "qwen3.5:4b")
+    monkeypatch.setenv("AI_API_KEY", "env-key")
+    assert tagger._ai_setting("AI_MODEL", "model") == "qwen3.5:4b"
+    assert tagger._ai_setting("AI_API_KEY", "api_key") == "env-key"
+
+    # 空字符串视为未设置，回落仓库配置
+    monkeypatch.setenv("AI_API_KEY", "")
+    assert tagger._ai_setting("AI_API_KEY", "api_key") == "file-key"
+
+    # 可指定配置文件路径；显式空串则禁用（测试隔离）
+    cfg = tmp_path / "ai.json"
+    cfg.write_text('{"provider":"openai","api_key":"k1"}', encoding="utf-8")
+    monkeypatch.setenv("AI_API_CONFIG_FILE", str(cfg))
+    assert tagger._load_ai_api_config().get("api_key") == "k1"
+    monkeypatch.setenv("AI_API_CONFIG_FILE", "")
+    assert tagger._load_ai_api_config() == {}
