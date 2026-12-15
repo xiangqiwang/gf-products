@@ -147,7 +147,7 @@ class CrawlerManager:
         entry = self._create_log_entry(f"[SYSTEM] {message}", level)
         await self._push_log(entry)
         # Also print to terminal
-        print(f"SYSTEM: {message}")
+        print(utils.colorize_console_line(f"SYSTEM: {message}", level=level))
         ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         formatted_line = f"[{ts}] [{level.upper()}] SYSTEM: {message}"
         if self._monitor_log_file is not None:
@@ -158,7 +158,7 @@ class CrawlerManager:
     def _parse_log_level(self, line: str) -> str:
         """Parse log level"""
         line_upper = line.upper()
-        if "ERROR" in line_upper or "FAILED" in line_upper:
+        if "ERROR" in line_upper or "FAILED" in line_upper or utils.is_failure_log_line(line):
             return "error"
         elif "WARNING" in line_upper or "WARN" in line_upper:
             return "warning"
@@ -596,7 +596,7 @@ class CrawlerManager:
                 self.last_error = line
 
         prefix = "CRAWLER (remaining): " if is_remaining else "CRAWLER: "
-        print(f"{prefix}{line}")
+        print(utils.colorize_console_line(f"{prefix}{clean_line}"))
 
         ip_tag = f" [IP: {utils.get_current_ip_nonblocking()}]" if "[IP:" not in line else ""
         if self._current_log_file:

@@ -2469,3 +2469,89 @@ def test_auto_remote_fallbacks_capped(monkeypatch):
     added = t.add_remote_fallbacks()
     assert added == 2
     assert len(t.model_names) == 3
+
+
+def test_failure_log_lines_are_red_in_console(monkeypatch):
+    """失败日志整行标红：Python 日志 / CRAWLER / SYSTEM 统一走同一判定，说明性文案不误伤。"""
+    import logging
+    from tools import utils as u
+
+    monkeypatch.setattr(u, "_USE_COLOR", True)
+
+    # 1) 关键词命中 -> 整行红
+    line = u.colorize_console_line("CRAWLER: 14:13:54 WRN crawler [保险销售排查] 获取作者主页简介失败 (uid): Expecting value")
+    assert line.startswith("\033[1;31m") and line.endswith("\033[0m")
+    # 2) error 级别 SYSTEM 行 -> 整行红
+    assert u.colorize_console_line("SYSTEM: ❌ [发信失败] xxx", level="error").startswith("\033[1;31m")
+    # 3) 普通信息不标红
+    normal = "CRAWLER: 14:14:21 INF crawler [PROGRESS] item 5/200 collected: xxx"
+    assert u.colorize_console_line(normal) == normal
+    # 4) 说明性文案“失败自动切换”/正常停顿“防风控”不误伤
+    assert u.is_failure_log_line("[AI打标] 候选模型链（失败自动切换）: a -> b") is False
+    assert u.is_failure_log_line("抓下一篇前停顿（防风控）") is False
+    assert u.is_failure_log_line("模型 z-ai/glm-5.3-flash 失败(ReadTimeout): timeout") is True
+
+    # 5) CompactFormatter：失败行整行红，非失败行保持原有级别色
+    rec_fail = logging.LogRecord(
+        "x", logging.WARNING, __file__, 1,
+        "[AI打标] 模型 z-ai/glm-5.3-flash 失败(ReadTimeout): timeout", (), None,
+    )
+    out_fail = u.CompactFormatter().format(rec_fail)
+    assert "\033[1;31m" in out_fail and "失败" in out_fail
+    rec_ok = logging.LogRecord(
+        "x", logging.INFO, __file__, 1, "候选模型链（失败自动切换）: a -> b", (), None,
+    )
+    out_ok = u.CompactFormatter().format(rec_ok)
+    assert not out_ok.startswith("\033[1;31m")
+
+    # 6) 非 TTY（文件/重定向）不输出 ANSI
+    monkeypatch.setattr(u, "_USE_COLOR", False)
+    assert u.colorize_console_line("SYSTEM: 发送失败") == "SYSTEM: 发送失败"
+
+    # 7) crawler_manager 日志分级：中文失败行判为 error
+    from api.services.crawler_manager import crawler_manager
+    assert crawler_manager._parse_log_level("[保险销售排查] 获取作者主页简介失败") == "error"
+    assert crawler_manager._parse_log_level("[AI打标] 候选模型链（失败自动切换）: a -> b") != "error"
+
+
+def test_failure_log_lines_are_red_in_console(monkeypatch):
+    """失败日志整行标红：Python 日志 / CRAWLER / SYSTEM 统一走同一判定，说明性文案不误伤。"""
+    import logging
+    from tools import utils as u
+
+    monkeypatch.setattr(u, "_USE_COLOR", True)
+
+    # 1) 关键词命中 -> 整行红
+    line = u.colorize_console_line("CRAWLER: 14:13:54 WRN crawler [保险销售排查] 获取作者主页简介失败 (uid): Expecting value")
+    assert line.startswith("\033[1;31m") and line.endswith("\033[0m")
+    # 2) error 级别 SYSTEM 行 -> 整行红
+    assert u.colorize_console_line("SYSTEM: ❌ [发信失败] xxx", level="error").startswith("\033[1;31m")
+    # 3) 普通信息不标红
+    normal = "CRAWLER: 14:14:21 INF crawler [PROGRESS] item 5/200 collected: xxx"
+    assert u.colorize_console_line(normal) == normal
+    # 4) 说明性文案“失败自动切换”/正常停顿“防风控”不误伤
+    assert u.is_failure_log_line("[AI打标] 候选模型链（失败自动切换）: a -> b") is False
+    assert u.is_failure_log_line("抓下一篇前停顿（防风控）") is False
+    assert u.is_failure_log_line("模型 z-ai/glm-5.3-flash 失败(ReadTimeout): timeout") is True
+
+    # 5) CompactFormatter：失败行整行红，非失败行保持原有级别色
+    rec_fail = logging.LogRecord(
+        "x", logging.WARNING, __file__, 1,
+        "[AI打标] 模型 z-ai/glm-5.3-flash 失败(ReadTimeout): timeout", (), None,
+    )
+    out_fail = u.CompactFormatter().format(rec_fail)
+    assert "\033[1;31m" in out_fail and "失败" in out_fail
+    rec_ok = logging.LogRecord(
+        "x", logging.INFO, __file__, 1, "候选模型链（失败自动切换）: a -> b", (), None,
+    )
+    out_ok = u.CompactFormatter().format(rec_ok)
+    assert not out_ok.startswith("\033[1;31m")
+
+    # 6) 非 TTY（文件/重定向）不输出 ANSI
+    monkeypatch.setattr(u, "_USE_COLOR", False)
+    assert u.colorize_console_line("SYSTEM: 发送失败") == "SYSTEM: 发送失败"
+
+    # 7) crawler_manager 日志分级：中文失败行判为 error
+    from api.services.crawler_manager import crawler_manager
+    assert crawler_manager._parse_log_level("[保险销售排查] 获取作者主页简介失败") == "error"
+    assert crawler_manager._parse_log_level("[AI打标] 候选模型链（失败自动切换）: a -> b") != "error"

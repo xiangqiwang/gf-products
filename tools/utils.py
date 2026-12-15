@@ -179,6 +179,37 @@ _HL_RULES = [
 ]
 _USE_COLOR = bool(getattr(sys.stdout, "isatty", lambda: False)())
 
+# ==================== 失败日志整行标红 ====================
+# 失败/异常关键词：命中的日志行在终端整行标红，便于一眼发现。
+_FAILURE_CN_RE = re.compile(
+    r"(失败|错误|异常|超时|熔断|崩溃|中断|登录失效|未授权|限流|安全验证|滑块|验证码|"
+    r"无法获取|无法连接|无法启动|无法加载|连接失败|解析失败)"
+)
+_FAILURE_EN_RE = re.compile(
+    r"(?<![A-Za-z])(?:ERROR|FAILED|FAILURE|Failed|Failure|Error|Traceback|Exception|"
+    r"[A-Z][A-Za-z]*(?:Error|Exception|Timeout))(?![A-Za-z])"
+)
+# 说明性文案里含“失败”但并非本次调用失败，判断前先剔除避免误标红
+_FAILURE_BENIGN_PHRASES = ("失败自动切换", "失败自动切")
+
+
+def is_failure_log_line(text: str) -> bool:
+    """判断日志行是否属于失败/异常（用于终端整行标红）。"""
+    s = str(text or "")
+    for phrase in _FAILURE_BENIGN_PHRASES:
+        s = s.replace(phrase, "")
+    return bool(_FAILURE_CN_RE.search(s) or _FAILURE_EN_RE.search(s))
+
+
+def colorize_console_line(text: str, level: str = "") -> str:
+    """终端输出着色：失败日志整行标红；非 TTY 时原样返回，避免 ANSI 污染文件日志。"""
+    if not _USE_COLOR:
+        return text
+    lv = str(level or "").strip().lower()
+    if lv in ("error", "critical") or is_failure_log_line(text):
+        return f"\033[1;31m{text}{_RESET}"
+    return text
+
 # ==================== 日志分级策略 ====================
 # 终端：只保留关键工作进度（默认 INFO），格式精简
 # 文件：尽可能详细（默认 DEBUG），带模块/行号/函数/线程/异常堆栈，便于 AI 排查
@@ -305,16 +336,21 @@ class CompactFormatter(logging.Formatter):
         ts = self.formatTime(record, "%H:%M:%S")
         level = _LEVEL_SHORT.get(record.levelname, record.levelname[:3])
         tag = _short_tag(record)
-        msg = _highlight(_format_payload_compact(record.getMessage()))
+        plain_msg = _format_payload_compact(record.getMessage())
         ip = getattr(record, "ip", "") or "-"
+        ip_plain = f"[{ip}] " if self.show_ip else ""
 
+        # 失败/异常日志整行标红（ERROR 级别或消息命中失败关键词）
+        is_failure = record.levelno >= logging.ERROR or is_failure_log_line(plain_msg)
         if _USE_COLOR:
+            if is_failure:
+                return f"\033[1;31m{ts} {level} {tag:<8} {ip_plain}{plain_msg}{_RESET}"
+            msg = _highlight(plain_msg)
             color = _LEVEL_COLORS.get(record.levelname, "")
             ip_part = f"{_DIM}[{ip}]{_RESET} " if self.show_ip else ""
             return f"{_DIM}{ts}{_RESET} {color}{level}{_RESET} {_BOLD}{tag:<8}{_RESET} {ip_part}{msg}"
 
-        ip_part = f"[{ip}] " if self.show_ip else ""
-        return f"{ts} {level} {tag:<8} {ip_part}{msg}"
+        return f"{ts} {level} {tag:<8} {ip_plain}{plain_msg}"
 
 
 class DetailedFormatter(logging.Formatter):
