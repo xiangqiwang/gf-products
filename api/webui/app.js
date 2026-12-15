@@ -2676,6 +2676,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const fallbackBox = document.getElementById('monitor_fallback_models_box');
     const fallbackList = document.getElementById('monitor_fallback_models_list');
     const fallbackCountEl = document.getElementById('fallback-count');
+    const fallbackToggleLabel = document.getElementById('fallback-toggle-label');
     const monitorLoadWarningEl = document.getElementById('monitor-load-warning');
     // 已勾选的备用模型（按勾选顺序），用于失败自动切换
     let selectedFallbackModels = [];
@@ -2715,7 +2716,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const nVal = Math.max(1, parseInt((monitorRealVoiceThresholdInput || {}).value || '3', 10) || 3);
             const maxWaitVal = Math.max(1, parseInt((monitorEmailMaxWaitInput || {}).value || '10', 10) || 10);
             monitorEmailSchedulePreview.style.color = '#15803d';
-            monitorEmailSchedulePreview.textContent = `🎯 策略：每爬满 ${mVal} 条新帖触发 1 次模型判真，累计 ${nVal} 条真实信息立即发信；最长等待 ${formatMinutesReadable(maxWaitVal)} 兜底`;
+            monitorEmailSchedulePreview.textContent = `🎯 策略：每爬满 ${mVal} 条新帖触发一批模型判真，累计 ${nVal} 条真实信息立即发信；最长等待 ${formatMinutesReadable(maxWaitVal)} 兜底`;
             return;
         }
         monitorEmailSchedulePreview.style.color = '#0369a1';
@@ -2818,19 +2819,20 @@ document.addEventListener('DOMContentLoaded', () => {
         fallbackList.innerHTML = '';
         const primary = getSelectedAiModel();
         const candidates = allAiModels.filter((m) => m.name !== primary && m.name !== 'custom');
+        updateFallbackCount();
         if (!candidates.length) {
-            fallbackList.innerHTML = '<span style="font-size:0.78rem;color:#94a3b8;">暂无其他可用模型</span>';
+            fallbackList.innerHTML = '<span class="fallback-models-status">暂无其他可用模型</span>';
             return;
         }
         candidates.forEach((m) => {
             const label = document.createElement('label');
-            label.style.cssText = 'display:inline-flex;align-items:center;gap:4px;font-size:0.8rem;color:#334155;cursor:pointer;padding:2px 6px;border:1px solid #ccfbf1;border-radius:6px;background:#fff;';
+            label.className = 'fallback-model-option';
             const cb = document.createElement('input');
             cb.type = 'checkbox';
             cb.checked = selectedFallbackModels.includes(m.name);
             cb.dataset.modelName = m.name;
-            cb.style.cssText = 'margin:0;cursor:pointer;';
-            const txt = document.createTextNode(m.label || m.name);
+            const txt = document.createElement('span');
+            txt.textContent = m.label || m.name;
             cb.addEventListener('change', () => {
                 if (cb.checked) {
                     if (!selectedFallbackModels.includes(m.name)) selectedFallbackModels.push(m.name);
@@ -2869,7 +2871,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         try {
             const resp = await fetch('/api/monitor/ai_models');
-            if (!resp.ok) return;
+            if (!resp.ok) throw new Error(`模型列表请求失败: ${resp.status}`);
             const data = await resp.json();
             const models = data.models || [];
             allAiModels = models.slice();
@@ -2923,8 +2925,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 renderFallbackCheckboxes();
                 updateMonitorLoadWarning();
+            } else {
+                monitorAiModelSelect.innerHTML = '<option value="">暂无可用模型，请点刷新</option>';
+                renderFallbackCheckboxes();
             }
         } catch (err) {
+            if (fallbackList && !allAiModels.length) {
+                fallbackList.innerHTML = '<span class="fallback-models-status">备选模型加载失败，请点刷新列表重试</span>';
+            }
             console.warn('Load available AI models failed:', err);
             if (monitorAiModelSelect && monitorAiModelSelect.options.length === 1) {
                 monitorAiModelSelect.options[0].textContent = '❌ 模型列表加载失败，请点刷新';
@@ -2944,6 +2952,8 @@ document.addEventListener('DOMContentLoaded', () => {
         btnToggleFallback.addEventListener('click', () => {
             const show = fallbackBox.style.display === 'none';
             fallbackBox.style.display = show ? 'block' : 'none';
+            btnToggleFallback.setAttribute('aria-expanded', String(show));
+            if (fallbackToggleLabel) fallbackToggleLabel.textContent = show ? '收起备选模型' : '展开备选模型';
             if (show) renderFallbackCheckboxes();
         });
     }

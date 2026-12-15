@@ -182,11 +182,12 @@ _ACTION_RE = re.compile("(" + "|".join(sorted(_ACTION_WORDS, key=len, reverse=Tr
 # AI 结论：`=> 非营销 | 真实用户声音: 帖子 | 保险类型: 宠物险 | 耗时 ...`
 _AI_CONCLUSION_RE = re.compile(r"(=>\s*[^|]+(?:\|\s*[^|]+)*?)(?=\s*\|\s*耗时|\s*$)")
 
-# 关键字段高亮：最终模型、AI结论、动作词、进度 n/m、note_id、风控/失败、成功
+# 关键字段高亮：最终模型、成交机会、AI结论、动作词、进度 n/m、note_id、风控/失败、成功
 # 顺序即优先级；_highlight() 会避免同一片段被多条规则重复着色。
 _HL_RULES = [
     # 每次 AI 调用成功后高亮实际生效的模型；仅作用于终端，文件日志保持纯文本
     (re.compile(r"(最终使用模型:\s*[^\s，,;；()（）]+)"), "\033[1;35m"),
+    (re.compile(r"(成交机会\s*MAX(?:\s*\(\d+\))?)"), "\033[1;33m"),
     (_AI_CONCLUSION_RE, "\033[1;32m"),
     (_ACTION_RE, "\033[1;36m"),
     (re.compile(r"\b(\d+/\d+)\b"), "\033[1;33m"),

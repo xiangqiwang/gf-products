@@ -2030,6 +2030,216 @@ def is_real_user_voice_note(note: Dict[str, Any]) -> bool:
     return (has_voice == 1) or (has_voice == -1 and q_tag == "real_user" and not is_marketing)
 
 
+_DEAL_INTENT_STRONG_RE = re.compile(
+    r"(明确求购|求购买|想买|要买|准备买|打算买|打算投保|准备投保|怎么买|如何买|哪里买|哪家买|"
+    r"多少钱|什么价格|求报价|求链接|求推荐|求介绍|求靠谱|想配置|想给|想为|给自己买|给孩子买|"
+    r"给父母买|给家人买|能买吗|可以买吗|能不能买|买哪个|怎么选|选哪|要不要买|值不值|"
+    r"同求|蹲一个|拼团|一起买|有人拼|帮我看看|帮我选|求方案)"
+)
+_DEAL_INTENT_MODERATE_RE = re.compile(r"(咨询|问一下|了解|纠结|有推荐吗|有没有推荐|对比一下|比较一下)")
+_DEAL_NEGATIVE_RE = re.compile(r"(不买了|不买保险|不买这个|退保吧|大家别买|后悔买|没有购买意向)")
+_DEAL_REGION_RE = re.compile(
+    r"(北京|上海|天津|重庆|河北|山西|辽宁|吉林|黑龙江|江苏|浙江|安徽|福建|江西|山东|河南|"
+    r"湖北|湖南|广东|广西|海南|四川|贵州|云南|陕西|甘肃|青海|内蒙古|西藏|宁夏|新疆|"
+    r"中国香港|中国澳门|中国台湾|香港|澳门|台湾)"
+)
+_DEAL_SPECIFICITY_RES = (
+    re.compile(r"(\d{1,3}\s*(岁|周岁)|长辈|父母|爸妈|孩子|宝宝|家人|老人|夫妻)"),
+    re.compile(r"(高血压|糖尿病|结节|甲状腺|乳腺|癌症|既往症|住院|手术|体检异常|健康告知)"),
+    re.compile(r"(预算|万|块钱|保费|价格|报价|性价比|保额|百万医疗|重疾|车险|宠物险)"),
+    re.compile(r"(新车|旧车|车主|房子|房贷|装修|养猫|养狗|宠物|公司|团队|家庭)"),
+)
+
+
+def _deal_int_text(*values: Any) -> str:
+    return " ".join(" ".join(str(v or "").split()) for v in values).strip()
+
+
+def _deal_region_from(*locations: Any) -> str:
+    for raw in locations:
+        txt = str(raw or "").strip()
+        if not txt or txt in ("未知", "-", "中国"):
+            continue
+        matched = _DEAL_REGION_RE.search(txt)
+        if matched:
+            region = matched.group(0)
+            if region == "香港":
+                return "中国香港"
+            if region == "澳门":
+                return "中国澳门"
+            if region == "台湾":
+                return "中国台湾"
+            return region
+    return ""
+
+
+def score_deal_opportunity(
+    note: Dict[str, Any],
+    db_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """规则化评估保险成交机会，不额外调用模型。
+
+    评分只在真实线索上计算，总分 0-100；MAX 需同时满足明确的地域、强求购意向与明确险种。
+    """
+    result: Dict[str, Any] = {
+        "score": 0,
+        "level": "none",
+        "label": "",
+        "reason": "非真实线索或未开启 AI 校验",
+        "signals": {},
+    }
+    if not is_real_user_voice_note(note):
+        return result
+
+    try:
+        creator_ins = int(note.get("creator_is_insurance_sales", -1))
+    except (TypeError, ValueError):
+        creator_ins = -1
+    try:
+        ai_marketing = int(note.get("ai_is_marketing", -1))
+    except (TypeError, ValueError):
+        ai_marketing = -1
+    if creator_ins == 1 or ai_marketing == 1:
+        result["reason"] = "作者为保险销售或内容被判营销"
+        return result
+
+    voice_comments = resolve_note_voice_comments_list(note, db_path=db_path)
+    comment_texts = [c.get("content") or "" for c in voice_comments]
+    comment_locations = [c.get("ip_location") or "" for c in voice_comments]
+    voice_loc = str(note.get("real_user_voice_location") or "").strip()
+
+    post_text = _deal_int_text(
+        note.get("title"), note.get("desc"), note.get("ai_tag_reason"), note.get("quality_reason")
+    )
+    comment_text = _deal_int_text(*comment_texts, note.get("ai_tag_reason"))
+    all_text = _deal_int_text(post_text, comment_text)
+
+    intent_score = 0
+    intent_reason = "未识别到明确购买意向"
+    if _DEAL_NEGATIVE_RE.search(all_text):
+        intent_reason = "存在明确否定购买信号"
+    else:
+        strong_hit = _DEAL_INTENT_STRONG_RE.search(all_text)
+        moderate_hit = _DEAL_INTENT_MODERATE_RE.search(all_text)
+        post_strong = _DEAL_INTENT_STRONG_RE.search(post_text)
+        comm_strong = _DEAL_INTENT_STRONG_RE.search(comment_text)
+        if strong_hit:
+            # 评论区里第三方真实买家的明确询价强于作者单方面表态
+            intent_score = 35 if comm_strong else 30 if post_strong else 26
+            matched = comm_strong or post_strong or strong_hit
+            intent_reason = f"明确购买意向: {matched.group(0)}"
+        elif moderate_hit:
+            intent_score = 14
+            intent_reason = f"一般咨询意向: {moderate_hit.group(0)}"
+
+    region = _deal_region_from(note.get("ip_location"), *comment_locations)
+    region_score = 15 if region else 0
+    region_reason = f"IP地域明确: {region}" if region else "IP地域不明确"
+
+    ins_type = str(note.get("insurance_type") or "").strip()
+    ins_hits = infer_insurance_types_from_text(all_text)
+    insurance_score = 10 if (ins_type and ins_type not in ("非保险", "未明确", "-")) or ins_hits else 0
+    insurance_reason = (
+        f"险种明确: {ins_type or '、'.join(ins_hits[:2])}"
+        if insurance_score else "险种不明确"
+    )
+
+    if "帖子和评论区" in voice_loc:
+        voice_score, voice_reason = 10, "真实声音: 主帖和评论区"
+    elif "评论区" in voice_loc:
+        voice_score, voice_reason = 10, "真实声音: 评论区"
+    elif "帖子" in voice_loc or voice_loc == "":
+        voice_score, voice_reason = 8, "真实声音: 主帖"
+    else:
+        voice_score, voice_reason = 0, "真实声音位置不明确"
+
+    affluence = 0
+    for value in (note.get("affluence_score"),) + tuple(
+        c.get("affluence_score") for c in (note.get("comment_affluence") or [])
+        if isinstance(c, dict)
+    ):
+        try:
+            affluence = max(affluence, int(value or 0))
+        except (TypeError, ValueError):
+            continue
+    if affluence >= 80:
+        aff_score, aff_reason = 15, f"经济条件强: {affluence}"
+    elif affluence >= 60:
+        aff_score, aff_reason = 12, f"经济条件较强: {affluence}"
+    elif affluence >= 40:
+        aff_score, aff_reason = 8, f"经济条件中等: {affluence}"
+    elif affluence >= 20:
+        aff_score, aff_reason = 4, f"经济条件一般: {affluence}"
+    else:
+        aff_score, aff_reason = 0, "经济条件未评估"
+
+    specificity = sum(1 for pattern in _DEAL_SPECIFICITY_RES if pattern.search(all_text))
+    spec_score = min(10, specificity * 4)
+    spec_reason = f"需求具体度: 命中{specificity}类细节" if specificity else "需求细节不足"
+
+    ts_ms, _ = _parse_ts_ms_and_str(note.get("create_time") or note.get("time"))
+    now_ms = int(time.time() * 1000)
+    fresh_score = 3 if ts_ms and 0 <= now_ms - ts_ms <= 7 * 86400 * 1000 else 0
+    fresh_reason = "信息较新(7天内)" if fresh_score else "信息时效一般"
+
+    def _count_int(value: Any) -> int:
+        txt = str(value or "0").strip().lower().replace(",", "")
+        if "万" in txt:
+            try:
+                return int(float(txt.replace("万", "")) * 10000)
+            except ValueError:
+                return 0
+        try:
+            return int(float(txt))
+        except ValueError:
+            return 0
+
+    engagement = max(
+        _count_int(note.get("comment_count") or note.get("comments_count")),
+        len(comment_texts),
+    )
+    engage_score = 2 if engagement >= 5 else 1 if engagement >= 2 else 0
+    engage_reason = f"互动活跃: 评论{engagement}" if engage_score else "互动较少"
+
+    score = min(100, intent_score + region_score + insurance_score + voice_score + aff_score + spec_score + fresh_score + engage_score)
+    is_max = (
+        score >= 70
+        and intent_score >= 25
+        and region_score > 0
+        and insurance_score > 0
+    )
+    if is_max:
+        level, label = "max", "成交机会 MAX"
+    elif score >= 55:
+        level, label = "high", f"成交机会 {score}"
+    elif score >= 35:
+        level, label = "medium", f"成交机会 {score}"
+    else:
+        level, label = "low", f"成交机会 {score}"
+
+    reasons = [
+        intent_reason, region_reason, insurance_reason, voice_reason,
+        aff_reason, spec_reason, fresh_reason, engage_reason,
+    ]
+    reasons = [r for r in reasons if r and not r.startswith("未识别") and not r.startswith("IP地域不明确") and r != "互动较少"]
+    return {
+        "score": score,
+        "level": level,
+        "label": label,
+        "reason": "；".join(reasons[:6]),
+        "signals": {
+            "intent": intent_score,
+            "region": region_score,
+            "insurance": insurance_score,
+            "voice": voice_score,
+            "affluence": aff_score,
+            "specificity": spec_score,
+            "freshness": fresh_score,
+            "engagement": engage_score,
+        },
+    }
+
+
 def sort_notes_by_real_user_voice(notes: List[Dict[str, Any]], ascending: bool = False) -> List[Dict[str, Any]]:
     """
     Sort notes strictly by:
@@ -3268,6 +3478,28 @@ class LocalOllamaTagger:
         combined_reason = " | ".join(reason_parts) or ("营销内容" if post_is_marketing else "非营销内容")
 
         now_ms = int(time.time() * 1000)
+        deal_input = dict(note)
+        deal_input.update({
+            "ai_is_marketing": 1 if post_is_marketing else 0,
+            "has_real_user_voice": 1 if has_voice else 0,
+            "real_user_voice_location": voice_loc,
+            "real_user_voice_comments": voice_comments_json,
+            "insurance_type": insurance_type_val,
+            "ai_tag_reason": combined_reason,
+            "quality_tag": new_q_tag,
+            "affluence_score": -1 if author_affluence_score is None else int(author_affluence_score),
+            "comment_affluence": [
+                {
+                    "user_id": str(e.get("user_id") or ""),
+                    "nickname": e.get("nickname") or "",
+                    "score": int(e["affluence_score"]),
+                    "reason": e.get("affluence_reason") or "",
+                }
+                for e in matched_customer_entries
+                if e.get("affluence_score") is not None
+            ],
+        })
+        deal = score_deal_opportunity(deal_input, db_path=db_path)
         return {
             "ai_is_marketing": 1 if post_is_marketing else 0,
             "has_real_user_voice": 1 if has_voice else 0,
@@ -3283,16 +3515,12 @@ class LocalOllamaTagger:
             "affluence_score": -1 if author_affluence_score is None else int(author_affluence_score),
             "affluence_reason": author_affluence_reason,
             "affluence_source": author_affluence_source,
-            "comment_affluence": [
-                {
-                    "user_id": str(e.get("user_id") or ""),
-                    "nickname": e.get("nickname") or "",
-                    "score": int(e["affluence_score"]),
-                    "reason": e.get("affluence_reason") or "",
-                }
-                for e in matched_customer_entries
-                if e.get("affluence_score") is not None
-            ],
+            "comment_affluence": deal_input["comment_affluence"],
+            "deal_score": deal["score"],
+            "deal_level": deal["level"],
+            "deal_label": deal["label"],
+            "deal_reason": deal["reason"],
+            "deal_signals": deal["signals"],
         }
 
     async def classify_creator_insurance_sales(
@@ -3794,8 +4022,10 @@ async def tag_notes_batch_serially(
                         voice_lbl = format_real_user_voice_label(res["has_real_user_voice"], res["real_user_voice_location"])
                         mkt_lbl = "营销" if res["ai_is_marketing"] == 1 else "非营销"
                         ins_type_lbl = res.get("insurance_type") or "-"
+                        deal_lbl = res.get("deal_label") or ""
+                        deal_suffix = f" | 成交机会: {deal_lbl}({res.get('deal_score', 0)})" if deal_lbl else ""
                         await _emit(
-                            f"🤖 [AI打标 {idx}/{len(notes)}] {nid} 《{title_preview}》 => {mkt_lbl} | 真实用户声音: {voice_lbl} | 保险类型: {ins_type_lbl} | 耗时 {round(time.time() - t_item, 2)}s ({res['ai_tag_reason']})",
+                            f"🤖 [AI打标 {idx}/{len(notes)}] {nid} 《{title_preview}》 => {mkt_lbl} | 真实用户声音: {voice_lbl} | 保险类型: {ins_type_lbl}{deal_suffix} | 耗时 {round(time.time() - t_item, 2)}s ({res['ai_tag_reason']})",
                             "info",
                         )
                     except Exception as exc:

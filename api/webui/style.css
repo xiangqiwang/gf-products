@@ -1043,13 +1043,139 @@ input[type="checkbox"].ai-switch-control.switch-fallback:checked::before {
     word-break: break-all;
 }
 
-/* ========== Settings layout: more breathing room ========== */
+/* ========== Monitor settings: compact, independent field rows ========== */
 .monitor-settings-card {
-    padding: 1.75rem 2rem;
+    padding: 1.25rem 1.5rem;
+}
+
+.monitor-primary-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr);
+    align-items: start;
+    gap: 16px;
+}
+
+.monitor-primary-grid .form-group,
+.monitor-dispatch-group {
+    min-width: 0;
+    margin-bottom: 0;
+}
+
+.monitor-dispatch-group {
+    margin-top: 16px;
+}
+
+.dispatch-controls {
+    display: grid;
+    grid-template-columns: minmax(235px, 0.8fr) minmax(0, 2fr);
+    align-items: start;
+    gap: 12px;
+}
+
+.dispatch-controls .mode-selector {
+    grid-template-columns: 1fr;
+    gap: 8px;
+}
+
+.dispatch-controls .mode-option {
+    min-width: 0;
+    padding: 10px 12px;
+}
+
+.dispatch-controls .mode-panel {
+    margin-top: 0;
+    padding: 12px;
+    min-width: 0;
+}
+
+.dispatch-controls .mode-count-panel {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 12px 16px;
+}
+
+.count-field {
+    flex: 1 1 180px;
+    gap: 6px;
+    color: var(--text-secondary);
+}
+
+.count-field label {
+    flex-basis: 100%;
+    margin: 0;
+    color: #166534;
+    font-size: 0.82rem;
+    font-weight: 700;
+}
+
+.count-field input[type="number"] {
+    width: 62px;
+    padding: 5px 6px;
+}
+
+.count-field small {
+    flex-basis: 100%;
+    font-size: 0.75rem;
+    line-height: 1.4;
+}
+
+.dispatch-controls .schedule-preview {
+    grid-column: 1 / -1;
+    margin-top: 0;
+    padding: 8px 10px;
+}
+
+.fallback-models-panel {
+    flex: 0 0 100%;
+    min-width: 0;
+    padding: 12px;
+    background: #f0fdfa;
+    border: 1px solid #99f6e4;
+    border-radius: 8px;
+}
+
+.fallback-models-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+    gap: 8px;
+}
+
+.form-group .fallback-model-option {
+    display: flex;
+    align-items: start;
+    gap: 8px;
+    margin: 0;
+    padding: 8px 10px;
+    border: 1px solid #ccfbf1;
+    border-radius: 6px;
+    background: #fff;
+    color: #334155;
+    font-size: 0.8rem;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+}
+
+.fallback-model-option input[type="checkbox"] {
+    flex: 0 0 16px;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    margin: 1px 0 0;
+    accent-color: #0d9488;
+}
+
+.fallback-model-option:has(input:checked) {
+    border-color: #0d9488;
+    background: #ccfbf1;
+}
+
+.fallback-models-status {
+    color: var(--text-secondary);
+    font-size: 0.8rem;
 }
 
 .settings-section {
-    padding: 1.5rem 0;
+    padding: 1rem 0;
     border-bottom: 1px solid var(--border-color);
 }
 
@@ -1066,7 +1192,8 @@ input[type="checkbox"].ai-switch-control.switch-fallback:checked::before {
     display: flex;
     align-items: center;
     gap: 0.65rem;
-    margin-bottom: 1.25rem;
+    margin-bottom: 0.85rem;
+    flex-wrap: wrap;
     font-size: 0.98rem;
     font-weight: 700;
     color: var(--text-primary);
@@ -1211,13 +1338,22 @@ input[type="checkbox"].ai-switch-control.switch-fallback:checked::before {
         padding: 1.5rem;
     }
 
-    .mode-selector {
+    .dispatch-controls {
         grid-template-columns: 1fr;
     }
 
-    .settings-section-title {
-        align-items: flex-start;
-        flex-direction: column;
-        gap: 0.35rem;
+    .dispatch-controls .mode-selector {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 700px) {
+    .monitor-primary-grid,
+    .dispatch-controls .mode-selector {
+        grid-template-columns: 1fr;
+    }
+
+    .settings-section-title .section-hint {
+        flex-basis: 100%;
     }
 }

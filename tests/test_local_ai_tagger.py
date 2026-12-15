@@ -854,13 +854,16 @@ async def test_insurance_sales_creator_cache_and_equivalence(tmp_path):
     )
     wb = openpyxl.load_workbook(xlsx_path)
     ws = wb.active
-    assert ws.max_column == 29
-    headers = [ws.cell(row=1, column=c).value for c in range(1, 30)]
+    assert ws.max_column == 32
+    headers = [ws.cell(row=1, column=c).value for c in range(1, ws.max_column + 1)]
     assert "博主是否保险销售" in headers
     assert "保险销售判定依据" in headers
     assert "真实客户发声时间" in headers
     assert "真实客户评论内容" in headers
     assert "保险类型" in headers
+    assert "成交机会评分" in headers
+    assert "成交机会标签" in headers
+    assert "成交机会打分原因" in headers
     assert ws.cell(row=2, column=25).value == "否"
     assert ws.cell(row=3, column=25).value == "是"
     assert ws.cell(row=3, column=23).value == "是（评论区）"

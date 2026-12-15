@@ -51,6 +51,119 @@ def test_default_dispatch_mode_is_count_by_real_voice_quantity():
     assert '<input type="radio" id="monitor_email_mode_interval" name="email_dispatch_mode" value="interval">' in html_txt
 
 
+def test_monitor_compact_layout_and_fallback_models_visible_by_default():
+    """Short fields must not bottom-align with dispatch controls; fallbacks start expanded."""
+    from html.parser import HTMLParser
+
+    class FormParser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.divs = []
+            self.parents = {}
+            self.attrs_by_id = {}
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if attrs.get("id"):
+                self.attrs_by_id[attrs["id"]] = attrs
+                self.parents[attrs["id"]] = list(self.divs)
+            if tag == "div":
+                self.divs.append(attrs)
+
+        def handle_endtag(self, tag):
+            if tag == "div" and self.divs:
+                self.divs.pop()
+
+    html = client.get("/").text
+    parser = FormParser()
+    parser.feed(html)
+    for field in ("monitor_keywords", "monitor_interval"):
+        assert any("monitor-primary-grid" in p.get("class", "") for p in parser.parents[field])
+    assert not any("monitor-primary-grid" in p.get("class", "")
+                   for p in parser.parents["monitor-email-mode-selector"])
+    assert "display: none" not in parser.attrs_by_id["monitor-email-count-panel"].get("style", "")
+    assert "display: none" in parser.attrs_by_id["monitor-email-interval-panel"].get("style", "")
+    assert "display: none" not in parser.attrs_by_id["monitor_fallback_models_box"].get("style", "")
+    toggle = parser.attrs_by_id["btn-toggle-fallback-models"]
+    assert toggle["aria-expanded"] == "true"
+    assert toggle["aria-controls"] == "monitor_fallback_models_box"
+    assert "收起备选模型" in html
+    assert "调用 1 次 Ollama 判真" not in html
+
+    css = client.get("/static/style.css").text
+    assert ".monitor-primary-grid" in css
+    assert ".dispatch-controls" in css
+    assert ".fallback-models-panel" in css
+    js = client.get("/static/app.js").text
+    assert "btnToggleFallback.setAttribute('aria-expanded', String(show))" in js
+    assert "fallback-model-option" in js
+
+
+def test_monitor_email_and_excel_show_deal_opportunity_max():
+    """高成交线索在邮件里打 MAX 标，Excel 附件带评分和打分原因。"""
+    import time
+    import openpyxl
+    from tools.email_sender import render_monitor_new_notes_html
+    from tools.excel_exporter import build_notes_excel
+
+    note = {
+        "note_id": "deal_max_1",
+        "platform_type": "xhs",
+        "user_id": "u_deal",
+        "nickname": "准备给妈妈投保",
+        "title": "32岁女生急求推荐百万医疗险，在线等",
+        "desc": "妈妈56岁有高血压，预算每年5000元，求链接，想尽快给父母买一份",
+        "comments": "1. [12-15 10:00 | IP:江苏]  Amy: 我也想买，多少钱一年？",
+        "ip_location": "江苏",
+        "time": int(time.time() * 1000) - 3600_000,
+        "comment_count": "8",
+        "quality_tag": "real_user",
+        "has_real_user_voice": 1,
+        "real_user_voice_location": "帖子和评论区",
+        "real_user_voice_comments": json.dumps([{
+            "username": "Amy", "ip_location": "江苏", "time": "12-15 10:00",
+            "content": "我也想买，多少钱一年？",
+        }], ensure_ascii=False),
+        "creator_is_insurance_sales": 0,
+        "ai_is_marketing": 0,
+        "insurance_type": "医疗险",
+        "affluence_score": 80,
+        "affluence_reason": "家庭年收入稳定，预算充足",
+        "deal_score": 86,
+        "deal_level": "max",
+        "deal_label": "成交机会 MAX",
+        "deal_reason": "明确购买意向: 求链接；IP地域明确: 江苏；险种明确: 医疗险",
+        "note_url": "https://www.xiaohongshu.com/explore/deal_max_1",
+    }
+
+    html = render_monitor_new_notes_html(
+        keyword="医疗险", platform_name="小红书", new_notes=[note],
+        check_time="2026-12-15 20:00", show_ai_voice_col=True,
+    )
+    assert "🔥 成交机会 MAX" in html
+    assert "成交打分依据：" in html
+    assert "明确购买意向" in html
+
+    out = Path("/tmp/gf_deal_opportunity_test.xlsx")
+    build_notes_excel(
+        [note], out, db_path=None,
+        update_export_history=False, include_ai_cols=True,
+    )
+    wb = openpyxl.load_workbook(str(out))
+    ws = wb.active
+    headers = [c.value for c in ws[1]]
+    assert "成交机会评分" in headers
+    assert "成交机会标签" in headers
+    assert "成交机会打分原因" in headers
+    score_col = headers.index("成交机会评分") + 1
+    label_col = headers.index("成交机会标签") + 1
+    reason_col = headers.index("成交机会打分原因") + 1
+    assert ws.cell(row=2, column=score_col).value >= 70
+    assert "MAX" in str(ws.cell(row=2, column=label_col).value)
+    assert "明确购买意向" in str(ws.cell(row=2, column=reason_col).value)
+    out.unlink(missing_ok=True)
+
+
 def test_api_monitor_start_accepts_count_dispatch_mode_and_ui_elements():
     """WebUI exposes M/N/max-wait controls and /api/monitor/start accepts count dispatch settings."""
     res_html = client.get("/")

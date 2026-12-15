@@ -1048,6 +1048,7 @@ def render_monitor_new_notes_html(
         resolve_note_all_comments_list,
         resolve_note_voice_comments_list,
         resolve_note_voice_times_display,
+        score_deal_opportunity,
     )
 
     db_path_obj = Path(db_path) if db_path else None
@@ -1151,6 +1152,32 @@ def render_monitor_new_notes_html(
             _lookup_comment_affluence_map(db_path_obj, str(n.get("note_id") or ""))
             if (voice_comm_list or "评论" in str(voice_loc)) else {}
         )
+        deal = score_deal_opportunity(n, db_path=db_path_obj)
+        deal_score = int(deal.get("score") or 0)
+        is_lead_for_badge = (
+            ins_flag_num != 1
+            and (has_voice == 1 or quality_tag == "real_user")
+        )
+        deal_badge = ""
+        deal_reason_row = ""
+        if is_lead_for_badge and deal_score > 0:
+            if deal.get("level") == "max":
+                deal_badge = (
+                    '<span style="display:inline-block;background:linear-gradient(135deg,#dc2626,#f97316);'
+                    'color:#fff;border:1px solid #b91c1c;border-radius:4px;padding:1px 6px;font-size:10px;'
+                    'font-weight:800;line-height:16px;margin-left:6px;white-space:nowrap;">'
+                    '🔥 成交机会 MAX</span>'
+                )
+            else:
+                deal_badge = (
+                    '<span style="display:inline-block;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;'
+                    f'border-radius:4px;padding:1px 6px;font-size:10px;font-weight:700;line-height:16px;'
+                    f'margin-left:6px;white-space:nowrap;">成交机会 {deal_score}</span>'
+                )
+            deal_reason_row = (
+                '<div style="margin-top:4px;font-size:10.5px;color:#9aa3af;line-height:1.6;">'
+                f'成交打分依据：{html.escape(deal.get("reason") or "")}</div>'
+            )
         ins_type_val = (
             format_insurance_type_label(n.get("insurance_type"), has_voice)
             if use_insurance_type_col else ""
@@ -1297,13 +1324,14 @@ def render_monitor_new_notes_html(
 
         notes_cards += f"""
         <div style="background:#ffffff;border:1px solid #e8ebf0;border-radius:12px;padding:16px 15px;margin-bottom:12px;">
-            <a href="{url}" target="_blank" style="display:block;font-size:17px;font-weight:800;color:{C_TEXT_NORMAL};text-decoration:none;line-height:1.42;">{lead_bar}{idx}. {title}</a>
+            <a href="{url}" target="_blank" style="display:block;font-size:17px;font-weight:800;color:{C_TEXT_NORMAL};text-decoration:none;line-height:1.42;">{lead_bar}{idx}. {title}{deal_badge}</a>
             <div style="margin-top:10px;font-size:11.5px;color:#9aa3af;line-height:1.7;">
                 {_role_pill("博主", "author")}<strong style="color:#111827;">{author}</strong> · {ip_loc} · {post_time_html}
                 <div style="margin-top:2px;">{stats_html}</div>
             </div>
             <div style="margin-top:10px;padding-top:9px;border-top:1px solid #f1f3f6;font-size:11.5px;color:#9aa3af;line-height:1.9;">
                 线索位置：{loc_text} · 相关险种：{ins_type_text} · 经济条件推测：{grade_badge}
+                {deal_reason_row}
                 {reason_row}
             </div>
             {sales_warn}

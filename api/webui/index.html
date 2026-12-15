@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>XQEyes UGC商机嗅探</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css?v=20261215_v1">
+    <link rel="stylesheet" href="/static/style.css?v=20261215_v2">
 </head>
 <body>
     <div class="app-container">
@@ -645,13 +645,13 @@
                                 <span>巡检与发信策略</span>
                                 <span class="section-hint">默认按真实信息数量发信，定时任务只在兜底窗口触发</span>
                             </div>
-                        <!-- Primary Monitor Row: Keywords & Interval -->
-                        <div class="inline-form">
-                            <div class="form-group" style="flex: 2;">
+                        <!-- Keep short fields separate from the taller dispatch controls. -->
+                        <div class="monitor-primary-grid">
+                            <div class="form-group">
                                 <label for="monitor_keywords">监控关键词 (英文逗号 , 分隔多词；每词独立查询、分别计数)</label>
                                 <input type="text" id="monitor_keywords" placeholder="例如：意外险,健康险,医疗险,宠物险,想买保险,求推荐保险,无锡车险" value="意外险,健康险,医疗险,宠物险,想买保险,求推荐保险,无锡车险">
                             </div>
-                            <div class="form-group" style="flex: 1;">
+                            <div class="form-group">
                                 <label for="monitor_interval">爬虫抓取节奏 (保护账号)</label>
                                 <select id="monitor_interval">
                                     <option value="480">🛡️ 每 8 小时 / 8h (极低频挂机)</option>
@@ -664,9 +664,10 @@
                                     <option value="5">⚡ 每 5 分钟 (高频敏感)</option>
                                 </select>
                             </div>
-                            <div class="form-group" style="flex: 1.5; min-width: 310px;">
-                                <label for="monitor_email_first_delay">发信触发策略 (独立于爬虫 · 支持定时 / 定量两种模式)</label>
-                                <div style="display: flex; flex-direction: column; gap: 8px;">
+                        </div>
+                            <div class="form-group monitor-dispatch-group">
+                                <label>发信触发策略 <span class="section-hint">独立于爬虫 · 支持定时 / 定量</span></label>
+                                <div class="dispatch-controls">
                                     <div id="monitor-email-mode-selector" class="mode-selector">
                                         <label class="mode-option mode-option-count active" for="monitor_email_mode_count">
                                             <input type="radio" id="monitor_email_mode_count" name="email_dispatch_mode" value="count" checked>
@@ -677,7 +678,7 @@
                                             <span>⏱️ 按时间周期发信</span>
                                         </label>
                                     </div>
-                                    <div id="monitor-email-interval-panel" class="mode-panel">
+                                    <div id="monitor-email-interval-panel" class="mode-panel" style="display: none;">
                                         <div class="mode-row">
                                             <span class="field-label">第一次</span>
                                             <input type="number" id="monitor_email_first_delay" name="email_first_delay_minutes"
@@ -717,27 +718,27 @@
                                             </select>
                                         </div>
                                     </div>
-                                    <div id="monitor-email-count-panel" class="mode-panel mode-count-panel" style="display: none;">
-                                        <div class="mode-row">
-                                            <span style="font-size: 0.84rem; color: #166534; font-weight: 600;">每爬满 M =</span>
+                                    <div id="monitor-email-count-panel" class="mode-panel mode-count-panel">
+                                        <div class="mode-row count-field">
+                                            <label for="monitor_ai_eval_batch_size">判真批量 M</label>
                                             <input type="number" id="monitor_ai_eval_batch_size" name="ai_eval_batch_size"
-                                                   value="5" min="1" max="200"
-                                                   style="width: 66px; padding: 5px 6px; text-align: center; font-weight: 700;">
-                                            <span style="font-size: 0.84rem; color: #334155;">条新帖，调用 1 次 Ollama 判真</span>
+                                                   value="5" min="1" max="200">
+                                            <span>条新帖</span>
+                                            <small>每满 M 条触发一批模型判真</small>
                                         </div>
-                                        <div class="mode-row">
-                                            <span style="font-size: 0.84rem; color: #166534; font-weight: 600;">累计识别 N =</span>
+                                        <div class="mode-row count-field">
+                                            <label for="monitor_email_real_voice_threshold">发信阈值 N</label>
                                             <input type="number" id="monitor_email_real_voice_threshold" name="email_real_voice_threshold"
-                                                   value="3" min="1" max="100"
-                                                   style="width: 66px; padding: 5px 6px; text-align: center; font-weight: 700;">
-                                            <span style="font-size: 0.84rem; color: #334155;">条真实信息，立刻触发发信</span>
+                                                   value="3" min="1" max="100">
+                                            <span>条真实信息</span>
+                                            <small>累计 N 条真实信息立即发信</small>
                                         </div>
-                                        <div class="mode-row">
-                                            <span style="font-size: 0.84rem; color: #166534; font-weight: 600;">最长等待</span>
+                                        <div class="mode-row count-field">
+                                            <label for="monitor_email_max_wait_minutes">最长等待</label>
                                             <input type="number" id="monitor_email_max_wait_minutes" name="email_max_wait_minutes"
-                                                   value="10" min="1" max="10080"
-                                                   style="width: 66px; padding: 5px 6px; text-align: center; font-weight: 700;">
-                                            <span style="font-size: 0.84rem; color: #334155;">分钟（超时未满 N 条也兜底发信）</span>
+                                                   value="10" min="1" max="10080">
+                                            <span>分钟</span>
+                                            <small>未满 N 条时由超时兜底发信</small>
                                         </div>
                                     </div>
                                     <div id="monitor-email-schedule-preview" class="schedule-preview">
@@ -745,7 +746,6 @@
                                     </div>
                                 </div>
                             </div>
-                        </div>
                         </div>
 
                         <div class="settings-section">
@@ -942,16 +942,17 @@
                                         🔄 刷新列表
                                     </button>
                                     <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-toggle-fallback-models"
+                                            aria-expanded="true" aria-controls="monitor_fallback_models_box"
                                             style="font-size: 0.78rem; padding: 4px 8px; color: #0f766e; border-color: #99f6e4;">
-                                        🔀 备用模型 <span id="fallback-count" style="color:#64748b;">(0)</span>
+                                        <span id="fallback-toggle-label">收起备选模型</span> <span id="fallback-count" style="color:#64748b;">(0)</span>
                                     </button>
                                 </div>
                                 <!-- 备用模型多选：勾选顺序即失败切换顺序 -->
-                                <div id="monitor_fallback_models_box" style="display: none; margin-top: 8px; padding: 10px 12px; background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 8px;">
+                                <div id="monitor_fallback_models_box" class="fallback-models-panel">
                                     <div style="font-size: 0.8rem; color: #0f766e; margin-bottom: 6px;">
                                         勾选备用模型：首选模型调用失败时，按顺序自动切换（不选则仅用首选模型）
                                     </div>
-                                    <div id="monitor_fallback_models_list" style="display: flex; flex-wrap: wrap; gap: 6px 14px;"></div>
+                                    <div id="monitor_fallback_models_list" class="fallback-models-list" aria-live="polite"><span class="fallback-models-status">正在加载备选模型…</span></div>
                                 </div>
                             </div>
                             <div id="monitor-ai-tag-help" style="font-size: 0.82rem; color: #0369a1; margin-top: 10px; line-height: 1.55;">
@@ -1232,7 +1233,7 @@
         </div>
     </div>
 
-    <script src="/static/app.js?v=20261206_v4"></script>
+    <script src="/static/app.js?v=20261215_v2"></script>
     <script>
         // Use a robust observer to force and LOCK the one-year range
         (function() {

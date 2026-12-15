@@ -52,6 +52,7 @@ from tools.local_ai_tagger import (
     infer_batch_theme,
     is_real_user_voice_note,
     resolve_ai_provider,
+    score_deal_opportunity,
     sort_notes_by_real_user_voice,
     tag_notes_batch_serially,
 )
@@ -888,7 +889,7 @@ class MonitorService:
         raw_ai_mkt = getattr(n, "ai_is_marketing", -1)
         raw_real_voice = getattr(n, "has_real_user_voice", -1)
         raw_ins_sales = getattr(n, "creator_is_insurance_sales", -1)
-        return {
+        normalized: Dict[str, Any] = {
             "id": getattr(n, "id", 0),
             "platform_type": "xhs",
             "note_id": n.note_id,
@@ -927,6 +928,15 @@ class MonitorService:
             "affluence_reason": getattr(n, "affluence_reason", "") or "",
             "note_url": getattr(n, "note_url", "") or f"https://www.xiaohongshu.com/explore/{n.note_id}",
         }
+        deal = score_deal_opportunity(normalized)
+        normalized.update({
+            "deal_score": deal["score"],
+            "deal_level": deal["level"],
+            "deal_label": deal["label"],
+            "deal_reason": deal["reason"],
+            "deal_signals": deal["signals"],
+        })
+        return normalized
 
     def _merge_recent_notes(self, new_notes: List[Dict[str, Any]], limit: int = 50) -> None:
         """Merge newly dispatched notes into recent_notes, deduplicate, and keep real-voice-first recency sort."""

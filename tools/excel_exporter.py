@@ -105,6 +105,7 @@ def build_notes_excel(
         format_voice_comments_plain_text,
         resolve_note_voice_comments_list,
         resolve_note_voice_times_display,
+        score_deal_opportunity,
     )
 
     if include_insurance_cols is None:
@@ -154,6 +155,17 @@ def build_notes_excel(
     else:
         use_affluence_col = bool(include_affluence_col)
 
+    deal_results = [
+        score_deal_opportunity(item or {}, db_path=db_path)
+        for item in (items or [])
+    ]
+    # 只给监控链路（笔记字典带 deal_* 字段）追加成交机会列，保持普通数据导出列结构不变
+    use_deal_cols = include_ai_cols and any(
+        bool((item or {}).get("deal_label"))
+        or int((item or {}).get("deal_score", 0) or 0) > 0
+        for item in (items or [])
+    )
+
     file_path.parent.mkdir(parents=True, exist_ok=True)
 
     conn: Optional[sqlite3.Connection] = None
@@ -187,6 +199,8 @@ def build_notes_excel(
             headers.append("保险类型")
         if use_affluence_col:
             headers.extend(["消费潜力", "消费潜力判断依据"])
+        if use_deal_cols:
+            headers.extend(["成交机会评分", "成交机会标签", "成交机会打分原因"])
 
         font_header = Font(name="Microsoft YaHei", size=11, bold=True, color="FFFFFF")
         fill_header = PatternFill(start_color="2B579A", end_color="2B579A", fill_type="solid")
@@ -228,6 +242,11 @@ def build_notes_excel(
             next_col_idx += 1
         if use_affluence_col:
             center_cols.add(next_col_idx)
+            next_col_idx += 2
+        if use_deal_cols:
+            center_cols.add(next_col_idx)
+            center_cols.add(next_col_idx + 1)
+            next_col_idx += 3
         platform_labels = {
             "xhs": "小红书", "dy": "抖音", "ks": "快手",
             "bili": "B站", "wb": "微博", "tieba": "贴吧", "zhihu": "知乎",
@@ -307,6 +326,13 @@ def build_notes_excel(
                     aff_score = -1
                 row_data.append(aff_score if aff_score >= 0 else "-")
                 row_data.append(item.get("affluence_reason") or "-")
+            if use_deal_cols:
+                deal = deal_results[idx - 1] or {}
+                row_data.extend([
+                    deal.get("score", 0) or 0,
+                    deal.get("label") or "-",
+                    deal.get("reason") or "-",
+                ])
 
             try:
                 _ins_flag = int(item.get("creator_is_insurance_sales", -1))
@@ -371,6 +397,9 @@ def build_notes_excel(
             "保险类型": 16,
             "消费潜力": 12,
             "消费潜力判断依据": 40,
+            "成交机会评分": 16,
+            "成交机会标签": 18,
+            "成交机会打分原因": 58,
         }
         for col_idx, header in enumerate(headers, 1):
             col_letter = get_column_letter(col_idx)
