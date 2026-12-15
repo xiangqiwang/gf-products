@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>XQEyes UGC商机嗅探</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css?v=20261206_v4">
+    <link rel="stylesheet" href="/static/style.css?v=20261215_v1">
 </head>
 <body>
     <div class="app-container">
@@ -615,8 +615,8 @@
                     <p>7×24小时无人值守监测小红书最新动态，一旦发现新帖即刻通过 126 邮箱发送速报；登录态失效自动告警。</p>
                 </header>
 
-                <div class="card form-card" style="margin-bottom: 20px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 10px; flex-wrap: wrap;">
+                <div class="card form-card monitor-settings-card" style="margin-bottom: 20px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; gap: 12px; flex-wrap: wrap;">
                         <h3 style="margin: 0; font-size: 1.1rem; color: #1e293b;">⚙️ 监控巡检规则与 126 邮箱配置</h3>
                         <div style="display: flex; align-items: center; gap: 10px;">
                             <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-monitor-check-env" style="font-size: 0.84rem; padding: 4px 12px;">
@@ -639,6 +639,12 @@
                     </div>
 
                     <form id="monitor-form">
+                        <div class="settings-section">
+                            <div class="settings-section-title">
+                                <span class="section-index">1</span>
+                                <span>巡检与发信策略</span>
+                                <span class="section-hint">默认按真实信息数量发信，定时任务只在兜底窗口触发</span>
+                            </div>
                         <!-- Primary Monitor Row: Keywords & Interval -->
                         <div class="inline-form">
                             <div class="form-group" style="flex: 2;">
@@ -661,19 +667,19 @@
                             <div class="form-group" style="flex: 1.5; min-width: 310px;">
                                 <label for="monitor_email_first_delay">发信触发策略 (独立于爬虫 · 支持定时 / 定量两种模式)</label>
                                 <div style="display: flex; flex-direction: column; gap: 8px;">
-                                    <div id="monitor-email-mode-selector" style="display: flex; gap: 8px; flex-wrap: wrap;">
-                                        <label style="display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 6px; cursor: pointer; font-size: 0.84rem; font-weight: 600; background: #f8fafc; margin: 0;">
-                                            <input type="radio" id="monitor_email_mode_interval" name="email_dispatch_mode" value="interval" checked>
+                                    <div id="monitor-email-mode-selector" class="mode-selector">
+                                        <label class="mode-option mode-option-count active" for="monitor_email_mode_count">
+                                            <input type="radio" id="monitor_email_mode_count" name="email_dispatch_mode" value="count" checked>
+                                            <span>🎯 按真实信息数量发信 (M/N)</span>
+                                        </label>
+                                        <label class="mode-option mode-option-interval" for="monitor_email_mode_interval">
+                                            <input type="radio" id="monitor_email_mode_interval" name="email_dispatch_mode" value="interval">
                                             <span>⏱️ 按时间周期发信</span>
                                         </label>
-                                        <label style="display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid #86efac; border-radius: 6px; cursor: pointer; font-size: 0.84rem; font-weight: 600; background: #f0fdf4; color: #166534; margin: 0;">
-                                            <input type="radio" id="monitor_email_mode_count" name="email_dispatch_mode" value="count">
-                                            <span>🎯 按真实信息条数发信 (M/N)</span>
-                                        </label>
                                     </div>
-                                    <div id="monitor-email-interval-panel" style="display: flex; flex-direction: column; gap: 6px;">
-                                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                                            <span style="font-size: 0.84rem; color: #334155; font-weight: 600; min-width: 44px;">第一次</span>
+                                    <div id="monitor-email-interval-panel" class="mode-panel">
+                                        <div class="mode-row">
+                                            <span class="field-label">第一次</span>
                                             <input type="number" id="monitor_email_first_delay" name="email_first_delay_minutes"
                                                    value="10" min="1" max="10080"
                                                    style="width: 72px; padding: 6px 8px; text-align: center; font-weight: 600;">
@@ -691,8 +697,8 @@
                                                 <option value="custom">✏️ 自定义</option>
                                             </select>
                                         </div>
-                                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                                            <span style="font-size: 0.84rem; color: #334155; font-weight: 600; min-width: 44px;">之后每</span>
+                                        <div class="mode-row">
+                                            <span class="field-label">之后每</span>
                                             <input type="number" id="monitor_email_interval_input" name="email_interval_minutes"
                                                    value="60" min="1" max="10080"
                                                    style="width: 72px; padding: 6px 8px; text-align: center; font-weight: 600;">
@@ -711,22 +717,22 @@
                                             </select>
                                         </div>
                                     </div>
-                                    <div id="monitor-email-count-panel" style="display: none; flex-direction: column; gap: 6px; padding: 8px 10px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px;">
-                                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                    <div id="monitor-email-count-panel" class="mode-panel mode-count-panel" style="display: none;">
+                                        <div class="mode-row">
                                             <span style="font-size: 0.84rem; color: #166534; font-weight: 600;">每爬满 M =</span>
                                             <input type="number" id="monitor_ai_eval_batch_size" name="ai_eval_batch_size"
                                                    value="5" min="1" max="200"
                                                    style="width: 66px; padding: 5px 6px; text-align: center; font-weight: 700;">
                                             <span style="font-size: 0.84rem; color: #334155;">条新帖，调用 1 次 Ollama 判真</span>
                                         </div>
-                                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                        <div class="mode-row">
                                             <span style="font-size: 0.84rem; color: #166534; font-weight: 600;">累计识别 N =</span>
                                             <input type="number" id="monitor_email_real_voice_threshold" name="email_real_voice_threshold"
                                                    value="3" min="1" max="100"
                                                    style="width: 66px; padding: 5px 6px; text-align: center; font-weight: 700;">
                                             <span style="font-size: 0.84rem; color: #334155;">条真实信息，立刻触发发信</span>
                                         </div>
-                                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                        <div class="mode-row">
                                             <span style="font-size: 0.84rem; color: #166534; font-weight: 600;">最长等待</span>
                                             <input type="number" id="monitor_email_max_wait_minutes" name="email_max_wait_minutes"
                                                    value="10" min="1" max="10080"
@@ -734,13 +740,20 @@
                                             <span style="font-size: 0.84rem; color: #334155;">分钟（超时未满 N 条也兜底发信）</span>
                                         </div>
                                     </div>
-                                    <div id="monitor-email-schedule-preview" style="font-size: 0.76rem; color: #0369a1; line-height: 1.35;">
-                                        ⏳ 策略：启动 10 分钟后首次检查发信，之后每 1 小时(60分钟) 检查一次
+                                    <div id="monitor-email-schedule-preview" class="schedule-preview">
+                                        🎯 策略：每 5 条新帖触发 AI 判真，累计 3 条真实信息立刻发信；最长等待 10 分钟兜底
                                     </div>
                                 </div>
                             </div>
                         </div>
+                        </div>
 
+                        <div class="settings-section">
+                            <div class="settings-section-title">
+                                <span class="section-index">2</span>
+                                <span>采集范围与评论抓取</span>
+                                <span class="section-hint">控制每个关键词的抓取上限、时间窗口与评论深度</span>
+                            </div>
                         <!-- Capacity & Date Range Row -->
                         <div class="inline-form" style="margin-top: 12px;">
                             <div class="form-group" style="flex: 1;">
@@ -784,6 +797,7 @@
                                 </label>
                             </div>
                             <div id="monitor-load-warning" style="display: none; margin-top: 8px; padding: 10px 12px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; font-size: 0.82rem; color: #92400e; line-height: 1.5;"></div>
+                        </div>
                         </div>
 
                         <!-- Data Clean & Anti-Marketing Rule Engine (Migrated from Collection Center) -->

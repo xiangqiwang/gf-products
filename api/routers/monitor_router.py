@@ -40,7 +40,7 @@ class MonitorStartRequest(BaseModel):
     title: Optional[str] = "小红书实时监控"
     keywords: Optional[str] = DEFAULT_MONITOR_KEYWORDS
     interval_minutes: Optional[int] = 60
-    email_dispatch_mode: Optional[str] = "interval"
+    email_dispatch_mode: Optional[str] = "count"
     email_first_delay_minutes: Optional[int] = 10
     email_interval_minutes: Optional[int] = 60
     ai_eval_batch_size: Optional[int] = 5

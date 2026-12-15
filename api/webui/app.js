@@ -2652,6 +2652,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const monitorEmailModeIntervalRadio = document.getElementById('monitor_email_mode_interval');
     const monitorEmailModeCountRadio = document.getElementById('monitor_email_mode_count');
+    const monitorEmailModeIntervalOption = document.querySelector('label[for="monitor_email_mode_interval"]');
+    const monitorEmailModeCountOption = document.querySelector('label[for="monitor_email_mode_count"]');
     const monitorEmailIntervalPanel = document.getElementById('monitor-email-interval-panel');
     const monitorEmailCountPanel = document.getElementById('monitor-email-count-panel');
     const monitorAiEvalBatchInput = document.getElementById('monitor_ai_eval_batch_size');
@@ -2686,7 +2688,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function getSelectedEmailDispatchMode() {
-        return (monitorEmailModeCountRadio && monitorEmailModeCountRadio.checked) ? 'count' : 'interval';
+        return (monitorEmailModeIntervalRadio && monitorEmailModeIntervalRadio.checked) ? 'interval' : 'count';
     }
 
     function syncEmailDispatchModeUI() {
@@ -2696,6 +2698,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         if (monitorEmailCountPanel) {
             monitorEmailCountPanel.style.display = mode === 'count' ? 'flex' : 'none';
+        }
+        if (monitorEmailModeIntervalOption) {
+            monitorEmailModeIntervalOption.classList.toggle('active', mode === 'interval');
+        }
+        if (monitorEmailModeCountOption) {
+            monitorEmailModeCountOption.classList.toggle('active', mode === 'count');
         }
         updateEmailSchedulePreview();
     }
@@ -2707,7 +2715,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const nVal = Math.max(1, parseInt((monitorRealVoiceThresholdInput || {}).value || '3', 10) || 3);
             const maxWaitVal = Math.max(1, parseInt((monitorEmailMaxWaitInput || {}).value || '10', 10) || 10);
             monitorEmailSchedulePreview.style.color = '#15803d';
-            monitorEmailSchedulePreview.textContent = `🎯 策略：每爬满 ${mVal} 条新帖跑 1 次 Ollama，累计 ${nVal} 条真实信息立即发信；最长等待 ${formatMinutesReadable(maxWaitVal)} 兜底`;
+            monitorEmailSchedulePreview.textContent = `🎯 策略：每爬满 ${mVal} 条新帖触发 1 次模型判真，累计 ${nVal} 条真实信息立即发信；最长等待 ${formatMinutesReadable(maxWaitVal)} 兜底`;
             return;
         }
         monitorEmailSchedulePreview.style.color = '#0369a1';

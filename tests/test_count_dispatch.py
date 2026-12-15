@@ -39,6 +39,18 @@ def _reset_monitor_state():
     monitor_service.current_config = {}
 
 
+def test_default_dispatch_mode_is_count_by_real_voice_quantity():
+    """默认发信策略是按真实信息数量发信，WebUI 默认勾选 count。"""
+    from api.routers.monitor_router import MonitorStartRequest
+
+    assert MonitorStartRequest().email_dispatch_mode == "count"
+
+    html_txt = client.get("/").text
+    assert 'id="monitor_email_mode_count"' in html_txt
+    assert '<input type="radio" id="monitor_email_mode_count" name="email_dispatch_mode" value="count" checked>' in html_txt
+    assert '<input type="radio" id="monitor_email_mode_interval" name="email_dispatch_mode" value="interval">' in html_txt
+
+
 def test_api_monitor_start_accepts_count_dispatch_mode_and_ui_elements():
     """WebUI exposes M/N/max-wait controls and /api/monitor/start accepts count dispatch settings."""
     res_html = client.get("/")
