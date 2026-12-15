@@ -1774,6 +1774,7 @@ async def infer_batch_theme(
                 user_prompt,
                 BATCH_THEME_SCHEMA,
                 max_predict=32,
+                call_label="批次主题",
             )
     except Exception as exc:  # 模型不可用/超时 -> 静默回退关键词
         utils.logger.warning(f"[BatchTheme] 主题归纳失败，回退关键词: {exc}")
@@ -2801,8 +2802,13 @@ class LocalOllamaTagger:
         schema: Dict[str, Any],
         few_shot_messages: Optional[List[Dict[str, str]]] = None,
         max_predict: int = 256,
+        call_label: str = "AI调用",
     ) -> Dict[str, Any]:
-        """调用模型返回 JSON；当前模型失败时自动切到下一个候选模型重试。"""
+        """调用模型返回 JSON；当前模型失败时自动切到下一个候选模型重试。
+
+        ``call_label`` 只用于日志，标明本次逻辑调用属于主帖/评论/作者画像/批次主题，
+        便于在终端一眼看到「这次到底用了哪个模型」。
+        """
         messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
         if few_shot_messages:
             messages.extend(few_shot_messages)
@@ -2831,10 +2837,11 @@ class LocalOllamaTagger:
             try:
                 result = await self._chat_json_once(client, messages, schema, max_predict)
                 self._model_cooldown_until.pop(self.model, None)
-                if pos > 0:
-                    utils.logger.info(
-                        f"[AI打标] 备用模型接管成功: {self.model} (候选 {idx + 1}/{total})"
-                    )
+                fallback_tag = "，备用接管" if pos > 0 else ""
+                utils.logger.info(
+                    f"🎯 [AI打标] {call_label} 最终使用模型: {self.model} "
+                    f"（候选 {idx + 1}/{total}{fallback_tag}）"
+                )
                 return result
             except Exception as exc:
                 last_exc = exc
@@ -3034,6 +3041,7 @@ class LocalOllamaTagger:
                 POST_JSON_SCHEMA,
                 few_shot_messages=POST_FEW_SHOT_MESSAGES,
                 max_predict=448,
+                call_label=f"笔记 {nid or '-'} 主帖",
             )
             post_llm_ins_raw = str(post_res.get("insurance_type") or "").strip()
 
@@ -3150,6 +3158,7 @@ class LocalOllamaTagger:
                     COMM_JSON_SCHEMA,
                     few_shot_messages=COMM_FEW_SHOT_MESSAGES,
                     max_predict=512,
+                    call_label=f"笔记 {nid or '-'} 评论",
                 )
                 comm_llm_ins_raw = str(comm_res.get("insurance_type") or "").strip()
                 if "has_real_customer_inquiry" in comm_res:
@@ -3319,6 +3328,7 @@ class LocalOllamaTagger:
             prompt,
             INSURANCE_CREATOR_JSON_SCHEMA,
             few_shot_messages=INSURANCE_CREATOR_FEW_SHOTS,
+            call_label=f"作者 {(nickname or '未知').strip()} 画像",
         )
         is_sales = bool(res.get("is_insurance_sales", False))
         summary_txt = str(res.get("profile_summary") or "").strip()

@@ -2048,12 +2048,15 @@ def test_sort_real_voice_comment_missing_ts_falls_back_to_post_time():
 
 
 @pytest.mark.asyncio
-async def test_model_fallback_switches_on_failure():
-    """首选模型失败时自动切到下一个候选模型，且调用顺序正确。"""
+async def test_model_fallback_switches_on_failure(monkeypatch):
+    """首选模型失败时自动切到下一个候选模型，并记录最终真正生效的模型。"""
+    from tools import utils
     from tools.local_ai_tagger import LocalOllamaTagger
 
     schema = {"type": "object", "properties": {"intent": {"type": "string"}}, "required": ["intent"]}
     calls = []
+    infos: list[str] = []
+    monkeypatch.setattr(utils.logger, "info", lambda msg: infos.append(str(msg)))
 
     async def fake_post(url, json=None, headers=None, **kw):
         calls.append(json["model"])
@@ -2077,6 +2080,10 @@ async def test_model_fallback_switches_on_failure():
     assert result == {"intent": "明确求购"}
     assert calls == ["BAD-MODEL:1", "qwen3.5:4b"]
     assert tagger.model == "qwen3.5:4b"
+    assert any(
+        "AI调用 最终使用模型: qwen3.5:4b" in msg and "备用接管" in msg
+        for msg in infos
+    ), infos
 
 
 def test_model_candidates_route_local_and_remote():
@@ -2469,6 +2476,31 @@ def test_auto_remote_fallbacks_capped(monkeypatch):
     added = t.add_remote_fallbacks()
     assert added == 2
     assert len(t.model_names) == 3
+
+
+def test_final_used_model_is_highlighted_in_console_only(monkeypatch):
+    """最终模型只在终端高亮；日志文件/非 TTY 保持纯文本，便于检索。"""
+    import logging
+    from tools import utils as u
+
+    rec = logging.LogRecord(
+        "MediaCrawler", logging.INFO, __file__, 1,
+        "🎯 [AI打标] 笔记 abc 主帖 最终使用模型: z-ai/glm-5.3-flash（候选 1/3）", (), None,
+    )
+
+    monkeypatch.setattr(u, "_USE_COLOR", True)
+    out = u.CompactFormatter().format(rec)
+    assert "\033[1;35m最终使用模型: z-ai/glm-5.3-flash\033[0m" in out
+    assert "候选 " in out  # 其它高亮规则仍正常工作
+
+    monkeypatch.setattr(u, "_USE_COLOR", False)
+    plain = u.CompactFormatter().format(rec)
+    assert "\033" not in plain
+    assert "最终使用模型: z-ai/glm-5.3-flash" in plain
+
+    detailed = u.DetailedFormatter().format(rec)
+    assert "\033" not in detailed
+    assert "最终使用模型: z-ai/glm-5.3-flash" in detailed
 
 
 def test_failure_log_lines_are_red_in_console(monkeypatch):

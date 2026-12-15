@@ -85,7 +85,7 @@ async def test_weak_hint_injected_into_creator_prompt(monkeypatch):
     tagger = LocalOllamaTagger()
     captured = {}
 
-    async def fake_chat_json(client, system_prompt, user_prompt, schema, few_shot_messages=None, max_predict=256):
+    async def fake_chat_json(client, system_prompt, user_prompt, schema, few_shot_messages=None, max_predict=256, **kwargs):
         captured["user_prompt"] = user_prompt
         return {"is_insurance_sales": False, "profile_summary": "主页以遛娃日常为主，非保险销售"}
 

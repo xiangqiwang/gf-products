@@ -70,9 +70,10 @@ class RecordingTagger(tagger_mod.LocalOllamaTagger):
         schema: Dict[str, Any],
         few_shot_messages: Optional[List[Dict[str, str]]] = None,
         max_predict: int = 256,
+        call_label: str = "AI调用",
     ) -> Dict[str, Any]:
         res = await super()._chat_json(
-            client, system_prompt, user_prompt, schema, few_shot_messages, max_predict
+            client, system_prompt, user_prompt, schema, few_shot_messages, max_predict, call_label
         )
         nid = type(self)._current_nid
         if nid and system_prompt == tagger_mod.POST_SYSTEM_PROMPT:
