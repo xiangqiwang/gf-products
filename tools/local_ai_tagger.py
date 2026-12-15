@@ -114,6 +114,13 @@ AUTO_LOCAL_FALLBACK = _ai_setting("AI_AUTO_LOCAL_FALLBACK", "auto_local_fallback
     "no",
 )
 
+# 单次远程模型 HTTP 超时（秒）：连接 5s / 读取 30s，避免一个卡死的云端模型独占 90s。
+REMOTE_AI_TIMEOUT_SECONDS = float(os.getenv("AI_REMOTE_TIMEOUT_SECONDS", "30") or 30)
+# 模型调用失败后的冷却时间（秒）：冷却期内后续调用直接跳过该模型，不再每条笔记都重试一遍。
+MODEL_FAIL_COOLDOWN_SECONDS = float(os.getenv("AI_MODEL_FAIL_COOLDOWN_SECONDS", "180") or 180)
+# 自动追加的备用远程模型数量上限（用户在界面手动多选的备用模型不受此限制）。
+MAX_AUTO_REMOTE_FALLBACKS = int(os.getenv("AI_MAX_REMOTE_FALLBACKS", "2") or 2)
+
 # 远程固定模型（当前 NVIDIA NIM 实际可用）
 # 已移除 EOL 模型：moonshotai/kimi-k2.6（2026-11-15 下线）、z-ai/glm-5.3（2026-10-28 下线），
 # 两者调用均返回 410 Gone，留在列表里只会被误选后必定失败。
@@ -2664,6 +2671,10 @@ class LocalOllamaTagger:
         self.api_key = (api_key or DEFAULT_AI_API_KEY).strip()
         self.keep_alive = (keep_alive or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE
         self.timeout_seconds = float(timeout_seconds)
+        # 远程请求单独使用更短超时；本地 Ollama 保留 timeout_seconds（8GB 机器可能较慢）
+        self.remote_timeout_seconds = float(REMOTE_AI_TIMEOUT_SECONDS)
+        # 失败模型冷却表：{model_name: 冷却到期 monotonic 时间}
+        self._model_cooldown_until: Dict[str, float] = {}
 
         # 构造模型候选列表：models 优先，兼容单个 model；按名字各自解析后端，支持本地/远程混排
         raw: List[str] = []
@@ -2718,8 +2729,14 @@ class LocalOllamaTagger:
         return [c["name"] for c in self._candidates]
 
     def add_remote_fallbacks(self, names: Optional[List[str]] = None) -> int:
-        """把其它可用远程模型插在本地兜底之前，作为远程首选失败时的次级云端候选。"""
-        candidates = list(names) if names is not None else [p["name"] for p in REMOTE_AI_MODELS]
+        """把其它可用远程模型插在本地兜底之前，作为远程首选失败时的次级云端候选。
+
+        自动追加时最多补 MAX_AUTO_REMOTE_FALLBACKS 个，避免候选链过长（同 key 全挂时白等多轮）。
+        """
+        if names is not None:
+            candidates = list(names)
+        else:
+            candidates = [p["name"] for p in REMOTE_AI_MODELS][: max(0, MAX_AUTO_REMOTE_FALLBACKS)]
         if not candidates or not self.api_key:
             return 0
         # 若末尾已追加了本地模型，把远程候选插到本地模型之前，保证“首选远程 -> 其它远程 -> 本地兜底”
@@ -2771,6 +2788,11 @@ class LocalOllamaTagger:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
 
+    def _remote_request_timeout(self) -> httpx.Timeout:
+        """远程 API 单次请求超时：连接 5s、读取 remote_timeout_seconds，防止长挂。"""
+        read_t = max(1.0, float(self.remote_timeout_seconds or REMOTE_AI_TIMEOUT_SECONDS))
+        return httpx.Timeout(read_t, connect=min(5.0, read_t), write=min(10.0, read_t), pool=min(5.0, read_t))
+
     async def _chat_json(
         self,
         client: httpx.AsyncClient,
@@ -2787,28 +2809,49 @@ class LocalOllamaTagger:
         messages.append({"role": "user", "content": user_prompt})
 
         total = len(self._candidates)
-        # 从上次成功的模型开始尝试，减少无谓切换
-        start = self._model_index
+        now = time.monotonic()
+        # 按优先级顺序尝试，但跳过仍在冷却期内的失败模型（避免每条笔记都重试一遍挂掉的模型）
+        order = [
+            i for i in range(total)
+            if now >= self._model_cooldown_until.get(self._candidates[i]["name"], 0.0)
+        ]
+        skipped = [self._candidates[i]["name"] for i in range(total) if i not in order]
+        if skipped:
+            utils.logger.info(
+                f"[AI打标] 跳过冷却中的模型: {', '.join(skipped)}"
+            )
+        if not order:
+            # 全部模型都在冷却：清空冷却表重新尝试一轮，避免永久无模型可用
+            self._model_cooldown_until.clear()
+            order = list(range(total))
+
         last_exc: Optional[BaseException] = None
-        for step in range(total):
-            idx = (start + step) % total
+        for pos, idx in enumerate(order):
             self._activate_model(idx)
             try:
                 result = await self._chat_json_once(client, messages, schema, max_predict)
-                if step > 0:
+                self._model_cooldown_until.pop(self.model, None)
+                if pos > 0:
                     utils.logger.info(
-                        f"[AI打标] 备用模型接管成功: {self.model} (第 {step + 1} 个候选)"
+                        f"[AI打标] 备用模型接管成功: {self.model} (候选 {idx + 1}/{total})"
                     )
                 return result
             except Exception as exc:
                 last_exc = exc
+                cooldown = max(0.0, float(MODEL_FAIL_COOLDOWN_SECONDS))
+                if cooldown > 0:
+                    self._model_cooldown_until[self.model] = time.monotonic() + cooldown
+                err_detail = str(exc).strip() or f"{type(exc).__name__}(无详细信息)"
                 utils.logger.warning(
-                    f"[AI打标] 模型 {self.model} 失败: {str(exc)[:150]}；"
+                    f"[AI打标] 模型 {self.model} 失败({type(exc).__name__}): {err_detail[:150]}；"
+                    f"冷却 {int(cooldown)}s"
                 )
-                if step + 1 < total:
+                if pos + 1 < len(order):
                     utils.logger.info(
-                        f"[AI打标] 尝试下一个候选: {self._candidates[(idx + 1) % total]['name']}"
+                        f"[AI打标] 尝试下一个候选: {self._candidates[order[pos + 1]]['name']}"
                     )
+        # 全部候选都失败：恢复首选模型状态，避免 _model_index 停在最后一个失败候选上
+        self._activate_model(0)
         raise last_exc  # type: ignore[misc]
 
     async def _chat_json_once(
@@ -2901,7 +2944,12 @@ class LocalOllamaTagger:
 
         resp = None
         for attempt_payload in attempts:
-            resp = await client.post(url, json=attempt_payload, headers=self._headers())
+            resp = await client.post(
+                url,
+                json=attempt_payload,
+                headers=self._headers(),
+                timeout=self._remote_request_timeout(),
+            )
             if resp.status_code not in (400, 404, 422):
                 break
         if resp.status_code >= 400:

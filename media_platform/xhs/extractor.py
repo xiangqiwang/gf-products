@@ -23,6 +23,30 @@ from typing import Dict, Optional
 
 import humps
 
+# 小红书页面 window.__INITIAL_STATE__ 是 JS 对象字面量而非严格 JSON：
+# 可能出现 new Set([])、new Map(...)、undefined、NaN 等 JS 语法，直接 json.loads 会报
+# "Expecting value"（位置正好落在这些 token 上）。解析前先做轻量清洗。
+_JS_NEW_SET_RE = re.compile(r"new\s+Set\s*\([^()]*\)")
+_JS_NEW_MAP_RE = re.compile(r"new\s+Map\s*\([^()]*\)")
+_JS_NEW_GENERIC_RE = re.compile(r"new\s+[A-Za-z_$][\w$]*\s*\([^()]*\)")
+_JS_UNDEFINED_COLON_RE = re.compile(r":\s*undefined\b")
+_JS_UNDEFINED_AFTER_SEP_RE = re.compile(r"(?<=[:,\[])\s*undefined\b")
+_JS_UNDEFINED_BEFORE_CLOSE_RE = re.compile(r"\bundefined(?=\s*[,}\]])")
+_JS_NON_FINITE_RE = re.compile(r"-?\b(?:NaN|Infinity)\b")
+
+
+def sanitize_initial_state_json(raw: str) -> str:
+    """把 __INITIAL_STATE__ 里的 JS 字面量清洗成合法 JSON。"""
+    s = (raw or "").strip().rstrip(";")
+    s = _JS_NEW_SET_RE.sub("[]", s)
+    s = _JS_NEW_MAP_RE.sub("{}", s)
+    s = _JS_NEW_GENERIC_RE.sub("null", s)
+    s = _JS_UNDEFINED_COLON_RE.sub(": null", s)
+    s = _JS_UNDEFINED_AFTER_SEP_RE.sub(" null", s)
+    s = _JS_UNDEFINED_BEFORE_CLOSE_RE.sub("null", s)
+    s = _JS_NON_FINITE_RE.sub("null", s)
+    return s
+
 
 class XiaoHongShuExtractor:
     def __init__(self):
@@ -63,7 +87,7 @@ class XiaoHongShuExtractor:
         )
         if match is None:
             return None
-        raw = match.group(1).strip().rstrip(";").replace(":undefined", ":null")
+        raw = sanitize_initial_state_json(match.group(1))
         try:
             info = json.loads(raw, strict=False)
         except json.JSONDecodeError:

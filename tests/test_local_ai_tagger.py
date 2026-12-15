@@ -2303,3 +2303,169 @@ async def test_openai_none_reasoning_and_400_fallback(monkeypatch):
     assert sent_payloads[0]["chat_template_kwargs"] == {"enable_thinking": False}
     assert sent_payloads[0]["max_tokens"] >= 1536
     assert "chat_template_kwargs" not in sent_payloads[1]
+
+
+def test_extract_creator_info_handles_new_set_js_literal():
+    """作者主页 __INITIAL_STATE__ 含 new Set([]) 等 JS 字面量时仍能正常解析。"""
+    from media_platform.xhs.extractor import XiaoHongShuExtractor
+
+    html = (
+        '<html><script>window.__INITIAL_STATE__={"user":{"userPageData":'
+        '{"basicInfo":{"nickname":"测试作者","desc":"简介"},"interactions":[]}},'
+        '"documentPip":{"pendingNoteIds":new Set([]),"errors":{},"x":undefined}}'
+        '</script></html>'
+    )
+    res = XiaoHongShuExtractor().extract_creator_info_from_html(html)
+    assert res == {"basicInfo": {"nickname": "测试作者", "desc": "简介"}, "interactions": []}
+
+
+@pytest.mark.asyncio
+async def test_failed_model_skipped_during_cooldown(monkeypatch):
+    """模型失败后进入冷却：同批次后续调用直接跳过，不再反复重试拖慢整批。"""
+    from tools import local_ai_tagger as tagger_mod
+
+    monkeypatch.setattr(tagger_mod, "MODEL_FAIL_COOLDOWN_SECONDS", 120.0)
+    calls = []
+
+    async def fake_post(url, json=None, headers=None, **kw):
+        calls.append(json["model"])
+        resp = MagicMock()
+        if json["model"] == "BAD:1":
+            resp.status_code = 500
+            resp.text = "overloaded"
+            resp.json.return_value = {}
+        else:
+            resp.status_code = 200
+            resp.json.return_value = {"message": {"content": '{"intent": "求购"}'}}
+        return resp
+
+    t = tagger_mod.LocalOllamaTagger(models=["BAD:1", "qwen3.5:4b"])
+    client = tagger_mod.httpx.AsyncClient()
+    client.post = fake_post
+    schema = {"type": "object", "properties": {"intent": {"type": "string"}}}
+
+    r1 = await t._chat_json(client, "sys", "u", schema)
+    r2 = await t._chat_json(client, "sys", "u", schema)
+    assert r1 == r2 == {"intent": "求购"}
+    assert calls == ["BAD:1", "qwen3.5:4b", "qwen3.5:4b"]
+
+
+@pytest.mark.asyncio
+async def test_remote_request_uses_shorter_timeout(monkeypatch):
+    """远程模型单次请求使用独立短超时（默认 30s），不再沿用本地 90s。"""
+    from tools import local_ai_tagger as tagger_mod
+
+    monkeypatch.setattr(tagger_mod, "REMOTE_AI_TIMEOUT_SECONDS", 25.0)
+    seen_timeouts = []
+
+    async def fake_post(url, json=None, headers=None, **kw):
+        seen_timeouts.append(kw.get("timeout"))
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {
+            "choices": [{"finish_reason": "stop", "message": {"content": '{"ok": true}'}}]
+        }
+        return resp
+
+    t = tagger_mod.LocalOllamaTagger(models=["nvidia/nemotron-3-ultra-550b-a55b"], api_key="k")
+    client = tagger_mod.httpx.AsyncClient()
+    client.post = fake_post
+    res = await t._chat_json_openai(
+        client, [{"role": "user", "content": "hi"}], {"type": "object"}, max_predict=256
+    )
+    assert res == {"ok": True}
+    assert seen_timeouts and seen_timeouts[0].read == 25.0
+
+
+def test_auto_remote_fallbacks_capped(monkeypatch):
+    """自动追加的备用远程模型有上限，避免候选链过长。"""
+    from tools import local_ai_tagger as tagger_mod
+
+    monkeypatch.setattr(tagger_mod, "MAX_AUTO_REMOTE_FALLBACKS", 2)
+    t = tagger_mod.LocalOllamaTagger(models=["z-ai/glm-5.3-flash"], api_key="k")
+    added = t.add_remote_fallbacks()
+    assert added == 2
+    assert len(t.model_names) == 3
+
+
+def test_extract_creator_info_handles_new_set_js_literal():
+    """作者主页 __INITIAL_STATE__ 含 new Set([]) 等 JS 字面量时仍能正常解析。"""
+    from media_platform.xhs.extractor import XiaoHongShuExtractor
+
+    html = (
+        '<html><script>window.__INITIAL_STATE__={"user":{"userPageData":'
+        '{"basicInfo":{"nickname":"测试作者","desc":"简介"},"interactions":[]}},'
+        '"documentPip":{"pendingNoteIds":new Set([]),"errors":{},"x":undefined}}'
+        '</script></html>'
+    )
+    res = XiaoHongShuExtractor().extract_creator_info_from_html(html)
+    assert res == {"basicInfo": {"nickname": "测试作者", "desc": "简介"}, "interactions": []}
+
+
+@pytest.mark.asyncio
+async def test_failed_model_skipped_during_cooldown(monkeypatch):
+    """模型失败后进入冷却：同批次后续调用直接跳过，不再反复重试拖慢整批。"""
+    from tools import local_ai_tagger as tagger_mod
+
+    monkeypatch.setattr(tagger_mod, "MODEL_FAIL_COOLDOWN_SECONDS", 120.0)
+    calls = []
+
+    async def fake_post(url, json=None, headers=None, **kw):
+        calls.append(json["model"])
+        resp = MagicMock()
+        if json["model"] == "BAD:1":
+            resp.status_code = 500
+            resp.text = "overloaded"
+            resp.json.return_value = {}
+        else:
+            resp.status_code = 200
+            resp.json.return_value = {"message": {"content": '{"intent": "求购"}'}}
+        return resp
+
+    t = tagger_mod.LocalOllamaTagger(models=["BAD:1", "qwen3.5:4b"])
+    client = tagger_mod.httpx.AsyncClient()
+    client.post = fake_post
+    schema = {"type": "object", "properties": {"intent": {"type": "string"}}}
+
+    r1 = await t._chat_json(client, "sys", "u", schema)
+    r2 = await t._chat_json(client, "sys", "u", schema)
+    assert r1 == r2 == {"intent": "求购"}
+    assert calls == ["BAD:1", "qwen3.5:4b", "qwen3.5:4b"]
+
+
+@pytest.mark.asyncio
+async def test_remote_request_uses_shorter_timeout(monkeypatch):
+    """远程模型单次请求使用独立短超时（默认 30s），不再沿用本地 90s。"""
+    from tools import local_ai_tagger as tagger_mod
+
+    monkeypatch.setattr(tagger_mod, "REMOTE_AI_TIMEOUT_SECONDS", 25.0)
+    seen_timeouts = []
+
+    async def fake_post(url, json=None, headers=None, **kw):
+        seen_timeouts.append(kw.get("timeout"))
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {
+            "choices": [{"finish_reason": "stop", "message": {"content": '{"ok": true}'}}]
+        }
+        return resp
+
+    t = tagger_mod.LocalOllamaTagger(models=["nvidia/nemotron-3-ultra-550b-a55b"], api_key="k")
+    client = tagger_mod.httpx.AsyncClient()
+    client.post = fake_post
+    res = await t._chat_json_openai(
+        client, [{"role": "user", "content": "hi"}], {"type": "object"}, max_predict=256
+    )
+    assert res == {"ok": True}
+    assert seen_timeouts and seen_timeouts[0].read == 25.0
+
+
+def test_auto_remote_fallbacks_capped(monkeypatch):
+    """自动追加的备用远程模型有上限，避免候选链过长。"""
+    from tools import local_ai_tagger as tagger_mod
+
+    monkeypatch.setattr(tagger_mod, "MAX_AUTO_REMOTE_FALLBACKS", 2)
+    t = tagger_mod.LocalOllamaTagger(models=["z-ai/glm-5.3-flash"], api_key="k")
+    added = t.add_remote_fallbacks()
+    assert added == 2
+    assert len(t.model_names) == 3
