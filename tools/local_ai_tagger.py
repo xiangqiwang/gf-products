@@ -99,9 +99,9 @@ DEFAULT_AI_PROVIDER = _ai_setting("AI_PROVIDER", "provider", "").lower()
 DEFAULT_AI_BASE_URL = _ai_setting("AI_BASE_URL", "base_url", "").rstrip("/")
 DEFAULT_AI_API_KEY = _ai_setting("AI_API_KEY", "api_key", "")
 
-# 远程推理模型的思考强度。设 low 可完全关闭思维链（NVIDIA NIM 实测 reasoning_tokens=0），
-# 与本地 Ollama 的 think=false 等价，避免推理把 max_tokens 吃光导致正文为空。
-DEFAULT_AI_REASONING_EFFORT = _ai_setting("AI_REASONING_EFFORT", "reasoning_effort", "low").lower()
+# 远程推理模型的思考强度。设 none 可彻底关闭思维链（NVIDIA NIM Nemotron/Qwen4/MiniMax
+# 实测 reasoning_tokens=0、1~2s 直出），而 low 在 Nemotron 上仍会消耗 128~1536 思考 token。
+DEFAULT_AI_REASONING_EFFORT = _ai_setting("AI_REASONING_EFFORT", "reasoning_effort", "none").lower()
 
 # NVIDIA NIM 托管 API（OpenAI 兼容），远程模式下 base_url 留空时的默认地址
 NVIDIA_NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
@@ -119,10 +119,11 @@ AUTO_LOCAL_FALLBACK = _ai_setting("AI_AUTO_LOCAL_FALLBACK", "auto_local_fallback
 # 两者调用均返回 410 Gone，留在列表里只会被误选后必定失败。
 # 已验证可用；kimi-k3.1-pro 高峰期限流，故不设为默认。
 REMOTE_AI_MODELS: List[Dict[str, Any]] = [
-    {"name": "z-ai/glm-5.3-flash", "label": "glm-5.3-flash (1M · 快 · 多模态 · 推理) · 推荐", "mem_hint": "云端"},
-    {"name": "minimaxai/minimax-m3.1-flash", "label": "minimax-m3.1-flash (262K · 快 · 多模态 · 推理)", "mem_hint": "云端"},
-    {"name": "nvidia/nemotron-3-ultra-550b-a55b", "label": "nemotron-3-ultra-550b (1M · 推理)", "mem_hint": "云端"},
-    {"name": "moonshotai/kimi-k3.1-pro", "label": "kimi-k3.1-pro (多模态 · 推理 · 高峰限流)", "mem_hint": "云端"},
+    {"name": "minimaxai/minimax-m3.1-flash", "label": "minimax-m3.1-flash (262K · 极速直出 · 推荐)", "mem_hint": "云端"},
+    {"name": "nvidia/nemotron-3-ultra-550b-a55b", "label": "nemotron-3-ultra-550b (1M · 可关思考 · 高精度)", "mem_hint": "云端"},
+    {"name": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "label": "nemotron-3-nano-omni-30b (轻量 · 可关思考)", "mem_hint": "云端"},
+    {"name": "z-ai/glm-5.3-flash", "label": "glm-5.3-flash (1M · 备用)", "mem_hint": "云端"},
+    {"name": "moonshotai/kimi-k3.1-pro", "label": "kimi-k3.1-pro (多模态 · 高峰限流)", "mem_hint": "云端"},
 ]
 
 # 已下线模型 -> 后继版本。历史任务配置里存的是旧模型名时自动映射，避免重启后仍用坏配置。
@@ -209,8 +210,21 @@ SUPPORTED_AI_MODELS: List[Dict[str, Any]] = [
 ]
 
 
+def _ollama_model_sort_key(name: str) -> Tuple[int, float, int, str]:
+    """Rank installed Ollama models so higher-capability models precede tiny ones (e.g. 2b before 0.8b)."""
+    clean = str(name or "").strip().lower()
+    preset_idx = next(
+        (i for i, p in enumerate(SUPPORTED_AI_MODELS) if p["name"].lower() == clean),
+        len(SUPPORTED_AI_MODELS),
+    )
+    m = re.search(r":(\d+(?:\.\d+)?)b\b", clean)
+    param_b = float(m.group(1)) if m else 0.0
+    # 默认预设/更大参数模型排前面；0.8b 等超小模型垫后
+    return (0 if preset_idx < len(SUPPORTED_AI_MODELS) else 1, -param_b, preset_idx, clean)
+
+
 async def probe_installed_ollama_models() -> List[str]:
-    """探测本机 Ollama 已安装的模型名；未运行或为空时返回空列表。"""
+    """探测本机 Ollama 已安装的模型名（按能力降序，大/默认模型优先），未运行或为空时返回空列表。"""
     names: List[str] = []
     clean_url = DEFAULT_OLLAMA_URL.rstrip("/")
     try:
@@ -224,7 +238,7 @@ async def probe_installed_ollama_models() -> List[str]:
                         names.append(name)
     except Exception:
         pass
-    return names
+    return sorted(names, key=_ollama_model_sort_key)
 
 
 async def list_available_ai_models(
@@ -1026,12 +1040,13 @@ INSURANCE_CREATOR_SYSTEM_PROMPT = """请根据小红书博主的“昵称 + 主�
 1. 返回 is_insurance_sales=true（保险销售人员）：
    - 昵称或简介明示保险从业、经纪人、顾问、保单规划/整理、团队招募或保险机构；
    - 或近期作品列表中有多篇聚焦保险科普测评、险种对比（重疾险/医疗险/年金险/增额终身寿/学平险）、保费测算、理赔案例引流、投保方案推荐，即便昵称看似普通宝妈/生活号，本质是高频输出保险内容获客；
-   - 或作品列表数量少但高度集中：即使主页仅有 3~10 篇作品，只要这些作品全部或绝大多数（≥70%）是保险产品推荐、保险测评、投保攻略、保单方案、增员招募等内容，同样判 true。
+   - 或作品列表数量少但高度集中于**供给侧推销/科普引流**：即使主页仅有 3~10 篇作品，只要绝大多数（≥70%）是保险产品推荐、保险测评、投保攻略、保单方案、增员招募等内容，同样判 true。
 2. 返回 is_insurance_sales=false（非保险销售/普通个人用户）：
-   - 近期作品以日常生活、育儿、工作、宠物、美食旅游等非保险内容为主，仅有 0~2 篇站在消费者本人立场提问、抱怨或维权自己买的保单。
-3. 判定要点：
-   - 不要因为作品数量少、简介为空、昵称正常就判 false，关键看作品题材是否集中在保险获客上。
-   - 区分“作者本人是销售”（持续输出保险内容/产品推荐/引流）与“普通用户偶尔提到保险”（咨询、吐槽、理赔求助）。"""
+   - 近期作品以日常生活、育儿、工作、宠物、租房、闲置、美食旅游等非保险内容为主，仅含少量站在**消费者自身立场**发帖的内容；
+   - 明确属于消费者个人诉求：**提问/咨询买哪款**（如“21岁应该买哪个百万医疗险”）、**找靠谱顾问/求推荐**（如“求靠谱的保险经纪人”）、**消费者自发找拼团省钱**（如“才发现宠物险拼团，人多便宜有一起的嘛”）、**吐槽/维权理赔**，即便主页总作品只有 1~4 篇、或简介为空，只要没有销售侧测评/攻略/方案/招人内容，一律判 false。
+3. 判定要点（严禁编造或过度臆测）：
+   - 只允许引用输入中**真实出现**的标题和简介，严禁脑补未出现的“理赔案例/保单/测评”等词。
+   - 不要把普通个人简介（如“多灾多难”“打工人”）强行解读为“利用同情心引流”；“找人拼团省保费”与“卖保险拉客户”有本质区别，无产品推销/私信获客证据时判 false。"""
 
 INSURANCE_CREATOR_FEW_SHOTS: List[Dict[str, str]] = [
     {
@@ -1372,9 +1387,10 @@ def is_creator_insurance_cache_valid(
 
 # 强求购信号：命中即认为"作者可能是被误伤的真实买家"，进入人工复核池
 STRONG_BUYER_INTENT_SIGNALS: Tuple[str, ...] = (
-    "求推荐", "求介绍", "求链接", "求助", "怎么买", "如何买", "该买", "选哪",
-    "哪家好", "哪家便宜", "能不能买", "可以买吗", "想给", "给自己买", "给孩子买",
+    "求推荐", "求介绍", "求靠谱", "求链接", "求助", "找经纪人", "怎么买", "如何买", "该买", "选哪",
+    "哪家好", "哪家便宜", "能不能买", "可以买吗", "想给", "想为", "给自己买", "给孩子买",
     "给父母买", "求问", "蹲一个", "同求", "怎么选", "买哪个", "要不要买", "值不值",
+    "拼团", "一起的", "有人拼",
 )
 
 
@@ -1741,8 +1757,7 @@ async def infer_batch_theme(
         provider=provider,
         models=models,
     )
-    if AUTO_LOCAL_FALLBACK and not any(not c["is_remote"] for c in tagger._candidates):
-        tagger.add_local_fallbacks(await probe_installed_ollama_models())
+    await _attach_default_fallbacks(tagger)
     is_loopback = tagger.is_loopback
     try:
         async with httpx.AsyncClient(timeout=timeout_seconds, trust_env=not is_loopback) as client:
@@ -2702,6 +2717,31 @@ class LocalOllamaTagger:
     def model_names(self) -> List[str]:
         return [c["name"] for c in self._candidates]
 
+    def add_remote_fallbacks(self, names: Optional[List[str]] = None) -> int:
+        """把其它可用远程模型插在本地兜底之前，作为远程首选失败时的次级云端候选。"""
+        candidates = list(names) if names is not None else [p["name"] for p in REMOTE_AI_MODELS]
+        if not candidates or not self.api_key:
+            return 0
+        # 若末尾已追加了本地模型，把远程候选插到本地模型之前，保证“首选远程 -> 其它远程 -> 本地兜底”
+        insert_pos = next(
+            (i for i, c in enumerate(self._candidates) if not c["is_remote"]),
+            len(self._candidates),
+        )
+        added = 0
+        for raw_name in candidates:
+            clean = normalize_model_name(str(raw_name or "").strip())
+            if not clean or "/" not in clean or clean in self.model_names:
+                continue
+            self._candidates.insert(insert_pos, {
+                "name": clean,
+                "provider": "openai",
+                "base_url": resolve_ai_base_url("", "openai").rstrip("/"),
+                "is_remote": True,
+            })
+            insert_pos += 1
+            added += 1
+        return added
+
     def add_local_fallbacks(self, names: List[str]) -> int:
         """把本机已安装的 Ollama 模型追加为末尾候选，返回实际新增数量。
 
@@ -2834,25 +2874,36 @@ class LocalOllamaTagger:
             "model": self.model,
             "messages": msgs,
             "temperature": 0,
-            # 远程推理模型有思维链开销，给正文留足余量（Ollama 侧靠 think=false 省掉这部分）
-            "max_tokens": max(int(max_predict), 256),
+            # 默认传 reasoning_effort=none + enable_thinking=false 关闭思考；若特定模型不认或仍思考，
+            # 保留足够 max_tokens 兜底，避免思考未结束 hit finish_reason=length 导致正文为空
+            "max_tokens": max(int(max_predict) + 1024, 1536),
             "stream": False,
         }
         if DEFAULT_AI_REASONING_EFFORT:
             base_payload["reasoning_effort"] = DEFAULT_AI_REASONING_EFFORT
+        if DEFAULT_AI_REASONING_EFFORT in ("none", "off", "false", "0"):
+            base_payload["chat_template_kwargs"] = {"enable_thinking": False}
 
         url = f"{self.base_url}/chat/completions"
-        resp = await client.post(
-            url,
-            json={**base_payload, "response_format": {"type": "json_object"}},
-            headers=self._headers(),
-        )
-        if resp.status_code in (400, 404, 422):
-            # 该模型/网关不支持 response_format 或 reasoning_effort -> 逐步降级重试
-            retry_payload = {k: v for k, v in base_payload.items() if k != "reasoning_effort"}
-            resp = await client.post(url, json=retry_payload, headers=self._headers())
-            if resp.status_code in (400, 404, 422) and "reasoning_effort" in base_payload:
-                resp = await client.post(url, json=base_payload, headers=self._headers())
+        full_payload = {**base_payload, "response_format": {"type": "json_object"}}
+        attempts = [full_payload]
+        if "chat_template_kwargs" in full_payload:
+            attempts.append({k: v for k, v in full_payload.items() if k != "chat_template_kwargs"})
+        if "reasoning_effort" in full_payload:
+            attempts.append({
+                k: v for k, v in full_payload.items()
+                if k not in ("chat_template_kwargs", "reasoning_effort")
+            })
+        attempts.append({
+            k: v for k, v in base_payload.items()
+            if k not in ("chat_template_kwargs", "reasoning_effort")
+        })
+
+        resp = None
+        for attempt_payload in attempts:
+            resp = await client.post(url, json=attempt_payload, headers=self._headers())
+            if resp.status_code not in (400, 404, 422):
+                break
         if resp.status_code >= 400:
             raise RuntimeError(
                 f"{self.provider} API {resp.status_code} ({self.model}): {resp.text[:300]}"
@@ -3232,6 +3283,18 @@ class LocalOllamaTagger:
         }
 
 
+async def _attach_default_fallbacks(tagger: "LocalOllamaTagger") -> Tuple[int, int]:
+    """按「任务指定模型 -> 其它远程模型 -> 本机 Ollama（大参数优先）」补齐兜底链。"""
+    remote_added = 0
+    local_added = 0
+    if any(c["is_remote"] for c in tagger._candidates) and tagger.api_key:
+        remote_added = tagger.add_remote_fallbacks()
+    if AUTO_LOCAL_FALLBACK and not any(not c["is_remote"] for c in tagger._candidates):
+        installed = await probe_installed_ollama_models()
+        local_added = tagger.add_local_fallbacks(installed)
+    return remote_added, local_added
+
+
 async def tag_notes_batch_serially(
     notes: List[Dict[str, Any]],
     model: str = DEFAULT_AI_MODEL,
@@ -3244,6 +3307,7 @@ async def tag_notes_batch_serially(
     api_key: str = "",
     provider: str = "",
     models: Optional[List[str]] = None,
+    ignore_creator_cache: bool = False,
 ) -> Dict[str, Any]:
     """
     Sequentially validate all notes in-place using the configured LLM backend (one-by-one under global lock).
@@ -3308,16 +3372,18 @@ async def tag_notes_batch_serially(
         provider=provider,
         models=models,
     )
-    # 自动本地兜底：候选里没有任何本地模型时，探测本机已安装的 Ollama 追加到末尾，
-    # 避免"远程全挂但没有下一级可切、直接报错"的情况（未 pull 任何模型时探测为空、不追加）。
-    if AUTO_LOCAL_FALLBACK and not any(not c["is_remote"] for c in tagger._candidates):
-        installed = await probe_installed_ollama_models()
-        added = tagger.add_local_fallbacks(installed)
-        if added:
-            await asyncio.to_thread(
-                utils.logger.info,
-                f"[AI打标] 候选无本地模型，已自动追加 {added} 个本机 Ollama 作为最后兜底: {', '.join(installed)}",
-            )
+    remote_added, local_added = await _attach_default_fallbacks(tagger)
+    if remote_added:
+        await asyncio.to_thread(
+            utils.logger.info,
+            f"[AI打标] 已追加 {remote_added} 个备用远程模型作为次级候选",
+        )
+    if local_added:
+        local_names = [c["name"] for c in tagger._candidates if not c["is_remote"]]
+        await asyncio.to_thread(
+            utils.logger.info,
+            f"[AI打标] 已自动追加 {local_added} 个本机 Ollama 作为最后兜底: {', '.join(local_names)}",
+        )
 
     if len(tagger.model_names) > 1:
         await asyncio.to_thread(
@@ -3459,53 +3525,54 @@ async def tag_notes_batch_serially(
                         )
 
                         # 1a-0. 进程内画像缓存：同批/相邻批次同一作者直接复用，零模型调用
-                        mem_verdict = _get_cached_creator_verdict(verdict_keys[uid], now_ms)
-                        if mem_verdict is not None:
-                            creator_cache[uid] = mem_verdict
-                            await _emit(
-                                f"♻️ [作者画像缓存] {nickname or uid} => "
-                                f"保险销售:{format_insurance_sales_label(mem_verdict.get('is_insurance_sales'))} (命中进程内缓存)",
-                                "info",
-                            )
-                            continue
+                        if not ignore_creator_cache:
+                            mem_verdict = _get_cached_creator_verdict(verdict_keys[uid], now_ms)
+                            if mem_verdict is not None:
+                                creator_cache[uid] = mem_verdict
+                                await _emit(
+                                    f"♻️ [作者画像缓存] {nickname or uid} => "
+                                    f"保险销售:{format_insurance_sales_label(mem_verdict.get('is_insurance_sales'))} (命中进程内缓存)",
+                                    "info",
+                                )
+                                continue
 
-                        # 1a. Reuse pre-tagged or valid TTL DB cache (0 LLM calls)
-                        if pre_flag in (0, 1) and pre_reason:
-                            creator_cache[uid] = {
-                                "is_insurance_sales": int(pre_flag),
-                                "reason": pre_reason,
-                                "source": "cache",
-                                "checked_ts": now_ms,
-                                "nickname": nickname,
-                            }
-                            continue
-                        # 1a-2. 人工标记（运营后期修补）永久生效，不受缓存 TTL 影响
-                        if (
-                            db_prof
-                            and str(db_prof.get("insurance_sales_source") or "") == "manual"
-                            and db_prof.get("is_insurance_sales") in (0, 1)
-                        ):
-                            creator_cache[uid] = {
-                                "is_insurance_sales": int(db_prof["is_insurance_sales"]),
-                                "reason": db_prof.get("insurance_sales_reason") or "人工标记（运营后期修补）",
-                                "source": "cache",
-                                "checked_ts": int(db_prof.get("insurance_checked_ts") or now_ms),
-                                "nickname": nickname,
-                            }
-                            continue
-                        if db_prof and is_creator_insurance_cache_valid(
-                            db_prof.get("is_insurance_sales"),
-                            db_prof.get("insurance_checked_ts"),
-                            now_ms=now_ms,
-                        ):
-                            creator_cache[uid] = {
-                                "is_insurance_sales": int(db_prof["is_insurance_sales"]),
-                                "reason": db_prof.get("insurance_sales_reason") or "命中数据库历史画像缓存",
-                                "source": "cache",
-                                "checked_ts": int(db_prof["insurance_checked_ts"]),
-                                "nickname": nickname,
-                            }
-                            continue
+                            # 1a. Reuse pre-tagged or valid TTL DB cache (0 LLM calls)
+                            if pre_flag in (0, 1) and pre_reason:
+                                creator_cache[uid] = {
+                                    "is_insurance_sales": int(pre_flag),
+                                    "reason": pre_reason,
+                                    "source": "cache",
+                                    "checked_ts": now_ms,
+                                    "nickname": nickname,
+                                }
+                                continue
+                            # 1a-2. 人工标记（运营后期修补）永久生效，不受缓存 TTL 影响
+                            if (
+                                db_prof
+                                and str(db_prof.get("insurance_sales_source") or "") == "manual"
+                                and db_prof.get("is_insurance_sales") in (0, 1)
+                            ):
+                                creator_cache[uid] = {
+                                    "is_insurance_sales": int(db_prof["is_insurance_sales"]),
+                                    "reason": db_prof.get("insurance_sales_reason") or "人工标记（运营后期修补）",
+                                    "source": "cache",
+                                    "checked_ts": int(db_prof.get("insurance_checked_ts") or now_ms),
+                                    "nickname": nickname,
+                                }
+                                continue
+                            if db_prof and is_creator_insurance_cache_valid(
+                                db_prof.get("is_insurance_sales"),
+                                db_prof.get("insurance_checked_ts"),
+                                now_ms=now_ms,
+                            ):
+                                creator_cache[uid] = {
+                                    "is_insurance_sales": int(db_prof["is_insurance_sales"]),
+                                    "reason": db_prof.get("insurance_sales_reason") or "命中数据库历史画像缓存",
+                                    "source": "cache",
+                                    "checked_ts": int(db_prof["insurance_checked_ts"]),
+                                    "nickname": nickname,
+                                }
+                                continue
 
                         # 1b. 词表分级：hard 零 token 直判；weak 只作为疑似信号交模型裁决
                         kw_level, kw_hit = classify_sales_keyword_hit(nickname, bio_desc)

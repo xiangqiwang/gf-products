@@ -59,11 +59,15 @@ class XiaoHongShuExtractor:
             Dict: User information dictionary
         """
         match = re.search(
-            r"<script>window.__INITIAL_STATE__=(.+)<\/script>", html, re.M
+            r"<script>window\.__INITIAL_STATE__=(.+?)<\/script>", html, re.S
         )
         if match is None:
             return None
-        info = json.loads(match.group(1).replace(":undefined", ":null"), strict=False)
-        if info is None:
+        raw = match.group(1).strip().rstrip(";").replace(":undefined", ":null")
+        try:
+            info = json.loads(raw, strict=False)
+        except json.JSONDecodeError:
+            info, _ = json.JSONDecoder(strict=False).raw_decode(raw)
+        if not isinstance(info, dict):
             return None
-        return info.get("user").get("userPageData")
+        return (info.get("user") or {}).get("userPageData")

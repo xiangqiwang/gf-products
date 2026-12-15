@@ -2227,38 +2227,79 @@ def test_ai_api_config_file_fallback_and_env_override(monkeypatch, tmp_path):
     assert tagger._load_ai_api_config() == {}
 
 
-def test_ai_api_config_file_fallback_and_env_override(monkeypatch, tmp_path):
-    """云端 AI API 配置随仓库同步：环境变量 > config/ai_api_config.json；空串视为未设置。"""
+@pytest.mark.asyncio
+async def test_remote_fallback_precedes_sorted_local_models(monkeypatch):
+    """远程首选 -> 其它远程模型 -> 本机 Ollama（大参数模型排在 0.8b 前）。"""
     from tools import local_ai_tagger as tagger
 
-    monkeypatch.setattr(tagger, "_AI_API_FILE_CFG", {
-        "provider": "openai",
-        "base_url": "https://example.com/v1",
-        "api_key": "file-key",
-        "model": "z-ai/glm-5.3-flash",
-        "reasoning_effort": "low",
-        "auto_local_fallback": True,
-    })
-    monkeypatch.delenv("AI_MODEL", raising=False)
-    monkeypatch.delenv("AI_API_KEY", raising=False)
-    # 无环境变量时用仓库配置兜底
-    assert tagger._ai_setting("AI_MODEL", "model") == "z-ai/glm-5.3-flash"
-    assert tagger._ai_setting("AI_API_KEY", "api_key") == "file-key"
+    t = tagger.LocalOllamaTagger(
+        models=["nvidia/nemotron-3-ultra-550b-a55b"],
+        api_key="test-key",
+    )
+    ordered_local = sorted(
+        ["qwen3.5:0.8b-q8_0", "qwen3.5:2b-q4_K_M"],
+        key=tagger._ollama_model_sort_key,
+    )
+    assert ordered_local == ["qwen3.5:2b-q4_K_M", "qwen3.5:0.8b-q8_0"]
 
-    # 本机环境变量优先
-    monkeypatch.setenv("AI_MODEL", "qwen3.5:4b")
-    monkeypatch.setenv("AI_API_KEY", "env-key")
-    assert tagger._ai_setting("AI_MODEL", "model") == "qwen3.5:4b"
-    assert tagger._ai_setting("AI_API_KEY", "api_key") == "env-key"
+    monkeypatch.setattr(tagger, "probe_installed_ollama_models", AsyncMock(return_value=ordered_local))
+    remote_added, local_added = await tagger._attach_default_fallbacks(t)
+    assert remote_added >= 1 and local_added == 2
+    names = t.model_names
+    assert names[0] == "nvidia/nemotron-3-ultra-550b-a55b"
+    assert names[-2:] == ["qwen3.5:2b-q4_K_M", "qwen3.5:0.8b-q8_0"]
+    assert all("/" in n for n in names[:-2])
 
-    # 空字符串视为未设置，回落仓库配置
-    monkeypatch.setenv("AI_API_KEY", "")
-    assert tagger._ai_setting("AI_API_KEY", "api_key") == "file-key"
 
-    # 可指定配置文件路径；显式空串则禁用（测试隔离）
-    cfg = tmp_path / "ai.json"
-    cfg.write_text('{"provider":"openai","api_key":"k1"}', encoding="utf-8")
-    monkeypatch.setenv("AI_API_CONFIG_FILE", str(cfg))
-    assert tagger._load_ai_api_config().get("api_key") == "k1"
-    monkeypatch.setenv("AI_API_CONFIG_FILE", "")
-    assert tagger._load_ai_api_config() == {}
+def test_extract_creator_info_from_minified_html_with_trailing_script():
+    """同含多个 <script> 的压缩 HTML 不再因贪婪正则吞掉后续脚本而 JSON 解析失败。"""
+    from media_platform.xhs.extractor import XiaoHongShuExtractor
+
+    html = (
+        '<html><script>window.__INITIAL_STATE__={"user":{"userPageData":'
+        '{"basicInfo":{"nickname":"泰菲TaiF","desc":"养狗日常"},"interactions":[]}}}'
+        '</script><script>window.__EXTRA__=1;</script></html>'
+    )
+    res = XiaoHongShuExtractor().extract_creator_info_from_html(html)
+    assert res == {"basicInfo": {"nickname": "泰菲TaiF", "desc": "养狗日常"}, "interactions": []}
+
+
+def test_strong_buyer_signal_covers_group_buy_and_broker_seek():
+    from tools.local_ai_tagger import _match_strong_buyer_signal
+
+    assert _match_strong_buyer_signal("求靠谱的保险经纪人", "想为家人挑选医疗险")
+    assert _match_strong_buyer_signal("友友们，才发现平安宠物险拼团🔥🔥", "人多便宜，有一起的嘛？")
+
+
+@pytest.mark.asyncio
+async def test_openai_none_reasoning_and_400_fallback(monkeypatch):
+    """默认发送 reasoning_effort=none + enable_thinking=false，遇到 400 自动逐级剥离重试。"""
+    from tools import local_ai_tagger as tagger
+
+    monkeypatch.setattr(tagger, "DEFAULT_AI_REASONING_EFFORT", "none")
+    sent_payloads = []
+
+    async def fake_post(url, json=None, headers=None, **kw):
+        sent_payloads.append(dict(json or {}))
+        mock_resp = MagicMock()
+        if "chat_template_kwargs" in (json or {}):
+            mock_resp.status_code = 400
+            mock_resp.text = "unsupported chat_template_kwargs"
+            return mock_resp
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "choices": [{"finish_reason": "stop", "message": {"content": '{"ok": true}'}}]
+        }
+        return mock_resp
+
+    t = tagger.LocalOllamaTagger(models=["nvidia/nemotron-3-ultra-550b-a55b"], api_key="k")
+    client = tagger.httpx.AsyncClient()
+    client.post = fake_post
+    res = await t._chat_json_openai(
+        client, [{"role": "user", "content": "hi"}], {"type": "object"}, max_predict=256
+    )
+    assert res == {"ok": True}
+    assert sent_payloads[0]["reasoning_effort"] == "none"
+    assert sent_payloads[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert sent_payloads[0]["max_tokens"] >= 1536
+    assert "chat_template_kwargs" not in sent_payloads[1]
