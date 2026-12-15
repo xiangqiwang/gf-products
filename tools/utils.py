@@ -170,10 +170,25 @@ _RESET = "\033[0m"
 _BOLD = "\033[1m"
 _DIM = "\033[90m"
 
-# 关键字段高亮：最终模型（最高优先级）、进度 n/m、note_id、风控/失败、成功
+# 动作词高亮：抓取/跳过/等待/打标等动词一眼可见（按长度倒序，优先匹配长词）
+_ACTION_WORDS = (
+    "抓取结束", "抓取", "采集", "爬取", "补抓", "跳过", "等待", "打标", "校验", "识别",
+    "归纳", "过滤", "归档", "发送", "发信", "推送", "投递", "切换", "降级", "接管",
+    "重试", "清理", "清除", "停止", "启动", "开启", "关闭", "保存", "更新", "提取",
+    "解析", "加载", "卸载", "拦截", "放行", "补跑", "触发", "下载", "上传", "获取",
+    "写入", "回滚", "压缩", "释放",
+)
+_ACTION_RE = re.compile("(" + "|".join(sorted(_ACTION_WORDS, key=len, reverse=True)) + ")")
+# AI 结论：`=> 非营销 | 真实用户声音: 帖子 | 保险类型: 宠物险 | 耗时 ...`
+_AI_CONCLUSION_RE = re.compile(r"(=>\s*[^|]+(?:\|\s*[^|]+)*?)(?=\s*\|\s*耗时|\s*$)")
+
+# 关键字段高亮：最终模型、AI结论、动作词、进度 n/m、note_id、风控/失败、成功
+# 顺序即优先级；_highlight() 会避免同一片段被多条规则重复着色。
 _HL_RULES = [
-    # 每次 AI 调用成功后高亮实际生效的模型；仅作用于终端 CompactFormatter，文件日志保持纯文本
+    # 每次 AI 调用成功后高亮实际生效的模型；仅作用于终端，文件日志保持纯文本
     (re.compile(r"(最终使用模型:\s*[^\s，,;；()（）]+)"), "\033[1;35m"),
+    (_AI_CONCLUSION_RE, "\033[1;32m"),
+    (_ACTION_RE, "\033[1;36m"),
     (re.compile(r"\b(\d+/\d+)\b"), "\033[1;33m"),
     (re.compile(r"\bnote[=: ]([0-9a-f]{6,})"), "\033[36m"),
     (re.compile(r"(风控|滑块|验证码|登录失效|ERROR|FAILED|失败|错误|超时)"), "\033[31m"),
@@ -204,13 +219,13 @@ def is_failure_log_line(text: str) -> bool:
 
 
 def colorize_console_line(text: str, level: str = "") -> str:
-    """终端输出着色：失败日志整行标红；非 TTY 时原样返回，避免 ANSI 污染文件日志。"""
+    """终端输出着色：失败整行标红，动作词/结论高亮；非 TTY 原样返回。"""
     if not _USE_COLOR:
         return text
     lv = str(level or "").strip().lower()
     if lv in ("error", "critical") or is_failure_log_line(text):
         return f"\033[1;31m{text}{_RESET}"
-    return text
+    return _highlight(text)
 
 # ==================== 日志分级策略 ====================
 # 终端：只保留关键工作进度（默认 INFO），格式精简
@@ -246,12 +261,32 @@ def _short_tag(record: logging.LogRecord) -> str:
 
 
 def _highlight(text: str) -> str:
+    """按规则优先级给终端文本着色；同一片段只着色一次，避免嵌套 ANSI 串。"""
     if not _USE_COLOR:
         return text
-    out = text
+
+    spans = []
     for pattern, color in _HL_RULES:
-        out = pattern.sub(lambda m: f"{color}{m.group(0)}{_RESET}", out)
-    return out
+        for match in pattern.finditer(text):
+            start, end = match.span()
+            if start == end:
+                continue
+            if any(start < used_end and used_start < end for used_start, used_end, _ in spans):
+                continue
+            spans.append((start, end, f"{color}{match.group(0)}{_RESET}"))
+    if not spans:
+        return text
+
+    out = []
+    cursor = 0
+    for start, end, colored in sorted(spans, key=lambda item: item[0]):
+        if start < cursor:
+            continue
+        out.append(text[cursor:start])
+        out.append(colored)
+        cursor = end
+    out.append(text[cursor:])
+    return "".join(out)
 
 
 # ---- 结构化 payload 日志 ----

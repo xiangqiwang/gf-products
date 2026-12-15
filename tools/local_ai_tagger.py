@@ -3374,6 +3374,7 @@ async def tag_notes_batch_serially(
 
     后端由 `provider` / `base_url` / `api_key` 决定：本机地址走 Ollama，
     非本机地址走 OpenAI 兼容远程 API（如 NVIDIA NIM）。
+    远程 API 模式不采集/打印本机内存、Swap 等性能信息，避免终端噪音。
     """
 
     async def _emit(message: str, level: str = "info") -> None:
@@ -3508,35 +3509,47 @@ async def tag_notes_batch_serially(
         return prev_swap_outs, should_abort
 
     async with _GLOBAL_AI_LOCK:
-        before_snap = await asyncio.to_thread(get_system_resource_snapshot)
-        # 前置内存保护：8GB 机器上如果模型仍常驻且可用内存已经很低，先卸载降温再开跑，
-        # 否则整批推理都会跑在 Swap 抖动里（既慢又触发中途熔断）。
-        _avail = float(before_snap.get("available_ram_mb") or 9999.0)
-        _rss = float(before_snap.get("ollama_rss_mb") or 0.0)
-        if _avail < MEMORY_PRECHECK_MIN_MB and _rss > 0:
-            await _emit(
-                f"🧹 [内存前置保护] 开跑前可用内存仅 {_avail:.0f}MB 且 Ollama 占用 {_rss:.0f}MB，"
-                f"先卸载模型降温...",
-                "warning",
-            )
-            await _unload_ollama_model()
-            for _ in range(4):
-                await asyncio.sleep(1.5)
-                recheck = await asyncio.to_thread(get_system_resource_snapshot)
-                if float(recheck.get("available_ram_mb") or 0.0) >= MEMORY_PRECHECK_RESUME_MB:
-                    break
+        # 远程 API 不需要、也不应展示本机内存/Swap 等性能信息；本地 Ollama 才启用性能守护。
+        use_local_perf_guard = not tagger.is_remote
+        before_snap: Dict[str, Any] = {}
+        prev_swap_outs = 0
+        if use_local_perf_guard:
             before_snap = await asyncio.to_thread(get_system_resource_snapshot)
-        summary["before_snapshot"] = before_snap
+            # 前置内存保护：8GB 机器上如果模型仍常驻且可用内存已经很低，先卸载降温再开跑，
+            # 否则整批推理都会跑在 Swap 抖动里（既慢又触发中途熔断）。
+            _avail = float(before_snap.get("available_ram_mb") or 9999.0)
+            _rss = float(before_snap.get("ollama_rss_mb") or 0.0)
+            if _avail < MEMORY_PRECHECK_MIN_MB and _rss > 0:
+                await _emit(
+                    f"🧹 [内存前置保护] 开跑前可用内存仅 {_avail:.0f}MB 且 Ollama 占用 {_rss:.0f}MB，"
+                    f"先卸载模型降温...",
+                    "warning",
+                )
+                await _unload_ollama_model()
+                for _ in range(4):
+                    await asyncio.sleep(1.5)
+                    recheck = await asyncio.to_thread(get_system_resource_snapshot)
+                    if float(recheck.get("available_ram_mb") or 0.0) >= MEMORY_PRECHECK_RESUME_MB:
+                        break
+                before_snap = await asyncio.to_thread(get_system_resource_snapshot)
+            summary["before_snapshot"] = before_snap
         mode_tags = []
         if enable_insurance_sales_check:
             mode_tags.append("作者保险销售校验")
         if enable_post_tag:
             mode_tags.append("帖子真实声音校验")
-        before_msg, before_warn = format_resource_log(
-            before_snap,
-            stage=f"AI打标开始({len(notes)}条, 模式:{'+'.join(mode_tags)}, 模型:{tagger.model}, think=false)",
-        )
-        await _emit(before_msg, "warning" if before_warn else "info")
+        if use_local_perf_guard:
+            before_msg, before_warn = format_resource_log(
+                before_snap,
+                stage=f"AI打标开始({len(notes)}条, 模式:{'+'.join(mode_tags)}, 模型:{tagger.model}, think=false)",
+            )
+            await _emit(before_msg, "warning" if before_warn else "info")
+        else:
+            await _emit(
+                f"🤖 [AI打标开始({len(notes)}条, 模式:{'+'.join(mode_tags)}, "
+                f"模型:{tagger.model}, 远程API)]",
+                "info",
+            )
 
         t_batch_start = time.time()
         is_loopback = tagger.is_loopback
@@ -3545,7 +3558,8 @@ async def tag_notes_batch_serially(
         aborted_by_guard = False
         try:
             async with httpx.AsyncClient(timeout=tagger.timeout_seconds, trust_env=not is_loopback) as client:
-                prev_swap_outs = before_snap.get("swap_outs", 0)
+                if use_local_perf_guard:
+                    prev_swap_outs = before_snap.get("swap_outs", 0)
 
                 # Phase 1: Deduplicated creator insurance-sales classification
                 if enable_insurance_sales_check:
@@ -3711,11 +3725,12 @@ async def tag_notes_batch_serially(
                                         "warning",
                                     )
                                     break
-                            prev_swap_outs, mem_abort = await _check_mid_swap("作者AI画像", before_snap, prev_swap_outs)
-                            if mem_abort:
-                                aborted_by_guard = True
-                                break
-                            await asyncio.sleep(0.05)
+                            if use_local_perf_guard:
+                                prev_swap_outs, mem_abort = await _check_mid_swap("作者AI画像", before_snap, prev_swap_outs)
+                                if mem_abort:
+                                    aborted_by_guard = True
+                                    break
+                                await asyncio.sleep(0.05)
                         else:
                             # 主页简介与作品标题都没抓到：不再静默留 -1（UI 会长期显示“未核查”），
                             # 记录待补抓原因，由监控侧下一轮补抓作者主页后交给本地模型判定。
@@ -3798,30 +3813,40 @@ async def tag_notes_batch_serially(
                             )
                             break
 
-                    prev_swap_outs, mem_abort = await _check_mid_swap(f"AI打标 {idx}/{len(notes)}", before_snap, prev_swap_outs)
-                    if mem_abort:
-                        aborted_by_guard = True
-                        break
-                    await asyncio.sleep(0.05)
+                    if use_local_perf_guard:
+                        prev_swap_outs, mem_abort = await _check_mid_swap(f"AI打标 {idx}/{len(notes)}", before_snap, prev_swap_outs)
+                        if mem_abort:
+                            aborted_by_guard = True
+                            break
+                        await asyncio.sleep(0.05)
         except Exception as outer_exc:
-            await _emit(f"⚠️ [AI打标异常中断] Ollama 调用异常，降级使用原规则结果: {outer_exc}", "warning")
+            await _emit(f"⚠️ [AI打标异常中断] 模型调用异常，降级使用原规则结果: {outer_exc}", "warning")
 
-        after_snap = await asyncio.to_thread(get_system_resource_snapshot)
+        after_snap: Dict[str, Any] = {}
+        after_warn = False
+        if use_local_perf_guard:
+            after_snap = await asyncio.to_thread(get_system_resource_snapshot)
+            after_msg, after_warn = format_resource_log(
+                after_snap,
+                stage=f"AI打标完成(成功{summary['checked_count']}/{len(notes)}, 总耗时{round(time.time() - t_batch_start, 2)}s, keep_alive={tagger.keep_alive})",
+                baseline=before_snap,
+            )
+            summary["swap_occurred"] = summary["swap_occurred"] or after_warn
+            await _emit(after_msg, "warning" if after_warn else "info")
+
+            if after_snap.get("ollama_rss_mb", 0.0) > 100.0 and (
+                after_warn
+                or after_snap.get("pressure_level") == "high_swap"
+                or float(after_snap.get("available_ram_mb", 9999.0) or 0.0) < 1200.0
+            ):
+                await _unload_ollama_model()
+                await _emit("🧹 [8GB内存保护] 本批打标结束且存在内存压力，已立即释放 Ollama 模型显存/内存。", "info")
+        else:
+            await _emit(
+                f"✅ [AI打标完成] 成功 {summary['checked_count']}/{len(notes)} 条，"
+                f"总耗时 {round(time.time() - t_batch_start, 2)}s",
+                "info",
+            )
         summary["after_snapshot"] = after_snap
-        after_msg, after_warn = format_resource_log(
-            after_snap,
-            stage=f"AI打标完成(成功{summary['checked_count']}/{len(notes)}, 总耗时{round(time.time() - t_batch_start, 2)}s, keep_alive={tagger.keep_alive})",
-            baseline=before_snap,
-        )
-        summary["swap_occurred"] = summary["swap_occurred"] or after_warn
-        await _emit(after_msg, "warning" if after_warn else "info")
-
-        if after_snap.get("ollama_rss_mb", 0.0) > 100.0 and (
-            after_warn
-            or after_snap.get("pressure_level") == "high_swap"
-            or float(after_snap.get("available_ram_mb", 9999.0) or 0.0) < 1200.0
-        ):
-            await _unload_ollama_model()
-            await _emit("🧹 [8GB内存保护] 本批打标结束且存在内存压力，已立即释放 Ollama 模型显存/内存。", "info")
 
     return summary

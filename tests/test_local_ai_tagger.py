@@ -2503,6 +2503,94 @@ def test_final_used_model_is_highlighted_in_console_only(monkeypatch):
     assert "最终使用模型: z-ai/glm-5.3-flash" in detailed
 
 
+def test_action_words_and_ai_conclusion_are_highlighted(monkeypatch):
+    """动作词（抓取/跳过/等待/打标）与 AI 打标结论都要在终端高亮。"""
+    import logging
+    from tools import utils as u
+
+    monkeypatch.setattr(u, "_USE_COLOR", True)
+
+    rec = logging.LogRecord(
+        "MediaCrawler", logging.INFO, __file__, 1,
+        "🤖 [AI打标 1/10] abc123 《宠物险求助》 => 非营销 | 真实用户声音: 帖子 | 保险类型: 宠物险 | 耗时 1.2s",
+        (), None,
+    )
+    out = u.CompactFormatter().format(rec)
+    assert "\033[1;36m打标\033[0m" in out
+    assert "\033[1;32m=> 非营销 | 真实用户声音: 帖子 | 保险类型: 宠物险" in out
+
+    for verb in ("抓取", "跳过", "等待"):
+        line = u.colorize_console_line(f"CRAWLER: [{verb}] 任务进行中")
+        assert f"\033[1;36m{verb}\033[0m" in line
+
+
+@pytest.mark.asyncio
+async def test_remote_api_batch_does_not_log_local_performance(monkeypatch):
+    """远程 API 打标不采集、不展示本机内存/Swap 性能信息。"""
+    from tools import local_ai_tagger as tagger_mod
+
+    notes = [{
+        "note_id": "remote_note_1",
+        "user_id": "remote_user_1",
+        "nickname": "路人甲",
+        "title": "宠物险怎么买",
+        "desc": "想给猫买份保险",
+        "comments": "",
+    }]
+    logs: list[str] = []
+
+    async def fake_log(msg, level="info"):
+        logs.append(str(msg))
+
+    def fail_snapshot():
+        raise AssertionError("远程 API 模式不应采集本机性能快照")
+
+    async def no_fallback(tagger):
+        return 0, 0
+
+    class FakeResp:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {
+                "choices": [{
+                    "message": {
+                        "content": json.dumps({
+                            "intent": "明确求购",
+                            "insurance_type": "宠物险",
+                            "post_is_marketing": False,
+                            "post_has_real_voice": True,
+                            "reason": "想给宠物买保险",
+                        }, ensure_ascii=False)
+                    }
+                }]
+            }
+
+    async def fake_post(self, url, json=None, **kwargs):
+        return FakeResp()
+
+    monkeypatch.setattr(tagger_mod, "get_system_resource_snapshot", fail_snapshot)
+    monkeypatch.setattr(tagger_mod, "_attach_default_fallbacks", no_fallback)
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+
+    summary = await tagger_mod.tag_notes_batch_serially(
+        notes=notes,
+        model="z-ai/glm-5.3-flash",
+        api_key="k",
+        enable_post_tag=True,
+        log_fn=fake_log,
+    )
+
+    assert summary["checked_count"] == 1
+    assert any("远程API" in msg for msg in logs), logs
+    assert not any(
+        token in msg
+        for msg in logs
+        for token in ("内存", "Swap", "Ollama", "可用", "keep_alive")
+    ), logs
+
+
 def test_failure_log_lines_are_red_in_console(monkeypatch):
     """失败日志整行标红：Python 日志 / CRAWLER / SYSTEM 统一走同一判定，说明性文案不误伤。"""
     import logging
@@ -2517,7 +2605,9 @@ def test_failure_log_lines_are_red_in_console(monkeypatch):
     assert u.colorize_console_line("SYSTEM: ❌ [发信失败] xxx", level="error").startswith("\033[1;31m")
     # 3) 普通信息不标红
     normal = "CRAWLER: 14:14:21 INF crawler [PROGRESS] item 5/200 collected: xxx"
-    assert u.colorize_console_line(normal) == normal
+    out_normal = u.colorize_console_line(normal)
+    assert not out_normal.startswith("\033[1;31m")
+    assert "\033[1;33m5/200\033[0m" in out_normal  # 通用高亮已覆盖 CRAWLER/SYSTEM 行
     # 4) 说明性文案“失败自动切换”/正常停顿“防风控”不误伤
     assert u.is_failure_log_line("[AI打标] 候选模型链（失败自动切换）: a -> b") is False
     assert u.is_failure_log_line("抓下一篇前停顿（防风控）") is False
@@ -2560,7 +2650,9 @@ def test_failure_log_lines_are_red_in_console(monkeypatch):
     assert u.colorize_console_line("SYSTEM: ❌ [发信失败] xxx", level="error").startswith("\033[1;31m")
     # 3) 普通信息不标红
     normal = "CRAWLER: 14:14:21 INF crawler [PROGRESS] item 5/200 collected: xxx"
-    assert u.colorize_console_line(normal) == normal
+    out_normal = u.colorize_console_line(normal)
+    assert not out_normal.startswith("\033[1;31m")
+    assert "\033[1;33m5/200\033[0m" in out_normal  # 通用高亮已覆盖 CRAWLER/SYSTEM 行
     # 4) 说明性文案“失败自动切换”/正常停顿“防风控”不误伤
     assert u.is_failure_log_line("[AI打标] 候选模型链（失败自动切换）: a -> b") is False
     assert u.is_failure_log_line("抓下一篇前停顿（防风控）") is False
