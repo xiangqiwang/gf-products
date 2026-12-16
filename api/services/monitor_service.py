@@ -6,7 +6,7 @@ MediaCrawler 实时监控与邮件推送调度服务 (MonitorService)
 2. 混合事件+周期双驱动发信 (Hybrid Event + Time-driven 架构)：
    - 若爬虫在周期窗口到达前提前抓取完毕，立即触发 AI 校验与邮件速报，无需干等下一个整点周期
    - 若爬虫仍在抓取中且到达周期窗口 (如 5 分钟)，准时先发【⏳进行中·第X批速报】，剩余内容抓完后立刻补发汇总
-   - 下一轮爬虫仍严格按设定巡检周期开启，兼顾实时性与低频防风控
+   - 提前抓完后不再空等剩余时间片：有新增时短冷却后自动开启下一轮，连续空轮自动退避防风控
 3. 小红书 Cookie / 登录态失效实时检测与自动告警：
    - 抓取过程中若检测到登录态过期/需扫码，自动挂起任务并向 126 邮箱发送【🚨紧急提醒】
    - 支持扫码后一键/自动恢复巡检
@@ -86,6 +86,20 @@ _resolve_ai_models_from_payload = _resolve_ai_model_candidates
 
 DEFAULT_MONITOR_KEYWORDS = "意外险,健康险,医疗险,宠物险,想买保险,求推荐保险,无锡车险"
 DEFAULT_SUPER_RECEIVER_EMAILS = "pagetmore2@126.com"
+
+# 提前抓完后的续跑策略：
+# - 本轮有新增：短冷却后自动开下一轮，不空等整个巡检周期；
+# - 本轮 0 新增：按 5/10/15 分钟退避，避免反复搜索触发小红书风控。
+EARLY_FINISH_COOLDOWN_SECONDS = max(
+    30, int(os.getenv("MONITOR_EARLY_FINISH_COOLDOWN_SECONDS", "180") or 180)
+)
+EMPTY_ROUND_BACKOFF_BASE_SECONDS = max(
+    60, int(os.getenv("MONITOR_EMPTY_ROUND_BACKOFF_BASE_SECONDS", "300") or 300)
+)
+EMPTY_ROUND_BACKOFF_MAX_SECONDS = max(
+    EMPTY_ROUND_BACKOFF_BASE_SECONDS,
+    int(os.getenv("MONITOR_EMPTY_ROUND_BACKOFF_MAX_SECONDS", "900") or 900),
+)
 DEFAULT_RECEIVER_RULES: List[Dict[str, str]] = [
     {
         "name": "收件箱1",
@@ -460,6 +474,7 @@ class MonitorService:
         self.recent_notes: List[Dict] = []
         self.monitor_start_ts: int = 0
         self.consecutive_risk_count: int = 0
+        self._consecutive_empty_rounds: int = 0
         # 每批线索的“主题”只让本地模型归纳一次，按批次签名缓存，避免重复调用
         self._batch_theme_cache: Dict[str, str] = {}
         self._completion_dispatch_is_timeout: bool = False
@@ -1529,6 +1544,7 @@ class MonitorService:
                 except Exception as mon_log_err:
                     utils.logger.warning(f"[MonitorService] Failed to start monitor log file: {mon_log_err}")
             self.consecutive_risk_count = 0
+            self._consecutive_empty_rounds = 0
             self.error_message = ""
             self.recent_notes = []
             self.seen_note_ids.clear()
@@ -1577,7 +1593,7 @@ class MonitorService:
                     else f"{email_label}/次"
                 )
             await crawler_manager.add_system_log(
-                f"📡 小红书增量监控已就绪(独立双队列)！关键词: {keywords} | 爬虫队列: {crawl_label}/轮 | 发信队列: {email_sched_desc} | 发件信箱池: {pool_cnt}个 | 深度: 每词最多{max_notes_count}篇 | 本地AI打标: {ai_mode_desc} | 仅发真实声音: {'开启' if only_send_real_user_voice else '关闭'}",
+                f"📡 小红书增量监控已就绪(独立双队列)！关键词: {keywords} | 爬虫队列: 最长{crawl_label}/轮(提前结束短冷却续跑) | 发信队列: {email_sched_desc} | 发件信箱池: {pool_cnt}个 | 深度: 每词最多{max_notes_count}篇 | 本地AI打标: {ai_mode_desc} | 仅发真实声音: {'开启' if only_send_real_user_voice else '关闭'}",
                 "success"
             )
             if self._acquire_sleep_guard():
@@ -1626,6 +1642,7 @@ class MonitorService:
             self.sender_pool = None
             self._sender_pool_signature = None
             self.consecutive_risk_count = 0
+            self._consecutive_empty_rounds = 0
             self._count_window_start_ts = 0.0
             self._count_send_retry_after = 0.0
             self._pending_real_voice_count = 0
@@ -2137,27 +2154,30 @@ class MonitorService:
         elapsed_str = self._format_duration_cn(elapsed_sec)
 
         if outcome == "early_finished":
-            next_start_dt = datetime.fromtimestamp(round_start_ts + crawl_interval * 60).strftime("%Y-%m-%d %H:%M:%S")
+            next_delay_sec = float(round_res.get("next_round_delay_sec") or EARLY_FINISH_COOLDOWN_SECONDS)
+            next_start_ts = float(round_res.get("next_round_start_ts") or (time.time() + next_delay_sec))
+            next_start_dt = datetime.fromtimestamp(next_start_ts).strftime("%Y-%m-%d %H:%M:%S")
+            next_delay_str = self._format_duration_cn(next_delay_sec)
             remaining_sec = float(round_res.get("remaining_sec") or max(0.0, crawl_interval * 60 - elapsed_sec))
             remaining_str = self._format_duration_cn(remaining_sec)
             msg = (
                 f"ℹ️ [状态提醒] 第 {round_num} 轮时间未跑完已抓完/无更多可抓内容"
-                f"（耗时 {elapsed_str} / 预设 {crawl_label}，采得 {collected_cnt} 条，剩余等待 {remaining_str}）。"
-                f"任务已提前结束，您可以缩短时间间隔。"
+                f"（耗时 {elapsed_str} / 预设 {crawl_label}，采得 {collected_cnt} 条）。"
+                f"不再空等剩余 {remaining_str}，将在约 {next_delay_str} 后自动开启第 {round_num + 1} 轮。"
             )
             await crawler_manager.add_system_log(msg, "info")
 
-            title_txt = "任务已提前结束，您可以缩短时间间隔"
+            title_txt = "任务已提前结束，将自动开启下一轮"
             summary_txt = (
                 f"第 {round_num} 轮监控爬虫在设定时间间隔（{crawl_label}）尚未跑完前已停止抓取"
                 f"（本轮仅用时 {elapsed_str}，实际采集 {collected_cnt} 条，已无更多待抓新内容或已提前完成）。"
             )
             suggestion_txt = (
-                f"任务已提前结束，您可以缩短时间间隔（例如将当前爬虫间隔 {crawl_label} 调短），"
-                f"以更早开启下一轮增量巡检；当前将休眠剩余 {remaining_str}，预计 {next_start_dt} 启动第 {round_num + 1} 轮。"
+                f"本轮提前结束后不再空等剩余 {remaining_str}：有新增时短冷却约 {next_delay_str} 后自动开启第 {round_num + 1} 轮；"
+                f"连续 0 新增会自动拉长等待，避免频繁请求触发风控。"
             )
             sent = await self._send_status_notice_email(
-                subject=f"【状态提醒】第 {round_num} 轮任务已提前结束，您可以缩短时间间隔",
+                subject=f"【状态提醒】第 {round_num} 轮任务已提前结束，将自动开启下一轮",
                 status_title=title_txt,
                 status_summary=summary_txt,
                 suggestion_text=suggestion_txt,
@@ -2177,7 +2197,7 @@ class MonitorService:
                 email_sent=1 if sent else 0,
                 batch_type="round_early_finished",
                 status="info",
-                message=f"第 {round_num} 轮提前结束({elapsed_str})：任务已提前结束，您可以缩短时间间隔",
+                message=f"第 {round_num} 轮提前结束({elapsed_str})：约 {next_delay_str} 后自动开启第 {round_num + 1} 轮",
             )
         elif outcome == "timed_out":
             next_start_dt = (datetime.now() + timedelta(seconds=3)).strftime("%Y-%m-%d %H:%M:%S")
@@ -2235,7 +2255,7 @@ class MonitorService:
         max_rounds: Optional[int] = None,
         initial_wait_seconds: float = 0.0,
     ) -> None:
-        """独立爬虫轮次调度队列：严格按 interval_minutes 推进轮次，与发信队列互不干扰。"""
+        """独立爬虫轮次调度队列：每轮最长按 interval_minutes 运行；提前结束则短冷却续跑。"""
         if initial_wait_seconds > 0 and self.is_running:
             await self._sleep_interruptible(initial_wait_seconds)
         rounds_done = 0
@@ -2253,6 +2273,26 @@ class MonitorService:
                 if not self.is_running or self.status in ("auth_expired", "cooling_down"):
                     break
 
+                outcome = round_res.get("outcome") if isinstance(round_res, dict) else ""
+                collected_cnt = int(round_res.get("collected_cnt") or 0) if isinstance(round_res, dict) else 0
+                if collected_cnt > 0:
+                    self._consecutive_empty_rounds = 0
+
+                early_wait_sec: Optional[float] = None
+                if outcome == "early_finished" and isinstance(round_res, dict):
+                    remaining_sec = max(3.0, deadline_ts - time.time())
+                    if collected_cnt > 0:
+                        # 本轮有新增：短冷却后续跑，不空等剩余时间片
+                        early_wait_sec = float(EARLY_FINISH_COOLDOWN_SECONDS)
+                    else:
+                        # 连续 0 新增：按 5/10/15 分钟退避，避免反复搜索触发风控
+                        self._consecutive_empty_rounds += 1
+                        backoff = EMPTY_ROUND_BACKOFF_BASE_SECONDS * (2 ** min(5, self._consecutive_empty_rounds - 1))
+                        early_wait_sec = float(min(EMPTY_ROUND_BACKOFF_MAX_SECONDS, backoff))
+                    early_wait_sec = min(max(3.0, early_wait_sec), remaining_sec)
+                    round_res["next_round_delay_sec"] = early_wait_sec
+                    round_res["next_round_start_ts"] = time.time() + early_wait_sec
+
                 if isinstance(round_res, dict) and round_res.get("outcome"):
                     await self._handle_crawler_round_outcome(round_res)
 
@@ -2263,14 +2303,18 @@ class MonitorService:
                 if max_rounds is not None and rounds_done >= max_rounds:
                     break
 
-                outcome = round_res.get("outcome") if isinstance(round_res, dict) else ""
                 if outcome == "timed_out":
                     # 本轮已用尽时间片并被截止：短暂释放浏览器后立刻开启下一轮
                     self.next_crawl_time = (datetime.now() + timedelta(seconds=3)).strftime("%Y-%m-%d %H:%M:%S")
                     await self._update_task_db()
                     await self._sleep_interruptible(3)
+                elif outcome == "early_finished" and early_wait_sec is not None:
+                    # 提前结束：不空等剩余时间片，短冷却后自动开启下一轮
+                    self.next_crawl_time = datetime.fromtimestamp(time.time() + early_wait_sec).strftime("%Y-%m-%d %H:%M:%S")
+                    await self._update_task_db()
+                    await self._sleep_interruptible(early_wait_sec)
                 else:
-                    # 提前结束或正常结束：等待本轮剩余时间片走完后再开启下一轮
+                    # 异常或正常结束：等待本轮剩余时间片走完后再开启下一轮
                     remaining_sec = max(3.0, deadline_ts - time.time())
                     self.next_crawl_time = datetime.fromtimestamp(time.time() + remaining_sec).strftime("%Y-%m-%d %H:%M:%S")
                     await self._update_task_db()

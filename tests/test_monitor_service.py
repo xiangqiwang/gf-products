@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import asyncio
+import time
 import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
 from fastapi.testclient import TestClient
@@ -1514,7 +1515,7 @@ async def test_independent_crawler_queue_early_finish_and_timeout_emails():
         return {"success": True, "msg": "ok"}
 
     try:
-        # 场景 1：时间没跑完 (60分钟) 就已提前抓完/无更多可抓 -> 提示“任务已提前结束，您可以缩短时间间隔”并等待剩余时间
+        # 场景 1：时间没跑完 (60分钟) 就已提前抓完/无更多可抓 -> 提示“任务已提前结束，将自动开启下一轮”并短冷却续跑
         sleep_calls = []
 
         async def capture_sleep_and_stop(sec):
@@ -1546,11 +1547,11 @@ async def test_independent_crawler_queue_early_finish_and_timeout_emails():
 
             assert len(sent_emails) == 1
             assert "任务已提前结束" in sent_emails[0]["subject"]
-            assert "您可以缩短时间间隔" in sent_emails[0]["subject"]
-            assert "您可以缩短时间间隔" in sent_emails[0]["html"]
+            assert "将自动开启下一轮" in sent_emails[0]["subject"]
+            assert "将自动开启下一轮" in sent_emails[0]["html"]
             assert "已采 4 条" in sent_emails[0]["html"]
-            # 休眠剩余接近 60 分钟的时间片
-            assert len(sleep_calls) == 1 and sleep_calls[0] > 3500
+            # 不再空等剩余 60 分钟时间片：有新增时短冷却约 180 秒后开启下一轮
+            assert len(sleep_calls) == 1 and 150 <= sleep_calls[0] <= 200
 
         # 场景 2：到了时间间隔 (round_deadline_ts 已到) 但爬虫仍在运行未跑完 -> 强制停掉本轮并提醒“任务因为到时而提前结束...”
         monitor_service.is_running = True
@@ -3375,3 +3376,42 @@ async def test_batch_theme_empty_when_no_real_voice():
     assert theme == ""
     assert mock_theme.await_count == 0
 
+
+
+@pytest.mark.asyncio
+async def test_early_finish_empty_round_uses_backoff_cooldown():
+    """提前结束但本轮 0 新增：不立刻连跑，按退避冷却（默认 300 秒）后再开下一轮。"""
+    monitor_service.is_running = True
+    monitor_service.status = "running"
+    monitor_service.current_config = {"interval_minutes": 60}
+    monitor_service._consecutive_empty_rounds = 0
+    sleep_calls = []
+
+    async def capture_sleep_and_stop(sec):
+        sleep_calls.append(sec)
+        monitor_service.is_running = False
+
+    fake_res = {
+        "outcome": "early_finished",
+        "round_num": 1,
+        "collected_cnt": 0,
+        "elapsed_sec": 30.0,
+        "remaining_sec": 3570.0,
+        "crawl_interval": 60,
+        "max_notes": 20,
+        "round_start_ts": time.time(),
+    }
+    try:
+        with patch.object(monitor_service, "_run_crawler_worker", AsyncMock(return_value=fake_res)), \
+             patch.object(monitor_service, "_handle_crawler_round_outcome", AsyncMock()), \
+             patch.object(monitor_service, "_backfill_creator_verdicts", AsyncMock()), \
+             patch.object(monitor_service, "_update_task_db", AsyncMock()), \
+             patch.object(monitor_service, "_sleep_interruptible", side_effect=capture_sleep_and_stop):
+            await monitor_service._crawler_scheduler_loop(max_rounds=2)
+    finally:
+        monitor_service.is_running = False
+        monitor_service.status = "stopped"
+        monitor_service.current_config = {}
+        monitor_service._consecutive_empty_rounds = 0
+
+    assert len(sleep_calls) == 1 and 280 <= sleep_calls[0] <= 320
