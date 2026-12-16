@@ -84,7 +84,10 @@ def _resolve_ai_model_candidates(config: dict) -> list:
 _resolve_ai_models_from_payload = _resolve_ai_model_candidates
 
 
-DEFAULT_MONITOR_KEYWORDS = "意外险,健康险,医疗险,宠物险,想买保险,求推荐保险,无锡车险"
+DEFAULT_MONITOR_KEYWORDS = "宠物险,旅游险,意外险,家财险,百万医疗"
+DEFAULT_AI_EVAL_BATCH_SIZE = 10
+DEFAULT_EMAIL_REAL_VOICE_THRESHOLD = 5
+DEFAULT_EMAIL_MAX_WAIT_MINUTES = 15
 DEFAULT_SUPER_RECEIVER_EMAILS = "pagetmore2@126.com"
 
 # 提前抓完后的续跑策略：
@@ -1316,16 +1319,36 @@ class MonitorService:
             if email_first_delay_minutes < 1:
                 email_first_delay_minutes = 1
             raw_eval_batch = config_data.get("ai_eval_batch_size")
-            ai_eval_batch_size = max(1, min(200, int(raw_eval_batch if raw_eval_batch is not None else 5)))
+            ai_eval_batch_size = max(
+                1,
+                min(
+                    200,
+                    int(raw_eval_batch if raw_eval_batch is not None else DEFAULT_AI_EVAL_BATCH_SIZE),
+                ),
+            )
             # 单轮 AI 校验条数预算：到量就停，剩余留到下一轮，时间窗口只作兜底
             raw_tag_limit = config_data.get("ai_tag_batch_limit")
             ai_tag_batch_limit = max(1, min(100, int(raw_tag_limit if raw_tag_limit is not None else 12)))
             raw_real_threshold = config_data.get("email_real_voice_threshold")
             email_real_voice_threshold = max(
-                1, min(100, int(raw_real_threshold if raw_real_threshold is not None else 3))
+                1,
+                min(
+                    100,
+                    int(
+                        raw_real_threshold
+                        if raw_real_threshold is not None
+                        else DEFAULT_EMAIL_REAL_VOICE_THRESHOLD
+                    ),
+                ),
             )
             raw_max_wait = config_data.get("email_max_wait_minutes")
-            email_max_wait_minutes = max(1, min(10080, int(raw_max_wait if raw_max_wait is not None else 10)))
+            email_max_wait_minutes = max(
+                1,
+                min(
+                    10080,
+                    int(raw_max_wait if raw_max_wait is not None else DEFAULT_EMAIL_MAX_WAIT_MINUTES),
+                ),
+            )
 
             max_notes_count = int(config_data.get("max_notes_count", 200) or 200)
             start_date = str(config_data.get("start_date") or "").strip()
@@ -1715,7 +1738,16 @@ class MonitorService:
                         email_wait = max(5.0, next_email_ts - now_ts)
                     else:
                         if str(self.current_config.get("email_dispatch_mode") or "interval").strip().lower() == "count":
-                            email_wait = float(max(1, int(self.current_config.get("email_max_wait_minutes") or 10)) * 60)
+                            email_wait = float(
+                                max(
+                                    1,
+                                    int(
+                                        self.current_config.get("email_max_wait_minutes")
+                                        or DEFAULT_EMAIL_MAX_WAIT_MINUTES
+                                    ),
+                                )
+                                * 60
+                            )
                         else:
                             crawl_iv = int(self.current_config.get("interval_minutes", 60) or 60)
                             email_iv = max(1, int(self.current_config.get("email_interval_minutes") or crawl_iv or 5))
@@ -1861,10 +1893,24 @@ class MonitorService:
         email_first_delay_minutes = max(
             1, int(extra.get("email_first_delay_minutes") or email_interval_minutes)
         )
-        ai_eval_batch_size = max(1, min(200, int(extra.get("ai_eval_batch_size") or 5)))
+        ai_eval_batch_size = max(
+            1, min(200, int(extra.get("ai_eval_batch_size") or DEFAULT_AI_EVAL_BATCH_SIZE))
+        )
         ai_tag_batch_limit = max(1, min(100, int(extra.get("ai_tag_batch_limit") or 12)))
-        email_real_voice_threshold = max(1, min(100, int(extra.get("email_real_voice_threshold") or 3)))
-        email_max_wait_minutes = max(1, min(10080, int(extra.get("email_max_wait_minutes") or 10)))
+        email_real_voice_threshold = max(
+            1,
+            min(
+                100,
+                int(extra.get("email_real_voice_threshold") or DEFAULT_EMAIL_REAL_VOICE_THRESHOLD),
+            ),
+        )
+        email_max_wait_minutes = max(
+            1,
+            min(
+                10080,
+                int(extra.get("email_max_wait_minutes") or DEFAULT_EMAIL_MAX_WAIT_MINUTES),
+            ),
+        )
 
         resumed_rules = normalize_receiver_rules(extra.get("receiver_rules"))
         resumed_classified_excl = ",".join(
@@ -2526,8 +2572,20 @@ class MonitorService:
                     first_iv = int(self.current_config.get("email_first_delay_minutes") or email_iv)
                     effective_email_iv = first_iv if (self.total_emails_sent == 0 and self.batch_count == 0) else email_iv
                     if dispatch_mode == "count":
-                        max_wait_m = max(1, int(self.current_config.get("email_max_wait_minutes") or 10))
-                        real_th = max(1, int(self.current_config.get("email_real_voice_threshold") or 3))
+                        max_wait_m = max(
+                            1,
+                            int(
+                                self.current_config.get("email_max_wait_minutes")
+                                or DEFAULT_EMAIL_MAX_WAIT_MINUTES
+                            ),
+                        )
+                        real_th = max(
+                            1,
+                            int(
+                                self.current_config.get("email_real_voice_threshold")
+                                or DEFAULT_EMAIL_REAL_VOICE_THRESHOLD
+                            ),
+                        )
                         await crawler_manager.add_system_log(
                             f"🏁 [监控后台爬虫] 第 {self.current_round} 轮数据抓取已完成 "
                             f"(耗时 {elapsed_sec}s, 采集 {collected_cnt} 条, IP={utils.get_current_ip_nonblocking()})，"
@@ -2723,7 +2781,13 @@ class MonitorService:
     async def _count_dispatch_loop(self, initial_delay_seconds: Optional[float] = None):
         """定量真实信息发信调度：每M条触发一次Ollama判真，满N条真帖立刻发信，最长等待时间到兜底发送。"""
         self._count_wakeup_event = asyncio.Event()
-        max_wait_min = max(1, int(self.current_config.get("email_max_wait_minutes") or 10))
+        max_wait_min = max(
+            1,
+            int(
+                self.current_config.get("email_max_wait_minutes")
+                or DEFAULT_EMAIL_MAX_WAIT_MINUTES
+            ),
+        )
         max_wait_sec = float(max_wait_min * 60)
         now_ts = time.time()
         if initial_delay_seconds is not None:
@@ -2744,7 +2808,13 @@ class MonitorService:
                     await asyncio.sleep(2)
                     continue
 
-                max_wait_min = max(1, int(self.current_config.get("email_max_wait_minutes") or 10))
+                max_wait_min = max(
+                    1,
+                    int(
+                        self.current_config.get("email_max_wait_minutes")
+                        or DEFAULT_EMAIL_MAX_WAIT_MINUTES
+                    ),
+                )
                 max_wait_sec = float(max_wait_min * 60)
                 now_ts = time.time()
                 deadline_reached = (now_ts - window_start_ts) >= max_wait_sec
@@ -3603,9 +3673,24 @@ class MonitorService:
                 except Exception as dup_err:
                     utils.logger.warning(f"[MonitorService] Mark skipped duplicate notes failed: {dup_err}")
 
-            eval_batch_size = max(1, int(self.current_config.get("ai_eval_batch_size") or 5))
-            real_threshold = max(1, int(self.current_config.get("email_real_voice_threshold") or 3))
-            max_wait_minutes = max(1, int(self.current_config.get("email_max_wait_minutes") or 10))
+            eval_batch_size = max(
+                1,
+                int(self.current_config.get("ai_eval_batch_size") or DEFAULT_AI_EVAL_BATCH_SIZE),
+            )
+            real_threshold = max(
+                1,
+                int(
+                    self.current_config.get("email_real_voice_threshold")
+                    or DEFAULT_EMAIL_REAL_VOICE_THRESHOLD
+                ),
+            )
+            max_wait_minutes = max(
+                1,
+                int(
+                    self.current_config.get("email_max_wait_minutes")
+                    or DEFAULT_EMAIL_MAX_WAIT_MINUTES
+                ),
+            )
             enable_ai_tag = bool(self.current_config.get("enable_ai_tag", False))
             enable_ins_check = bool(self.current_config.get("enable_insurance_sales_check", False))
             only_send_real_voice = bool(self.current_config.get("only_send_real_user_voice", False))

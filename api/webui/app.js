@@ -2814,9 +2814,9 @@ document.addEventListener('DOMContentLoaded', () => {
     function updateEmailSchedulePreview() {
         if (!monitorEmailSchedulePreview) return;
         if (getSelectedEmailDispatchMode() === 'count') {
-            const mVal = Math.max(1, parseInt((monitorAiEvalBatchInput || {}).value || '5', 10) || 5);
-            const nVal = Math.max(1, parseInt((monitorRealVoiceThresholdInput || {}).value || '3', 10) || 3);
-            const maxWaitVal = Math.max(1, parseInt((monitorEmailMaxWaitInput || {}).value || '10', 10) || 10);
+            const mVal = Math.max(1, parseInt((monitorAiEvalBatchInput || {}).value || '10', 10) || 10);
+            const nVal = Math.max(1, parseInt((monitorRealVoiceThresholdInput || {}).value || '5', 10) || 5);
+            const maxWaitVal = Math.max(1, parseInt((monitorEmailMaxWaitInput || {}).value || '15', 10) || 15);
             monitorEmailSchedulePreview.style.color = '#15803d';
             monitorEmailSchedulePreview.textContent = `🎯 策略：每爬满 ${mVal} 条新帖触发一批模型判真，累计 ${nVal} 条真实信息立即发信；最长等待 ${formatMinutesReadable(maxWaitVal)} 兜底`;
             return;
@@ -2877,7 +2877,7 @@ document.addEventListener('DOMContentLoaded', () => {
         el.addEventListener('change', () => {
             const parsed = parseInt(el.value, 10);
             if (!parsed || parsed < 1) {
-                el.value = el === monitorAiEvalBatchInput ? '5' : (el === monitorRealVoiceThresholdInput ? '3' : '10');
+                el.value = el === monitorAiEvalBatchInput ? '10' : (el === monitorRealVoiceThresholdInput ? '5' : '15');
             }
             updateEmailSchedulePreview();
             updateMonitorLoadWarning();
@@ -3103,9 +3103,9 @@ document.addEventListener('DOMContentLoaded', () => {
             warnings.push('🎯 已开启【只发含有真实声音的帖子】：仅向邮箱推送含有真实用户声音的线索贴，其余帖子仅入库留档不发信。');
         }
         if (getSelectedEmailDispatchMode() === 'count') {
-            const mVal = Math.max(1, parseInt((monitorAiEvalBatchInput || {}).value || '5', 10) || 5);
-            const nVal = Math.max(1, parseInt((monitorRealVoiceThresholdInput || {}).value || '3', 10) || 3);
-            const maxWaitVal = Math.max(1, parseInt((monitorEmailMaxWaitInput || {}).value || '10', 10) || 10);
+            const mVal = Math.max(1, parseInt((monitorAiEvalBatchInput || {}).value || '10', 10) || 10);
+            const nVal = Math.max(1, parseInt((monitorRealVoiceThresholdInput || {}).value || '5', 10) || 5);
+            const maxWaitVal = Math.max(1, parseInt((monitorEmailMaxWaitInput || {}).value || '15', 10) || 15);
             warnings.push(`⏱️ 已开启【按条数触发发信】：每爬满 ${mVal} 条新帖判真、累计 ${nVal} 条真实信息即发，最长 ${maxWaitVal} 分钟兜底发信${aiTagOn ? '' : '（当前未开AI帖子打标，将按规则 real_user 计数）'}。`);
         }
         if (warnings.length > 0) {
@@ -3131,9 +3131,9 @@ document.addEventListener('DOMContentLoaded', () => {
             const dispatchMode = getSelectedEmailDispatchMode();
             const emailFirstDelay = Math.max(1, parseInt((monitorEmailFirstDelayInput || {}).value || (monitorEmailFirstPresetSelect || {}).value || '10', 10) || 10);
             const emailInterval = Math.max(1, parseInt((monitorEmailIntervalInput || {}).value || (monitorEmailIntervalSelect || {}).value || '60', 10) || 60);
-            const aiEvalBatchSize = Math.max(1, parseInt((monitorAiEvalBatchInput || {}).value || '5', 10) || 5);
-            const emailRealVoiceThreshold = Math.max(1, parseInt((monitorRealVoiceThresholdInput || {}).value || '3', 10) || 3);
-            const emailMaxWaitMinutes = Math.max(1, parseInt((monitorEmailMaxWaitInput || {}).value || '10', 10) || 10);
+            const aiEvalBatchSize = Math.max(1, parseInt((monitorAiEvalBatchInput || {}).value || '10', 10) || 10);
+            const emailRealVoiceThreshold = Math.max(1, parseInt((monitorRealVoiceThresholdInput || {}).value || '5', 10) || 5);
+            const emailMaxWaitMinutes = Math.max(1, parseInt((monitorEmailMaxWaitInput || {}).value || '15', 10) || 15);
             const maxNotes = parseInt(document.getElementById('monitor_max_notes_count').value) || 200;
             const startDate = document.getElementById('monitor_start_date').value;
             const endDate = document.getElementById('monitor_end_date').value;
@@ -3330,9 +3330,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     const crawlNext = data.next_crawl_time ? `爬虫: ${data.next_crawl_time}` : '';
                     if (cfg.email_dispatch_mode === 'count') {
                         const realCnt = data.pending_real_voice_count ?? 0;
-                        const realTh = cfg.email_real_voice_threshold || 3;
+                        const realTh = cfg.email_real_voice_threshold || 5;
                         const unEvalCnt = data.pending_unevaluated_count ?? 0;
-                        const evalM = cfg.ai_eval_batch_size || 5;
+                        const evalM = cfg.ai_eval_batch_size || 10;
                         const progLine = `真实: ${realCnt}/${realTh} 条 · 待AI: ${unEvalCnt}/${evalM} 条`;
                         const emailNext = data.next_run_time ? `兜底: ${data.next_run_time}` : '兜底: 计算中...';
                         statNextRun.innerHTML = crawlNext
@@ -3354,7 +3354,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 let crawlingDesc;
                 if (cfg.email_dispatch_mode === 'count') {
                     const realCnt = data.pending_real_voice_count ?? 0;
-                    const realTh = cfg.email_real_voice_threshold || 3;
+                    const realTh = cfg.email_real_voice_threshold || 5;
                     crawlingDesc = data.is_crawling
                         ? `🟢 抓取中 · 真实 ${realCnt}/${realTh}条`
                         : `🟢 待命中 · 真实 ${realCnt}/${realTh}条`;

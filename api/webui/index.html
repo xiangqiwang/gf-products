@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>XQEyes UGC商机嗅探</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css?v=20261216_v1">
+    <link rel="stylesheet" href="/static/style.css?v=20261216_v2">
 </head>
 <body>
     <div class="app-container">
@@ -649,7 +649,7 @@
                         <div class="monitor-primary-grid">
                             <div class="form-group">
                                 <label for="monitor_keywords">监控关键词 (英文逗号 , 分隔多词；每词独立查询、分别计数)</label>
-                                <input type="text" id="monitor_keywords" placeholder="例如：意外险,健康险,医疗险,宠物险,想买保险,求推荐保险,无锡车险" value="意外险,健康险,医疗险,宠物险,想买保险,求推荐保险,无锡车险">
+                                <input type="text" id="monitor_keywords" placeholder="例如：宠物险,旅游险,意外险,家财险,百万医疗" value="宠物险,旅游险,意外险,家财险,百万医疗">
                             </div>
                             <div class="form-group">
                                 <label for="monitor_interval">爬虫抓取节奏 (保护账号)</label>
@@ -722,27 +722,27 @@
                                         <div class="mode-row count-field">
                                             <label for="monitor_ai_eval_batch_size">判真批量 M</label>
                                             <input type="number" id="monitor_ai_eval_batch_size" name="ai_eval_batch_size"
-                                                   value="5" min="1" max="200">
+                                                   value="10" min="1" max="200">
                                             <span>条新帖</span>
                                             <small>每满 M 条触发一批模型判真</small>
                                         </div>
                                         <div class="mode-row count-field">
                                             <label for="monitor_email_real_voice_threshold">发信阈值 N</label>
                                             <input type="number" id="monitor_email_real_voice_threshold" name="email_real_voice_threshold"
-                                                   value="3" min="1" max="100">
+                                                   value="5" min="1" max="100">
                                             <span>条真实信息</span>
                                             <small>累计 N 条真实信息立即发信</small>
                                         </div>
                                         <div class="mode-row count-field">
                                             <label for="monitor_email_max_wait_minutes">最长等待</label>
                                             <input type="number" id="monitor_email_max_wait_minutes" name="email_max_wait_minutes"
-                                                   value="10" min="1" max="10080">
+                                                   value="15" min="1" max="10080">
                                             <span>分钟</span>
                                             <small>未满 N 条时由超时兜底发信</small>
                                         </div>
                                     </div>
                                     <div id="monitor-email-schedule-preview" class="schedule-preview">
-                                        🎯 策略：每 5 条新帖触发 AI 判真，累计 3 条真实信息立刻发信；最长等待 10 分钟兜底
+                                        🎯 策略：每 10 条新帖触发 AI 判真，累计 5 条真实信息立刻发信；最长等待 15 分钟兜底
                                     </div>
                                 </div>
                             </div>
@@ -1250,7 +1250,7 @@
     </div>
     <div id="ui-toast-container" class="ui-toast-container" aria-live="polite"></div>
 
-    <script src="/static/app.js?v=20261216_v1"></script>
+    <script src="/static/app.js?v=20261216_v2"></script>
     <script>
         // Use a robust observer to force and LOCK the one-year range
         (function() {

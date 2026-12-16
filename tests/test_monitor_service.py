@@ -1019,16 +1019,22 @@ def test_xhs_human_delay_distribution_is_wide_and_varied():
 
 
 def test_monitor_default_interval_and_receiver_email():
-    """验证监控默认配置已采用第2套规则：关键词、60分钟爬虫、首次10分钟/后续60分钟发信、深度200、评论+子评论+仅发真实声音全默认开启"""
+    """验证监控默认配置：截图关键词、60分钟爬虫、定量发信 M=10/N=5/15分钟兜底、深度200、评论+子评论+仅发真实声音全默认开启"""
     import config
 
     expected_crawl_kw = "车险,意外险,健康险,医疗险,宠物保险,想买保险,求推荐保险"
-    expected_monitor_kw = "意外险,健康险,医疗险,宠物险,想买保险,求推荐保险,无锡车险"
+    expected_monitor_kw = "宠物险,旅游险,意外险,家财险,百万医疗"
     res_html = client.get("/")
     assert res_html.status_code == 200
     assert '<option value="60" selected>' in res_html.text
     assert 'id="monitor_email_first_delay" name="email_first_delay_minutes"' in res_html.text
     assert 'value="10"' in res_html.text
+    assert 'id="monitor_ai_eval_batch_size" name="ai_eval_batch_size"' in res_html.text
+    assert 'id="monitor_email_real_voice_threshold" name="email_real_voice_threshold"' in res_html.text
+    assert 'id="monitor_email_max_wait_minutes" name="email_max_wait_minutes"' in res_html.text
+    assert 'value="10" min="1" max="200"' in res_html.text
+    assert 'value="5" min="1" max="100"' in res_html.text
+    assert 'value="15" min="1" max="10080"' in res_html.text
     assert 'id="monitor_max_notes_count" name="monitor_max_notes_count" placeholder="默认200" value="200"' in res_html.text
     assert 'id="monitor_enable_comments" name="monitor_enable_comments" checked' in res_html.text
     assert 'id="monitor_enable_sub_comments" name="monitor_enable_sub_comments" checked' in res_html.text
@@ -1046,6 +1052,10 @@ def test_monitor_default_interval_and_receiver_email():
         passed_cfg = mock_start.call_args[0][0]
         assert passed_cfg["keywords"] == expected_monitor_kw
         assert passed_cfg["interval_minutes"] == 60
+        assert passed_cfg["email_dispatch_mode"] == "count"
+        assert passed_cfg["ai_eval_batch_size"] == 10
+        assert passed_cfg["email_real_voice_threshold"] == 5
+        assert passed_cfg["email_max_wait_minutes"] == 15
         assert passed_cfg["email_first_delay_minutes"] == 10
         assert passed_cfg["email_interval_minutes"] == 60
         assert passed_cfg["max_notes_count"] == 200

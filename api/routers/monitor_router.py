@@ -2,7 +2,13 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Any, Optional, List
-from api.services.monitor_service import DEFAULT_MONITOR_KEYWORDS, monitor_service
+from api.services.monitor_service import (
+    DEFAULT_AI_EVAL_BATCH_SIZE,
+    DEFAULT_EMAIL_MAX_WAIT_MINUTES,
+    DEFAULT_EMAIL_REAL_VOICE_THRESHOLD,
+    DEFAULT_MONITOR_KEYWORDS,
+    monitor_service,
+)
 from api.services.env_check_service import env_check_service
 from tools.local_ai_tagger import DEFAULT_AI_MODEL, list_available_ai_models
 
@@ -43,9 +49,9 @@ class MonitorStartRequest(BaseModel):
     email_dispatch_mode: Optional[str] = "count"
     email_first_delay_minutes: Optional[int] = 10
     email_interval_minutes: Optional[int] = 60
-    ai_eval_batch_size: Optional[int] = 5
-    email_real_voice_threshold: Optional[int] = 3
-    email_max_wait_minutes: Optional[int] = 10
+    ai_eval_batch_size: Optional[int] = DEFAULT_AI_EVAL_BATCH_SIZE
+    email_real_voice_threshold: Optional[int] = DEFAULT_EMAIL_REAL_VOICE_THRESHOLD
+    email_max_wait_minutes: Optional[int] = DEFAULT_EMAIL_MAX_WAIT_MINUTES
     max_notes_count: Optional[int] = 200
     start_date: Optional[str] = ""
     end_date: Optional[str] = ""
