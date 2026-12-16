@@ -10,7 +10,11 @@ from api.services.monitor_service import (
     monitor_service,
 )
 from api.services.env_check_service import env_check_service
-from tools.local_ai_tagger import DEFAULT_AI_MODEL, list_available_ai_models
+from tools.local_ai_tagger import (
+    DEFAULT_AI_API_KEY,
+    DEFAULT_AI_MODEL,
+    list_available_ai_models,
+)
 
 router = APIRouter(prefix="/monitor", tags=["monitor"])
 
@@ -32,6 +36,10 @@ class ReceiverConfigRequest(BaseModel):
 class SalesKeywordsConfigRequest(BaseModel):
     hard_keywords: Optional[List[str]] = None
     weak_keywords: Optional[List[str]] = None
+
+
+class AiModelsRequest(BaseModel):
+    api_key: Optional[str] = None
 
 
 class EnvCheckRequest(BaseModel):
@@ -74,6 +82,7 @@ class MonitorStartRequest(BaseModel):
     only_send_real_user_voice: Optional[bool] = True
     ai_model: Optional[str] = DEFAULT_AI_MODEL
     ai_keep_alive: Optional[str] = "90s"
+    ai_api_key: Optional[str] = DEFAULT_AI_API_KEY
     sender_email: Optional[str] = "pagetmore@126.com"
     auth_code: Optional[str] = "GQZhDcvnAWhE7mAz"
     sender_pool: Optional[Any] = ""
@@ -235,9 +244,16 @@ async def resume_monitor():
 
 
 @router.get("/ai_models")
-async def get_supported_ai_models():
-    """获取支持的本地 Ollama 模型列表及本地安装状态"""
-    return await list_available_ai_models()
+async def get_supported_ai_models(api_key: Optional[str] = None):
+    """获取 NVIDIA NIM 云端模型 + 本机已安装 Ollama 模型。"""
+    return await list_available_ai_models(api_key=(api_key or "").strip() or None)
+
+
+@router.post("/ai_models")
+async def get_supported_ai_models_with_key(request: Optional[AiModelsRequest] = None):
+    """前端使用 POST 携带 UI 输入的 NIM Key 刷新模型列表，避免 key 出现在 URL。"""
+    key = ((request.api_key if request else "") or "").strip() or None
+    return await list_available_ai_models(api_key=key)
 
 
 @router.post("/check_env")

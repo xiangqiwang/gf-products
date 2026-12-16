@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>XQEyes UGC商机嗅探</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css?v=20261216_v2">
+    <link rel="stylesheet" href="/static/style.css?v=20261216_v3">
 </head>
 <body>
     <div class="app-container">
@@ -947,6 +947,15 @@
                                         <span id="fallback-toggle-label">收起备选模型</span> <span id="fallback-count" style="color:#64748b;">(0)</span>
                                     </button>
                                 </div>
+                                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px;">
+                                    <label for="monitor_ai_api_key" style="font-size: 0.84rem; font-weight: 600; color: #0369a1; margin: 0;">🔑 NVIDIA NIM API Key:</label>
+                                    <input type="password" id="monitor_ai_api_key" name="ai_api_key"
+                                           value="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"
+                                           placeholder="在此填写 NVIDIA NIM API Key"
+                                           autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"
+                                           style="flex: 1; min-width: 260px; max-width: 560px; padding: 5px 10px; border-radius: 6px; border: 1px solid #7dd3fc; font-size: 0.85rem; background: #ffffff; font-family: monospace;">
+                                    <span style="font-size: 0.78rem; color: #64748b;">仅用于 NVIDIA NIM 云端模型；本地 Ollama 不使用</span>
+                                </div>
                                 <!-- 备用模型多选：勾选顺序即失败切换顺序 -->
                                 <div id="monitor_fallback_models_box" class="fallback-models-panel">
                                     <div style="font-size: 0.8rem; color: #0f766e; margin-bottom: 6px;">
@@ -1250,7 +1259,7 @@
     </div>
     <div id="ui-toast-container" class="ui-toast-container" aria-live="polite"></div>
 
-    <script src="/static/app.js?v=20261216_v2"></script>
+    <script src="/static/app.js?v=20261216_v3"></script>
     <script>
         // Use a robust observer to force and LOCK the one-year range
         (function() {

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import asyncio
+import json
 import time
 import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
@@ -1021,6 +1022,7 @@ def test_xhs_human_delay_distribution_is_wide_and_varied():
 def test_monitor_default_interval_and_receiver_email():
     """验证监控默认配置：截图关键词、60分钟爬虫、定量发信 M=10/N=5/15分钟兜底、深度200、评论+子评论+仅发真实声音全默认开启"""
     import config
+    from tools.local_ai_tagger import DEFAULT_AI_API_KEY
 
     expected_crawl_kw = "车险,意外险,健康险,医疗险,宠物保险,想买保险,求推荐保险"
     expected_monitor_kw = "宠物险,旅游险,意外险,家财险,百万医疗"
@@ -1062,9 +1064,21 @@ def test_monitor_default_interval_and_receiver_email():
         assert passed_cfg["enable_comments"] is True
         assert passed_cfg["enable_sub_comments"] is True
         assert passed_cfg["only_send_real_user_voice"] is True
+        assert passed_cfg["ai_api_key"] == DEFAULT_AI_API_KEY
         assert passed_cfg["receiver_emails"] == "pagetmore2@126.com"
         assert passed_cfg["sender_email"] == "pagetmore@126.com"
         assert "ip_region" not in passed_cfg
+
+
+def test_nvidia_nim_api_key_is_not_exposed_in_status(monkeypatch):
+    """NVIDIA NIM Key 只保存在私有属性，不进入 /api/monitor/status 的 config。"""
+    monkeypatch.setattr(monitor_service, "current_config", {"keywords": "宠物险", "ai_model": "x/y"})
+    monkeypatch.setattr(monitor_service, "current_ai_api_key", "nvapi-private-key-for-test")
+
+    res = client.get("/api/monitor/status")
+    assert res.status_code == 200
+    assert "ai_api_key" not in res.json().get("config", {})
+    assert "nvapi-private-key-for-test" not in json.dumps(res.json(), ensure_ascii=False)
 
 
 @pytest.mark.asyncio

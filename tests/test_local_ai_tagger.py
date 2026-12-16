@@ -414,7 +414,7 @@ def test_api_monitor_ai_models_list_and_merge():
             {"name": "qwen3:1.7b"},
         ]
     }
-    with patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=mock_resp):
+    with patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=mock_resp) as mock_get:
         res = client.get("/api/monitor/ai_models")
         assert res.status_code == 200
         data = res.json()
@@ -424,6 +424,17 @@ def test_api_monitor_ai_models_list_and_merge():
         assert names[:2] == ["qwen3.5:2b-q4_K_M", "qwen3.5:0.8b-q8_0"]
         assert "qwen3:1.7b" in names
         assert all(m["installed"] is True for m in data["models"])
+
+        # UI 输入的 key 通过 POST 传入，并只打 NVIDIA NIM 的 /models
+        res_key = client.post("/api/monitor/ai_models", json={"api_key": "ui-nim-key"})
+        assert res_key.status_code == 200
+        assert res_key.json()["base_url"] == "https://integrate.api.nvidia.com/v1"
+        remote_calls = [
+            c for c in mock_get.call_args_list
+            if str(c.args[0]).startswith("https://integrate.api.nvidia.com/v1/models")
+        ]
+        assert len(remote_calls) >= 2  # GET + POST 各探测一次
+        assert remote_calls[-1].kwargs.get("headers", {}).get("Authorization") == "Bearer ui-nim-key"
 
 
 def test_webui_contains_ai_switch_and_real_voice_column():
@@ -452,6 +463,40 @@ def test_webui_contains_ai_switch_and_real_voice_column():
     assert "真实客户评论内容" in res_js.text
     assert "insuranceSalesFormat" in res_js.text
     assert "博主是否保险销售" in res_js.text
+
+
+def test_webui_contains_nvidia_nim_api_key_input():
+    res_html = client.get("/")
+    assert res_html.status_code == 200
+    assert 'id="monitor_ai_api_key" name="ai_api_key"' in res_html.text
+    assert 'value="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"' in res_html.text
+    assert "仅用于 NVIDIA NIM 云端模型" in res_html.text
+
+    res_js = client.get("/static/app.js")
+    assert "getNvidiaNimApiKey" in res_js.text
+    assert "ai_api_key: getNvidiaNimApiKey()" in res_js.text
+
+
+@pytest.mark.asyncio
+async def test_ui_nim_key_and_nim_base_url_are_passed_to_tagger(monkeypatch):
+    monkeypatch.setattr(monitor_service, "current_config", {
+        "enable_ai_tag": True,
+        "enable_insurance_sales_check": False,
+        "ai_model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+        "ai_models": ["nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"],
+    })
+    monkeypatch.setattr(monitor_service, "current_ai_api_key", "nvapi-from-ui")
+    monkeypatch.setattr(monitor_service, "_persist_ai_tags_to_db", AsyncMock())
+
+    notes = [{"note_id": "n1", "title": "求推荐旅行险", "desc": "下周出国"}]
+    with patch("api.services.monitor_service.tag_notes_batch_serially", new_callable=AsyncMock) as mock_tag, \
+         patch("api.services.monitor_service.crawler_manager") as mock_cm:
+        mock_cm.add_system_log = AsyncMock()
+        await monitor_service._apply_ai_tagging_and_sort(notes, crawler_is_busy=False)
+
+    kwargs = mock_tag.call_args.kwargs
+    assert kwargs["api_key"] == "nvapi-from-ui"
+    assert kwargs["base_url"] == "https://integrate.api.nvidia.com/v1"
 
 
 @pytest.mark.asyncio

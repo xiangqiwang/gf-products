@@ -48,8 +48,10 @@ from tools.email_sender import (
     render_monitor_status_html,
 )
 from tools.local_ai_tagger import (
+    DEFAULT_AI_API_KEY,
     DEFAULT_AI_MODEL,
     DEFAULT_KEEP_ALIVE,
+    NVIDIA_NIM_BASE_URL,
     infer_batch_theme,
     is_real_user_voice_note,
     resolve_ai_provider,
@@ -465,6 +467,8 @@ class MonitorService:
         self._crawler_task: Optional[asyncio.Task] = None
         
         self.current_config: Dict = {}
+        # NVIDIA NIM API Key 单独保存，不放入 current_config，避免 /api/monitor/status 暴露
+        self.current_ai_api_key: str = DEFAULT_AI_API_KEY
         self.last_run_time: str = ""
         self.next_run_time: str = ""
         self.next_crawl_time: str = ""
@@ -1399,6 +1403,8 @@ class MonitorService:
             ai_models = parsed_ai_models or [DEFAULT_AI_MODEL]
             ai_model = ai_models[0]  # 向后兼容：单数字段保存首选模型
             ai_keep_alive = str(config_data.get("ai_keep_alive") or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE
+            # UI 输入的 key 优先；留空时回落到已提交的 NVIDIA NIM 默认配置
+            ai_api_key = str(config_data.get("ai_api_key") or DEFAULT_AI_API_KEY).strip()
             title = str(config_data.get("title") or "").strip() or f"小红书监控: {keywords}"
 
             # 标记本监控关键词历史既有笔记为已推送，避免启动时旧数据误当增量发出（不干扰其他关键词记录）
@@ -1464,6 +1470,7 @@ class MonitorService:
                 "ai_model": ai_model,
                 "ai_models": ai_models,
                 "ai_keep_alive": ai_keep_alive,
+                "ai_api_key": ai_api_key,
                 "email_dispatch_mode": email_dispatch_mode,
                 "email_first_delay_minutes": email_first_delay_minutes,
                 "email_interval_minutes": email_interval_minutes,
@@ -1552,6 +1559,7 @@ class MonitorService:
                 "classified_exclude_keywords": classified_exclude_keywords,
                 "receiver_rules": receiver_rules,
             }
+            self.current_ai_api_key = ai_api_key
             if raw_rules_input is not None or raw_receiver is not None or raw_classified_excl is not None:
                 try:
                     await self.save_receiver_config(
@@ -1817,6 +1825,7 @@ class MonitorService:
             "ai_model",
             "ai_models",
             "ai_keep_alive",
+            "ai_api_key",
             "email_dispatch_mode",
             "email_first_delay_minutes",
             "email_interval_minutes",
@@ -2010,6 +2019,7 @@ class MonitorService:
             "classified_exclude_keywords": resumed_classified_excl,
             "receiver_rules": resumed_rules,
         }
+        self.current_ai_api_key = str(extra.get("ai_api_key") or DEFAULT_AI_API_KEY).strip()
 
         created_ms = 0
         if getattr(latest_task, "created_at", None):
@@ -3212,7 +3222,9 @@ class MonitorService:
             notes=notes_to_tag,
             model=ai_model,
             models=ai_models,
+            base_url=NVIDIA_NIM_BASE_URL,
             keep_alive=ai_keep_alive,
+            api_key=self.current_ai_api_key,
             db_path=db_path_obj,
             log_fn=crawler_manager.add_system_log,
             enable_post_tag=use_post_tag,
@@ -3279,7 +3291,9 @@ class MonitorService:
                 keyword=keyword,
                 model=ai_model,
                 models=ai_models,
+                base_url=NVIDIA_NIM_BASE_URL,
                 keep_alive=ai_keep_alive,
+                api_key=self.current_ai_api_key,
             )
         except Exception as exc:
             utils.logger.warning(f"[MonitorService] 批次主题归纳失败: {exc}")

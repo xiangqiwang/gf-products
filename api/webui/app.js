@@ -2772,6 +2772,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const monitorEnableInsuranceCheckCb = document.getElementById('monitor_enable_insurance_sales_check');
     const monitorOnlyRealVoiceCb = document.getElementById('monitor_only_send_real_user_voice');
     const monitorAiModelSelect = document.getElementById('monitor_ai_model');
+    const monitorAiApiKeyInput = document.getElementById('monitor_ai_api_key');
     const monitorCustomAiModelInput = document.getElementById('monitor_custom_ai_model');
     const btnRefreshAiModels = document.getElementById('btn-refresh-ai-models');
     const btnToggleFallback = document.getElementById('btn-toggle-fallback-models');
@@ -2792,6 +2793,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function getSelectedEmailDispatchMode() {
         return (monitorEmailModeIntervalRadio && monitorEmailModeIntervalRadio.checked) ? 'interval' : 'count';
+    }
+
+    function getNvidiaNimApiKey() {
+        return (monitorAiApiKeyInput ? monitorAiApiKeyInput.value : '').trim();
     }
 
     function syncEmailDispatchModeUI() {
@@ -2972,7 +2977,11 @@ document.addEventListener('DOMContentLoaded', () => {
             btnRefreshAiModels.textContent = '⏳ 检测中...';
         }
         try {
-            const resp = await fetch('/api/monitor/ai_models');
+            const resp = await fetch('/api/monitor/ai_models', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ api_key: getNvidiaNimApiKey() }),
+            });
             if (!resp.ok) throw new Error(`模型列表请求失败: ${resp.status}`);
             const data = await resp.json();
             const models = data.models || [];
@@ -3222,6 +3231,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         only_send_real_user_voice: onlySendRealUserVoice,
                         ai_model: aiModel,
                         ai_models: getSelectedAiModels(),
+                        ai_api_key: getNvidiaNimApiKey(),
                         sender_email: sender,
                         auth_code: auth,
                         sender_pool: senderPool,

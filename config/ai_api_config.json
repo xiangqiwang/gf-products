@@ -1,8 +1,8 @@
 {
   "_comment": "云端 AI API 配置（随仓库同步）。环境变量(含本机 .env)优先于本文件；Ollama 地址与本地模型不在此文件，始终读本机配置。",
-  "provider": "openai",
+  "provider": "nvidia",
   "base_url": "https://integrate.api.nvidia.com/v1",
-  "api_key": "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",
+  "api_key": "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",
   "model": "minimaxai/minimax-m3.1-flash",
   "reasoning_effort": "none",
   "auto_local_fallback": true

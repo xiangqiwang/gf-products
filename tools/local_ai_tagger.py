@@ -328,8 +328,8 @@ async def list_available_ai_models(
     """
     default_model = DEFAULT_AI_MODEL
 
-    # ---- 远程：用户指定的 6 个固定模型 ----
-    remote_url = resolve_ai_base_url("", "openai")
+    # ---- 远程：仅探测 NVIDIA NIM，不受通用 AI_BASE_URL 配置影响 ----
+    remote_url = NVIDIA_NIM_BASE_URL
     key = (api_key or DEFAULT_AI_API_KEY).strip()
     remote_reachable = False
     try:
