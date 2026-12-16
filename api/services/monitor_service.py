@@ -20,6 +20,7 @@ import re
 import sqlite3
 import tempfile
 import time
+import weakref
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -448,7 +449,10 @@ def _ensure_review_note_table() -> None:
 class MonitorService:
     def __init__(self):
         self._lock = asyncio.Lock()
-        self._dispatch_lock = asyncio.Lock()
+        self._dispatch_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = (
+            weakref.WeakKeyDictionary()
+        )
+        self._dispatch_lock_fallback: Optional[asyncio.Lock] = None
         self.is_running: bool = False
         self.status: str = "stopped"  # stopped, running, waiting, auth_expired, error
         self.is_crawling: bool = False  # 标记底层爬虫进程是否处于活跃抓取中
@@ -493,6 +497,21 @@ class MonitorService:
         self._creator_backfill_attempted_uids: Set[str] = set()
         # 是否持有系统防休眠锁（macOS caffeinate）
         self._sleep_guard_held: bool = False
+
+    @property
+    def _dispatch_lock(self) -> asyncio.Lock:
+        """按当前运行事件循环绑定并发互斥锁，避免多事件循环测试或重启时报跨 loop 异常。"""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            if self._dispatch_lock_fallback is None:
+                self._dispatch_lock_fallback = asyncio.Lock()
+            return self._dispatch_lock_fallback
+        lock = self._dispatch_locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._dispatch_locks[loop] = lock
+        return lock
 
     def _acquire_sleep_guard(self) -> bool:
         """任务运行期间阻止电脑空闲休眠（macOS caffeinate）。"""
@@ -1688,7 +1707,11 @@ class MonitorService:
                             await session.execute(
                                 update(MonitorTask)
                                 .where(MonitorTask.id == self.active_task_id)
-                                .values(status="stopped", is_crawling=0)
+                                .values(
+                                    status="stopped",
+                                    is_crawling=0,
+                                    extra_config=self._build_extra_config_payload(was_crawling=False),
+                                )
                             )
                             await session.commit()
                 except Exception as e:
@@ -2906,88 +2929,91 @@ class MonitorService:
         if not bool(self.current_config.get("enable_insurance_sales_check", False)):
             return
 
-        target_keywords = split_monitor_keywords(self.current_config.get("keywords", ""))
-        try:
-            async with get_session() as session:
-                if not session:
-                    return
-                where_clauses = [
-                    XhsNote.creator_is_insurance_sales == -1,
-                    XhsNote.add_ts >= self.monitor_start_ts - 5000,
-                ]
-                if target_keywords:
-                    where_clauses.append(XhsNote.source_keyword.in_(target_keywords))
-                res = await session.execute(
-                    select(XhsNote).where(*where_clauses).order_by(XhsNote.id.asc()).limit(80)
-                )
-                rows = res.scalars().all()
-        except Exception as e:
-            utils.logger.warning(f"[MonitorService] Query creator-pending notes failed: {e}")
-            return
+        # 与 _count_dispatch_tick 共享 _dispatch_lock，避免“定量主批次打标”和“作者补位”
+        # 同时读同一批未核查笔记并用旧快照回写覆盖掉已标好的真实用户结果。
+        async with self._dispatch_lock:
+            target_keywords = split_monitor_keywords(self.current_config.get("keywords", ""))
+            try:
+                async with get_session() as session:
+                    if not session:
+                        return
+                    where_clauses = [
+                        XhsNote.creator_is_insurance_sales == -1,
+                        XhsNote.add_ts >= self.monitor_start_ts - 5000,
+                    ]
+                    if target_keywords:
+                        where_clauses.append(XhsNote.source_keyword.in_(target_keywords))
+                    res = await session.execute(
+                        select(XhsNote).where(*where_clauses).order_by(XhsNote.id.asc()).limit(80)
+                    )
+                    rows = res.scalars().all()
+            except Exception as e:
+                utils.logger.warning(f"[MonitorService] Query creator-pending notes failed: {e}")
+                return
 
-        pending: List[Dict[str, Any]] = []
-        seen_uids: Set[str] = set()
-        for n in rows:
-            uid = str(getattr(n, "user_id", "") or "").strip()
-            if not uid or uid in seen_uids or uid in self._creator_backfill_attempted_uids:
-                continue
-            seen_uids.add(uid)
+            pending: List[Dict[str, Any]] = []
+            seen_uids: Set[str] = set()
+            for n in rows:
+                uid = str(getattr(n, "user_id", "") or "").strip()
+                if not uid or uid in seen_uids or uid in self._creator_backfill_attempted_uids:
+                    continue
+                seen_uids.add(uid)
 
-            def _int_val(attr: str, default: int) -> int:
-                raw = getattr(n, attr, None)
-                try:
-                    return default if raw is None else int(raw)
-                except (TypeError, ValueError):
-                    return default
+                def _int_val(attr: str, default: int) -> int:
+                    raw = getattr(n, attr, None)
+                    try:
+                        return default if raw is None else int(raw)
+                    except (TypeError, ValueError):
+                        return default
 
-            pending.append({
-                "note_id": str(getattr(n, "note_id", "") or ""),
-                "user_id": uid,
-                "nickname": getattr(n, "nickname", "") or "",
-                "title": getattr(n, "title", "") or "",
-                "desc": getattr(n, "desc", "") or "",
-                "comments": getattr(n, "comments", "") or "",
-                # 原样带回既有 AI 结果，避免持久化时把已打好的帖子标签覆盖成 -1
-                "ai_is_marketing": _int_val("ai_is_marketing", -1),
-                "has_real_user_voice": _int_val("has_real_user_voice", -1),
-                "real_user_voice_location": getattr(n, "real_user_voice_location", "") or "",
-                "real_user_voice_times": getattr(n, "real_user_voice_times", "") or "",
-                "real_user_voice_comments": getattr(n, "real_user_voice_comments", "") or "",
-                "ai_tag_reason": getattr(n, "ai_tag_reason", "") or "",
-                "ai_model": getattr(n, "ai_model", "") or "",
-                "ai_tagged_ts": _int_val("ai_tagged_ts", 0),
-                "quality_tag": getattr(n, "quality_tag", "normal") or "normal",
-                "quality_reason": getattr(n, "quality_reason", "") or "",
-                "creator_is_insurance_sales": -1,
-                "creator_insurance_reason": "",
-                "insurance_type": getattr(n, "insurance_type", "") or "",
-                "affluence_score": _int_val("affluence_score", -1),
-                "affluence_reason": getattr(n, "affluence_reason", "") or "",
-            })
+                pending.append({
+                    "note_id": str(getattr(n, "note_id", "") or ""),
+                    "user_id": uid,
+                    "nickname": getattr(n, "nickname", "") or "",
+                    "title": getattr(n, "title", "") or "",
+                    "desc": getattr(n, "desc", "") or "",
+                    "comments": getattr(n, "comments", "") or "",
+                    # 原样带回既有 AI 结果，避免持久化时把已打好的帖子标签覆盖成 -1
+                    "ai_is_marketing": _int_val("ai_is_marketing", -1),
+                    "has_real_user_voice": _int_val("has_real_user_voice", -1),
+                    "real_user_voice_location": getattr(n, "real_user_voice_location", "") or "",
+                    "real_user_voice_times": getattr(n, "real_user_voice_times", "") or "",
+                    "real_user_voice_comments": getattr(n, "real_user_voice_comments", "") or "",
+                    "ai_tag_reason": getattr(n, "ai_tag_reason", "") or "",
+                    "ai_model": getattr(n, "ai_model", "") or "",
+                    "ai_tagged_ts": _int_val("ai_tagged_ts", 0),
+                    "quality_tag": getattr(n, "quality_tag", "normal") or "normal",
+                    "quality_reason": getattr(n, "quality_reason", "") or "",
+                    "creator_is_insurance_sales": -1,
+                    "creator_insurance_reason": "",
+                    "insurance_type": getattr(n, "insurance_type", "") or "",
+                    "affluence_score": _int_val("affluence_score", -1),
+                    "affluence_reason": getattr(n, "affluence_reason", "") or "",
+                })
 
-        if not pending:
-            return
+            if not pending:
+                return
 
-        tag_limit = self._ai_batch_limit()
-        batch = pending[:tag_limit]
-        deferred = pending[tag_limit:]
-        # 只给本轮真正处理的作者打 attempted 标记，剩余的下一轮还能再捞出来
-        self._creator_backfill_attempted_uids.update(n["user_id"] for n in batch)
-        defer_desc = f"，本轮预算 {len(batch)} 条，剩 {len(deferred)} 条作者留下轮" if deferred else ""
-        await crawler_manager.add_system_log(
-            f"🧾 [作者核查补位] 本轮结束后发现 {len(pending)} 条记录的作者仍为「未核查」，"
-            f"立即补跑作者判定（命中缓存/规则时零模型调用）{defer_desc}...",
-            "info",
-        )
-        try:
-            await self._apply_ai_tagging_and_sort(
-                batch,
-                crawler_is_busy=False,
-                enable_post_tag=False,
-                enable_insurance_sales_check=True,
+            tag_limit = self._ai_batch_limit()
+            batch = pending[:tag_limit]
+            deferred = pending[tag_limit:]
+            # 只给本轮真正处理的作者打 attempted 标记，剩余的下一轮还能再捞出来
+            self._creator_backfill_attempted_uids.update(n["user_id"] for n in batch)
+            defer_desc = f"，本轮预算 {len(batch)} 条，剩 {len(deferred)} 条作者留下轮" if deferred else ""
+            await crawler_manager.add_system_log(
+                f"🧾 [作者核查补位] 本轮结束后发现 {len(pending)} 条记录的作者仍为「未核查」，"
+                f"立即补跑作者判定（命中缓存/规则时零模型调用）{defer_desc}...",
+                "info",
             )
-        except Exception as e:
-            utils.logger.warning(f"[MonitorService] Creator verdict backfill failed: {e}")
+            try:
+                await self._apply_ai_tagging_and_sort(
+                    batch,
+                    crawler_is_busy=False,
+                    enable_post_tag=False,
+                    enable_insurance_sales_check=True,
+                )
+            except Exception as e:
+                utils.logger.warning(f"[MonitorService] Creator verdict backfill failed: {e}")
 
     async def _persist_ai_tags_to_db(
         self,
@@ -3010,26 +3036,40 @@ class MonitorService:
                 if not session:
                     return
                 for n in tagged:
+                    tagged_ts = int(n.get("ai_tagged_ts", 0) or 0)
+                    sales_flag = int(n.get("creator_is_insurance_sales", -1))
+                    if tagged_ts > 0:
+                        update_values = {
+                            "ai_is_marketing": int(n.get("ai_is_marketing", -1)),
+                            "has_real_user_voice": int(n.get("has_real_user_voice", -1)),
+                            "real_user_voice_location": str(n.get("real_user_voice_location", "") or ""),
+                            "real_user_voice_times": str(n.get("real_user_voice_times", "") or ""),
+                            "real_user_voice_comments": str(n.get("real_user_voice_comments", "") or ""),
+                            "ai_tag_reason": str(n.get("ai_tag_reason", "") or ""),
+                            "ai_model": str(n.get("ai_model", "") or ""),
+                            "ai_tagged_ts": tagged_ts,
+                            "quality_tag": str(n.get("quality_tag", "normal") or "normal"),
+                            "quality_reason": str(n.get("quality_reason", "") or ""),
+                            "creator_is_insurance_sales": sales_flag,
+                            "creator_insurance_reason": str(n.get("creator_insurance_reason", "") or ""),
+                            "insurance_type": str(n.get("insurance_type", "") or ""),
+                            "affluence_score": int(n.get("affluence_score", -1) or -1),
+                            "affluence_reason": str(n.get("affluence_reason", "") or ""),
+                        }
+                    else:
+                        # 仅作者核查补位（ai_tagged_ts=0）：绝不把主帖原有 has_real_user_voice / ai_tagged_ts 洗成 -1
+                        update_values = {
+                            "creator_is_insurance_sales": sales_flag,
+                            "creator_insurance_reason": str(n.get("creator_insurance_reason", "") or ""),
+                        }
+                        if sales_flag == 1:
+                            update_values["ai_is_marketing"] = int(n.get("ai_is_marketing", 1))
+                            update_values["quality_tag"] = str(n.get("quality_tag", "peer_marketing") or "peer_marketing")
+                            update_values["quality_reason"] = str(n.get("quality_reason", "") or "")
                     await session.execute(
                         update(XhsNote)
                         .where(XhsNote.note_id == str(n["note_id"]))
-                        .values(
-                            ai_is_marketing=int(n.get("ai_is_marketing", -1)),
-                            has_real_user_voice=int(n.get("has_real_user_voice", -1)),
-                            real_user_voice_location=str(n.get("real_user_voice_location", "") or ""),
-                            real_user_voice_times=str(n.get("real_user_voice_times", "") or ""),
-                            real_user_voice_comments=str(n.get("real_user_voice_comments", "") or ""),
-                            ai_tag_reason=str(n.get("ai_tag_reason", "") or ""),
-                            ai_model=str(n.get("ai_model", "") or ""),
-                            ai_tagged_ts=int(n.get("ai_tagged_ts", 0) or 0),
-                            quality_tag=str(n.get("quality_tag", "normal") or "normal"),
-                            quality_reason=str(n.get("quality_reason", "") or ""),
-                            creator_is_insurance_sales=int(n.get("creator_is_insurance_sales", -1)),
-                            creator_insurance_reason=str(n.get("creator_insurance_reason", "") or ""),
-                            insurance_type=str(n.get("insurance_type", "") or ""),
-                            affluence_score=int(n.get("affluence_score", -1) or -1),
-                            affluence_reason=str(n.get("affluence_reason", "") or ""),
-                        )
+                        .values(**update_values)
                     )
                 for uid, c_info in creator_map.items():
                     if c_info.get("source") == "cache":

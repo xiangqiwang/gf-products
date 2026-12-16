@@ -2952,3 +2952,151 @@ async def test_manual_non_sales_is_not_overridden_by_post_ad_rule():
 
     assert notes[0]["creator_is_insurance_sales"] == 0
     assert summary["creator_results"]["u_manual_unmark"]["is_insurance_sales"] == 0
+
+
+@pytest.mark.asyncio
+async def test_timed_out_remote_model_demoted_to_end_across_batches():
+    """超时过的远程模型在后续批/新建实例里自动置后（但仍在本地兜底之前）。"""
+    from tools import local_ai_tagger as tagger_mod
+
+    calls_batch1 = []
+    calls_batch2 = []
+
+    async def fake_post_1(url, json=None, headers=None, **kw):
+        calls_batch1.append(json["model"])
+        if json["model"] == "z-ai/glm-5.3-flash":
+            raise httpx.ReadTimeout("timed out")
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {"choices": [{"finish_reason": "stop", "message": {"content": '{"ok": true}'}}]}
+        return resp
+
+    t1 = tagger_mod.LocalOllamaTagger(
+        models=["z-ai/glm-5.3-flash", "minimaxai/minimax-m3.1-flash", "qwen3.5:2b-q4_K_M"],
+        api_key="k",
+    )
+    c1 = httpx.AsyncClient()
+    c1.post = fake_post_1
+    res1 = await t1._chat_json(c1, "sys", "u", {"type": "object"})
+    assert res1 == {"ok": True}
+    assert calls_batch1 == ["z-ai/glm-5.3-flash", "minimaxai/minimax-m3.1-flash"]
+
+    # 即使冷却时间已过（新实例 + 清空冷却计时），只要仍在降权期内，glm 仍排在健康远程之后、本地之前
+    tagger_mod._MODEL_HEALTH_STATE["z-ai/glm-5.3-flash"]["cooldown_until"] = 0.0
+    t2 = tagger_mod.LocalOllamaTagger(
+        models=["z-ai/glm-5.3-flash", "minimaxai/minimax-m3.1-flash", "qwen3.5:2b-q4_K_M"],
+        api_key="k",
+    )
+    assert t2.ordered_model_names == [
+        "minimaxai/minimax-m3.1-flash",
+        "z-ai/glm-5.3-flash",
+        "qwen3.5:2b-q4_K_M",
+    ]
+
+    async def fake_post_2(url, json=None, headers=None, **kw):
+        calls_batch2.append(json["model"])
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {"choices": [{"finish_reason": "stop", "message": {"content": '{"ok": true}'}}]}
+        return resp
+
+    c2 = httpx.AsyncClient()
+    c2.post = fake_post_2
+    res2 = await t2._chat_json(c2, "sys", "u", {"type": "object"})
+    assert res2 == {"ok": True}
+    assert calls_batch2 == ["minimaxai/minimax-m3.1-flash"]
+
+
+def test_accuracy_guards_for_practitioner_and_non_recommend_experience():
+    """拦截第一人称从业理赔教学、明确非推荐自述及无推荐科普帖；保留正常求购/推荐。"""
+    from tools.local_ai_tagger import (
+        detect_obvious_insurance_marketing_note,
+        _should_downgrade_experience_recommend,
+    )
+
+    hit_prac, _ = detect_obvious_insurance_marketing_note(
+        "儿童保险正确配置顺序✅90%宝妈都买错了",
+        "做少儿理赔这么多年，我经手的孩子理赔，80%都是医疗险理赔。新手宝妈直接抄作业👇",
+    )
+    assert hit_prac is True
+
+    dg1, _ = _should_downgrade_experience_recommend(
+        "两岁娃一磕碰，我立刻补了意外险",
+        "我家这份是一年期少儿意外险：这里只分享我的实际配置，不是产品推荐。",
+        "博主分享自己配置经历",
+    )
+    assert dg1 is True
+
+    dg2, _ = _should_downgrade_experience_recommend(
+        "大雪遛毛孩子真的别大意",
+        "翻出宠物险才发现有等待期和既往症，别等去完医院才看条款。",
+        "博主科普等待期规则，无提问无销售入口",
+    )
+    assert dg2 is True
+
+    dg_keep, _ = _should_downgrade_experience_recommend(
+        "两次平安意外险踩坑记录",
+        "第一次摔跤门诊还没结束，推荐大家可以买一个。",
+        "博主分享理赔经历并推荐大家买意外险",
+    )
+    assert dg_keep is False
+
+
+def test_note_title_with_failure_keyword_not_flagged_as_error_log():
+    from tools.utils import is_failure_log_line
+
+    assert is_failure_log_line("[PROGRESS] Xiaohongshu collected: 用了4.5年的平安宠物保险续保失败🙄... | note=123") is False
+    assert is_failure_log_line("[store.xhs.update_xhs_note] xhs note: note_id=123 | title=用了4.5年的平安宠物保险续保失败🙄 | kw=宠物险") is False
+    assert is_failure_log_line("[AI打标] 模型 z-ai/glm-5.3-flash 失败(ReadTimeout): ReadTimeout(无详细信息)") is True
+
+
+@pytest.mark.asyncio
+async def test_persist_creator_only_does_not_wipe_tagged_post(tmp_path):
+    """作者核查补位（ai_tagged_ts=0, sales=0）写库时不能把已判真的主帖洗回 -1。"""
+    import config
+    from database.db_session import get_session
+    from database.models import XhsNote
+    from sqlalchemy import delete, select
+    from api.services.monitor_service import monitor_service as svc
+
+    old_opt = config.SAVE_DATA_OPTION
+    config.SAVE_DATA_OPTION = "sqlite"
+    nid = "persist_no_wipe_case_001"
+    now_ms = int(time.time() * 1000)
+    try:
+        async with get_session() as sess:
+            await sess.execute(delete(XhsNote).where(XhsNote.note_id == nid))
+            sess.add(XhsNote(
+                note_id=nid, user_id="u_nw", nickname="半自动", title="非广",
+                time=now_ms, last_update_time=now_ms,
+                ai_is_marketing=0, has_real_user_voice=1,
+                real_user_voice_location="帖子和评论区",
+                ai_model="minimaxai/minimax-m3.1-flash",
+                ai_tagged_ts=now_ms, quality_tag="real_user",
+                creator_is_insurance_sales=-1,
+            ))
+            await sess.commit()
+
+        # 模拟并发旧快照只完成了作者画像(ai_tagged_ts=0, sales=0)
+        await svc._persist_ai_tags_to_db([{
+            "note_id": nid,
+            "user_id": "u_nw",
+            "ai_is_marketing": -1,
+            "has_real_user_voice": -1,
+            "ai_tagged_ts": 0,
+            "quality_tag": "normal",
+            "creator_is_insurance_sales": 0,
+            "creator_insurance_reason": "普通个人生活号",
+        }])
+
+        async with get_session() as sess:
+            row = (await sess.execute(select(XhsNote).where(XhsNote.note_id == nid))).scalar_one()
+            assert row.has_real_user_voice == 1
+            assert row.quality_tag == "real_user"
+            assert row.ai_tagged_ts == now_ms
+            assert row.creator_is_insurance_sales == 0
+    finally:
+        async with get_session() as sess:
+            await sess.execute(delete(XhsNote).where(XhsNote.note_id == nid))
+            await sess.commit()
+        config.SAVE_DATA_OPTION = old_opt

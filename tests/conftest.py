@@ -75,6 +75,16 @@ def _init_isolated_pytest_db():
     asyncio.run(dispose_all_engines())
 
 
+@pytest.fixture(autouse=True)
+def _reset_ai_model_health_between_tests():
+    """Keep process-wide AI model timeout/cooldown state isolated between test cases."""
+    from tools.local_ai_tagger import reset_model_health_state
+
+    reset_model_health_state()
+    yield
+    reset_model_health_state()
+
+
 @pytest.fixture(scope="session")
 def project_root_path():
     """Return project root path"""

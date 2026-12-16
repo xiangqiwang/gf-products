@@ -209,6 +209,13 @@ _FAILURE_EN_RE = re.compile(
 )
 # 说明性文案里含“失败”但并非本次调用失败，判断前先剔除避免误标红
 _FAILURE_BENIGN_PHRASES = ("失败自动切换", "失败自动切")
+# 业务文本载体（笔记标题/正文预览）：避免帖名自带“续保失败”之类字眼把整行进度日志染红或标成 ERROR
+_USER_CONTENT_CARRIER_RES = (
+    re.compile(r"title=[^|\n]*"),
+    re.compile(r"desc=[^|\n]*"),
+    re.compile(r"collected:\s*[^|\n]*"),
+    re.compile(r"《[^》\n]*》"),
+)
 
 
 def is_failure_log_line(text: str) -> bool:
@@ -216,6 +223,8 @@ def is_failure_log_line(text: str) -> bool:
     s = str(text or "")
     for phrase in _FAILURE_BENIGN_PHRASES:
         s = s.replace(phrase, "")
+    for pat in _USER_CONTENT_CARRIER_RES:
+        s = pat.sub("", s)
     return bool(_FAILURE_CN_RE.search(s) or _FAILURE_EN_RE.search(s))
 
 

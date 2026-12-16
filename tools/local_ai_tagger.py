@@ -119,7 +119,76 @@ REMOTE_AI_TIMEOUT_SECONDS = float(os.getenv("AI_REMOTE_TIMEOUT_SECONDS", "30") o
 # 模型调用失败后的冷却时间（秒）：冷却期内后续调用直接跳过该模型，不再每条笔记都重试一遍。
 MODEL_FAIL_COOLDOWN_SECONDS = float(os.getenv("AI_MODEL_FAIL_COOLDOWN_SECONDS", "180") or 180)
 # 自动追加的备用远程模型数量上限（用户在界面手动多选的备用模型不受此限制）。
-MAX_AUTO_REMOTE_FALLBACKS = int(os.getenv("AI_MAX_REMOTE_FALLBACKS", "2") or 2)
+MAX_AUTO_REMOTE_FALLBACKS = int(os.getenv("AI_MAX_REMOTE_FALLBACKS", "3") or 3)
+# 超时/异常模型的降权保留时长（秒）：即便过了冷却期，曾超时的模型仍会排在健康远程模型后面（但仍在本地兜底之前），
+# 直到保留期结束或再次调用成功，避免每一轮/每一批都反复顶着超时模型卡 30s。
+MODEL_TIMEOUT_DEMOTE_SECONDS = float(os.getenv("AI_MODEL_TIMEOUT_DEMOTE_SECONDS", "1800") or 1800)
+
+# 进程级模型健康状态：{model_name: {"timeout_count": int, "fail_count": int, "cooldown_until": float, "demote_until": float}}
+_MODEL_HEALTH_STATE: Dict[str, Dict[str, Any]] = {}
+
+
+def reset_model_health_state() -> None:
+    """清空进程级模型健康与超时降权记录（供测试或显式重置使用）。"""
+    _MODEL_HEALTH_STATE.clear()
+
+
+def _is_timeout_exception(exc: BaseException) -> bool:
+    name = type(exc).__name__.lower()
+    if "timeout" in name or isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        return True
+    msg = str(exc or "").lower()
+    return "timeout" in msg or "timed out" in msg
+
+
+def _record_model_outcome(
+    model_name: str,
+    *,
+    success: bool,
+    exc: Optional[BaseException] = None,
+    cooldown_sec: float = MODEL_FAIL_COOLDOWN_SECONDS,
+) -> Tuple[float, bool]:
+    """更新进程级模型健康状态；返回 `(本次生效冷却秒数, 是否为超时)`。"""
+    clean = str(model_name or "").strip()
+    if not clean:
+        return 0.0, False
+    now = time.monotonic()
+    if success:
+        _MODEL_HEALTH_STATE.pop(clean, None)
+        return 0.0, False
+
+    st = _MODEL_HEALTH_STATE.setdefault(
+        clean,
+        {"timeout_count": 0, "fail_count": 0, "cooldown_until": 0.0, "demote_until": 0.0},
+    )
+    is_timeout = exc is not None and _is_timeout_exception(exc)
+    base_cd = max(0.0, float(cooldown_sec))
+    if is_timeout:
+        st["timeout_count"] = int(st.get("timeout_count") or 0) + 1
+        st["demote_until"] = now + max(base_cd, float(MODEL_TIMEOUT_DEMOTE_SECONDS))
+        effective_cd = base_cd
+    else:
+        st["fail_count"] = int(st.get("fail_count") or 0) + 1
+        # 非超时的瞬时 429/抖动用较短冷却，避免轻易把所有云端一起踢下线跌入小模型
+        err_str = str(exc or "").lower()
+        effective_cd = min(base_cd, 60.0) if ("429" in err_str or "too many requests" in err_str) else base_cd
+        st["demote_until"] = now + max(effective_cd, min(float(MODEL_TIMEOUT_DEMOTE_SECONDS), 600.0))
+    if effective_cd > 0:
+        st["cooldown_until"] = max(float(st.get("cooldown_until") or 0.0), now + effective_cd)
+    return effective_cd, is_timeout
+
+
+def _model_health_sort_tuple(cand: Dict[str, Any], idx: int, now: float) -> Tuple[int, int, int, int]:
+    """计算候选模型动态排序键：云端健康 -> 云端非超时失败 -> 云端曾超时 -> 本地 Ollama（兜底最后）。"""
+    tier = 0 if cand.get("is_remote") else 1
+    st = _MODEL_HEALTH_STATE.get(str(cand.get("name") or ""))
+    if not st or now >= float(st.get("demote_until") or 0.0):
+        return (tier, 0, 0, idx)
+    t_cnt = int(st.get("timeout_count") or 0)
+    f_cnt = int(st.get("fail_count") or 0)
+    # 曾超时过的模型 severity=2 放在同层末尾；非超时异常 severity=1 放中间；健康=0 放最前
+    severity = 2 if t_cnt > 0 else (1 if f_cnt > 0 else 0)
+    return (tier, severity, t_cnt + f_cnt, idx)
 
 # 远程固定模型（当前 NVIDIA NIM 实际可用）
 # 已移除 EOL 模型：moonshotai/kimi-k2.6（2026-11-15 下线）、z-ai/glm-5.3（2026-10-28 下线），
@@ -343,9 +412,10 @@ POST_SYSTEM_PROMPT = """请结合【标题 + 正文】整体判断小红书博�
    - 只要【标题】写了"求推荐/求助/求介绍/怎么买"，即便正文只有话题标签或为空，也必须判"明确求购"。
    - 先交代曾买过某保险、现在急需换购/补配更稳妥的产品，也算"明确求购"。
 2. "比较咨询"：拿两款及以上产品问"选哪个/哪个好/区别是什么"，正在认真选型（如"好医保和众安尊享选哪个""赔付型还是报销型"）。
-3. "经验推荐"：**仅限真实消费者本人**已买过/亲历后，以个人体验为主向他人推荐（如"推荐大家可以买一个""建议给爸妈也配一份""这款产品真的实用"），包括踩坑后的反向提醒。→ 算真实线索。
-   - 若正文带有销售转化动作或产品册结构（产品名 + 计划/保费/保额/保障项目拆解 + "留言目的地+天数我帮你算""私信领方案""帮你选"等），必须判"推广营销"，即使口吻是第一人称分享或"我帮你们划重点"也不算真实消费者经验。
-4. "已购分享"：仅晒已买的保单、讲理赔经历、吐槽服务、表达续保意愿或纯感受，**既不提问也不向他人推荐**。→ 不是线索。
+3. "经验推荐"：**仅限真实消费者本人**已买过/亲历后，以个人体验为主且**明确向他人推荐去购买某保险/经纪服务**（如"推荐大家可以买一个""建议给爸妈也配一份""这款产品真的实用"），且未声明"不是推荐"。→ 算真实线索。
+   - 若帖子只是提醒条款坑/等待期/注意看合同，或自述**"只分享我的实际配置，不是产品推荐"**，或仅仅**感谢自己已绑定的个人经纪人**但没有找新购买/也没号召别人去买，**一律判"已购分享"，不得判"经验推荐"**！
+   - 若正文带有销售转化动作、产品册结构或从业者理赔教学口吻（"做…理赔这么多年""我经手的孩子理赔""新手宝妈直接抄作业"+产品方案/"留言/私信帮你算"），必须判"推广营销"，不得判"经验推荐"或"已购分享"。
+4. "已购分享"：晒已买保单/配置、科普条款提醒、讲述自己理赔经历或感谢自己已有的经纪人、吐槽拒赔服务，**既不提问找人买，也没有号召他人购买**。→ 不是线索。
 5. "推广营销"：供方接单、明码标价、招兼职/招同行、推销产品、引流让用户发资料/加联系方式；先讲故事后推销也算此项。
    - 保险产品册式内容：拆解具体产品/计划/报价/保障项目、投保规则与免责条款，并留下"留言/私信/评论"测算或领取方案入口，属于典型获客营销，必须判"推广营销"，不得判"经验推荐"或"已购分享"。
    - "我啃完了整本册子帮你们划重点""想知道你的行程多少钱？留言目的地+天数我帮你算"这类供给侧整理+咨询入口，是销售转化，不是消费者提问。
@@ -1533,6 +1603,29 @@ _OBVIOUS_MARKETING_BROCHURE_RE = re.compile(
 _OBVIOUS_MARKETING_DISCLAIMER_RE = re.compile(
     r"(须符合条款|条款与条件|详情以保单|以保单合同为准|具体以合同|投保前请|免责声明)"
 )
+_OBVIOUS_MARKETING_PRACTITIONER_RE = re.compile(
+    r"(?:(?:我)?(?:做|干|从事|专做|经手).{0,10}(?:少儿|儿童|商业)?(?:理赔|核保|保险)(?:这么多年|多年|好几年|\d+\s*年)"
+    r"|我经手的.{0,12}(?:理赔|保单|客户)"
+    r"|(?:新手|宝妈|宝爸|父母).{0,6}直接抄作业)"
+)
+_EXPERIENCE_NON_RECOMMEND_RE = re.compile(
+    r"(?:不是产品推荐|并非产品推荐|不是推荐|并非推荐|不代表适合每|不构成投保建议|只分享我的实际配置|仅分享个人配置|在我经纪人的|我的保险经纪人)"
+)
+
+
+def _should_downgrade_experience_recommend(title: Any, desc: Any, post_reason: str = "") -> Tuple[bool, str]:
+    """当主帖被误判为「经验推荐」但含“非产品推荐”自白、已绑定经纪人致谢或无推荐依据时，退回已购分享。"""
+    text = f"{title or ''}\n{desc or ''}"
+    # 若正文同时有强求购意图（真买家自己也在问怎么买/求推荐），则不降级
+    if _match_strong_buyer_signal(title, desc):
+        return False, ""
+    m_disc = _EXPERIENCE_NON_RECOMMEND_RE.search(text)
+    if m_disc:
+        return True, f"含非推荐/已有经纪人自述「{m_disc.group(0)}」，归为已购分享"
+    reason = str(post_reason or "")
+    if reason and ("无提问" in reason or "无推荐" in reason) and not ("推荐" in reason.replace("无推荐", "")):
+        return True, "AI总结明确无提问与推荐动作，归为已购分享"
+    return False, ""
 
 
 def match_insurance_advisor_profile(
@@ -1575,6 +1668,9 @@ def detect_obvious_insurance_marketing_note(title: Any, desc: Any) -> Tuple[bool
     disclaimer = _OBVIOUS_MARKETING_DISCLAIMER_RE.search(text)
     if cta and (price or len(brochure_hits) >= 2):
         return True, f"含转化引导「{cta.group(0)[:24]}」+ 产品/保障拆解"
+    prac = _OBVIOUS_MARKETING_PRACTITIONER_RE.search(text)
+    if prac and len(brochure_hits) >= 1:
+        return True, f"含从业者理赔/配置教学口吻「{prac.group(0)[:24]}」"
     if disclaimer and price and len(brochure_hits) >= 3:
         return True, "产品报价/保障拆解 + 条款免责声明（产品册式营销）"
     return False, ""
@@ -3042,6 +3138,22 @@ class LocalOllamaTagger:
         self.base_url = cand["base_url"]
         self.is_remote = cand["is_remote"]
 
+    def _ordered_candidate_indices(self, now: Optional[float] = None) -> List[int]:
+        """按健康度动态排序候选索引：云端健康 -> 云端非超时失败 -> 云端曾超时（置后） -> 本地兜底最后。"""
+        ts = time.monotonic() if now is None else float(now)
+        total = len(self._candidates)
+        return [
+            idx for _, idx in sorted(
+                ((_model_health_sort_tuple(self._candidates[i], i, ts), i) for i in range(total)),
+                key=lambda item: item[0],
+            )
+        ]
+
+    @property
+    def ordered_model_names(self) -> List[str]:
+        """按当前健康度排序后的候选模型名列表（超时的远程模型排在健康远程模型后，本地仍在最后）。"""
+        return [self._candidates[i]["name"] for i in self._ordered_candidate_indices()]
+
     @property
     def model_names(self) -> List[str]:
         return [c["name"] for c in self._candidates]
@@ -3133,20 +3245,26 @@ class LocalOllamaTagger:
 
         total = len(self._candidates)
         now = time.monotonic()
-        # 按优先级顺序尝试，但跳过仍在冷却期内的失败模型（避免每条笔记都重试一遍挂掉的模型）
+        sorted_indices = self._ordered_candidate_indices(now)
+        # 跳过仍在冷却期内的失败模型（同时兼顾实例内和跨批进程级冷却）
         order = [
-            i for i in range(total)
-            if now >= self._model_cooldown_until.get(self._candidates[i]["name"], 0.0)
+            i for i in sorted_indices
+            if now >= max(
+                self._model_cooldown_until.get(self._candidates[i]["name"], 0.0),
+                float((_MODEL_HEALTH_STATE.get(self._candidates[i]["name"]) or {}).get("cooldown_until") or 0.0),
+            )
         ]
-        skipped = [self._candidates[i]["name"] for i in range(total) if i not in order]
+        skipped = [self._candidates[i]["name"] for i in sorted_indices if i not in order]
         if skipped:
             utils.logger.info(
                 f"[AI打标] 跳过冷却中的模型: {', '.join(skipped)}"
             )
         if not order:
-            # 全部模型都在冷却：清空冷却表重新尝试一轮，避免永久无模型可用
+            # 全部模型都在冷却：清空冷却表重新尝试一轮（仍保留超时置后的顺序）
             self._model_cooldown_until.clear()
-            order = list(range(total))
+            for st in _MODEL_HEALTH_STATE.values():
+                st["cooldown_until"] = 0.0
+            order = list(sorted_indices)
 
         last_exc: Optional[BaseException] = None
         for pos, idx in enumerate(order):
@@ -3154,6 +3272,7 @@ class LocalOllamaTagger:
             try:
                 result = await self._chat_json_once(client, messages, schema, max_predict)
                 self._model_cooldown_until.pop(self.model, None)
+                _record_model_outcome(self.model, success=True)
                 fallback_tag = "，备用接管" if pos > 0 else ""
                 utils.logger.info(
                     f"🎯 [AI打标] {call_label} 最终使用模型: {self.model} "
@@ -3162,13 +3281,16 @@ class LocalOllamaTagger:
                 return result
             except Exception as exc:
                 last_exc = exc
-                cooldown = max(0.0, float(MODEL_FAIL_COOLDOWN_SECONDS))
-                if cooldown > 0:
-                    self._model_cooldown_until[self.model] = time.monotonic() + cooldown
+                effective_cd, is_timeout = _record_model_outcome(
+                    self.model, success=False, exc=exc, cooldown_sec=MODEL_FAIL_COOLDOWN_SECONDS
+                )
+                if effective_cd > 0:
+                    self._model_cooldown_until[self.model] = time.monotonic() + effective_cd
                 err_detail = str(exc).strip() or f"{type(exc).__name__}(无详细信息)"
+                timeout_hint = "，后续请求已自动置后" if is_timeout else ""
                 utils.logger.warning(
                     f"[AI打标] 模型 {self.model} 失败({type(exc).__name__}): {err_detail[:150]}；"
-                    f"冷却 {int(cooldown)}s"
+                    f"冷却 {int(effective_cd)}s{timeout_hint}"
                 )
                 if pos + 1 < len(order):
                     utils.logger.info(
@@ -3371,6 +3493,11 @@ class LocalOllamaTagger:
                     # intent 是判定真实线索的唯一依据；非保险内容即使像求助也不算保险线索
                     post_has_real_voice = intent in ("明确求购", "比较咨询", "经验推荐") and llm_type != "非保险"
                     post_is_marketing = intent == "推广营销"
+                    if post_has_real_voice and intent == "经验推荐":
+                        downgrade, dg_reason = _should_downgrade_experience_recommend(title, desc, post_reason)
+                        if downgrade:
+                            post_has_real_voice = False
+                            post_reason = f"{post_reason}（{dg_reason}）" if post_reason else dg_reason
                 else:
                     # 兼容旧响应：模型未返回 intent 时退回 category 口径
                     post_is_marketing = cat == "供方接单或营销推广"
@@ -3791,9 +3918,11 @@ async def tag_notes_batch_serially(
         )
 
     if len(tagger.model_names) > 1:
+        ordered_names = tagger.ordered_model_names
+        reordered_hint = " · 已将曾超时/异常模型置后" if ordered_names != tagger.model_names else ""
         await asyncio.to_thread(
             utils.logger.info,
-            f"[AI打标] 候选模型链（失败自动切换）: {' -> '.join(tagger.model_names)}",
+            f"[AI打标] 候选模型链（失败自动切换{reordered_hint}）: {' -> '.join(ordered_names)}",
         )
 
     async def _unload_ollama_model() -> None:

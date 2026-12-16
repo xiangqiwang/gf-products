@@ -3,7 +3,7 @@
   "provider": "openai",
   "base_url": "https://integrate.api.nvidia.com/v1",
   "api_key": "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",
-  "model": "z-ai/glm-5.3-flash",
+  "model": "minimaxai/minimax-m3.1-flash",
   "reasoning_effort": "none",
   "auto_local_fallback": true
 }
