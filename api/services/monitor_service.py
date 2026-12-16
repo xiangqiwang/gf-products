@@ -38,6 +38,7 @@ from api.schemas.crawler import (
     SaveDataOptionEnum
 )
 from api.services.crawler_manager import crawler_manager
+from tools.keyword_derivation import expand_keywords as expand_monitor_keywords
 from tools.email_sender import (
     DEFAULT_BRAND_NAME,
     EmailSender,
@@ -264,10 +265,15 @@ def normalize_receiver_rules(raw_rules: Any) -> List[Dict[str, str]]:
 
 
 def note_matches_keywords(note: Dict[str, Any], target_keywords: List[str]) -> bool:
-    """Return True if target_keywords is empty or matches note's source_keyword."""
+    """Return True if target_keywords is empty or matches note's source_keyword.
+
+    关键词派生开启时，派生搜索词与它的主关键词等价匹配，避免派生词抓到的
+    真实线索在邮件过滤环节被当作「其他关键词」漏发。
+    """
     if not target_keywords:
         return True
-    target_set = {kw.strip().lower() for kw in target_keywords if kw and kw.strip()}
+    effective = expand_monitor_keywords(target_keywords)
+    target_set = {kw.strip().lower() for kw in effective if kw and kw.strip()}
     if not target_set:
         return True
     source_kws = split_monitor_keywords((note or {}).get("source_keyword") or "")
@@ -1409,7 +1415,7 @@ class MonitorService:
 
             # 标记本监控关键词历史既有笔记为已推送，避免启动时旧数据误当增量发出（不干扰其他关键词记录）
             self.monitor_start_ts = int(time.time() * 1000)
-            target_keywords = split_monitor_keywords(keywords)
+            target_keywords = expand_monitor_keywords(split_monitor_keywords(keywords))
             try:
                 from database.db_session import create_tables
                 await create_tables()
@@ -2426,6 +2432,17 @@ class MonitorService:
         max_notes = int(self.current_config.get("max_notes_count", 20) or 20)
         sort_type = self.current_config.get("search_sort_type", "latest")
 
+        # 关键词派生：主词 + 同义/场景/口语派生词一起搜，扩大真实线索召回面。
+        # 派生开关遵循 current_config / 环境变量；归因仍按等价集处理（见 expand_monitor_keywords）。
+        crawl_keywords = ",".join(expand_monitor_keywords(split_monitor_keywords(keywords)))
+        derived_cnt = len(split_monitor_keywords(crawl_keywords)) - len(split_monitor_keywords(keywords))
+        if derived_cnt > 0:
+            await crawler_manager.add_system_log(
+                f"🔎 [关键词派生] 已按 {keywords} 自动派生 {derived_cnt} 个同义/场景/口语搜索词，"
+                f"本轮共搜索 {len(split_monitor_keywords(crawl_keywords))} 个词以扩大召回（结果按主关键词等价归因）",
+                "info"
+            )
+
         if max_notes > 40:
             await crawler_manager.add_system_log(
                 f"💡 [监控配置] 本轮将按您设定的深度 {max_notes} 运行（已自动开启已入库去重、0 评论跳过及宽幅随机人类停顿）",
@@ -2457,7 +2474,7 @@ class MonitorService:
                 platform=PlatformEnum.XHS,
                 login_type=LoginTypeEnum.QRCODE,
                 crawler_type=CrawlerTypeEnum.SEARCH,
-                keywords=keywords,
+                keywords=crawl_keywords,
                 start_page=1,
                 max_notes_count=max_notes,
                 start_date=self.current_config.get("start_date", ""),
@@ -2942,7 +2959,7 @@ class MonitorService:
         # 与 _count_dispatch_tick 共享 _dispatch_lock，避免“定量主批次打标”和“作者补位”
         # 同时读同一批未核查笔记并用旧快照回写覆盖掉已标好的真实用户结果。
         async with self._dispatch_lock:
-            target_keywords = split_monitor_keywords(self.current_config.get("keywords", ""))
+            target_keywords = expand_monitor_keywords(split_monitor_keywords(self.current_config.get("keywords", "")))
             try:
                 async with get_session() as session:
                     if not session:
@@ -3624,7 +3641,7 @@ class MonitorService:
         from tools.local_ai_tagger import _lookup_db_comments
 
         keywords = self.current_config.get("keywords", "")
-        target_keywords = split_monitor_keywords(keywords)
+        target_keywords = expand_monitor_keywords(split_monitor_keywords(keywords))
         target_keyword_set = {kw.lower() for kw in target_keywords}
         unpushed_notes = []
         try:
