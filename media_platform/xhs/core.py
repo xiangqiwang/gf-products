@@ -1030,6 +1030,7 @@ class XiaoHongShuCrawler(AbstractCrawler):
         from tools.local_ai_tagger import (
             is_creator_insurance_cache_valid,
             match_obvious_insurance_sales_profile,
+            match_insurance_advisor_profile,
         )
 
         # 1. Zero-request cache lookup from xhs_creator
@@ -1184,6 +1185,28 @@ class XiaoHongShuCrawler(AbstractCrawler):
             utils.logger.warning(f"[保险销售排查] 获取作者作品列表失败 ({user_id}): {e}")
 
         if bio_desc or recent_titles:
+            adv_hit, adv_reason = match_insurance_advisor_profile(
+                nickname=creator_nick,
+                bio_desc=bio_desc,
+                recent_titles=recent_titles,
+            )
+            if adv_hit:
+                note_detail["creator_is_insurance_sales"] = 1
+                note_detail["creator_insurance_reason"] = adv_reason
+                await xhs_store.save_creator_insurance_profile(
+                    user_id=user_id,
+                    nickname=creator_nick,
+                    bio_desc=bio_desc,
+                    recent_titles=recent_titles,
+                    is_insurance_sales=1,
+                    reason=adv_reason,
+                    source="rule_profile",
+                    checked_ts=now_ms,
+                )
+                utils.logger.info(
+                    f"🛡️ [保险销售排查] 简介+作品直判命中: {creator_nick or user_id} -> {adv_reason}"
+                )
+                return
             await xhs_store.save_creator_insurance_profile(
                 user_id=user_id,
                 nickname=creator_nick,

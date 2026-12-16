@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>XQEyes UGC商机嗅探</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css?v=20261215_v2">
+    <link rel="stylesheet" href="/static/style.css?v=20261216_v1">
 </head>
 <body>
     <div class="app-container">
@@ -1233,7 +1233,24 @@
         </div>
     </div>
 
-    <script src="/static/app.js?v=20261215_v2"></script>
+    <div id="modal-ui-confirm" class="modal ui-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="ui-confirm-title">
+        <div class="modal-content ui-confirm-content">
+            <div class="modal-header">
+                <h3 id="ui-confirm-title">请确认</h3>
+                <span class="close-modal" id="ui-confirm-close" role="button" aria-label="关闭">&times;</span>
+            </div>
+            <div class="modal-body">
+                <div id="ui-confirm-message" class="ui-confirm-message"></div>
+                <div class="ui-confirm-actions">
+                    <button type="button" class="btn btn-secondary-outline" id="ui-confirm-cancel">取消</button>
+                    <button type="button" class="btn btn-primary" id="ui-confirm-ok">确认</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div id="ui-toast-container" class="ui-toast-container" aria-live="polite"></div>
+
+    <script src="/static/app.js?v=20261216_v1"></script>
     <script>
         // Use a robust observer to force and LOCK the one-year range
         (function() {

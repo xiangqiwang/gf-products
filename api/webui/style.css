@@ -827,6 +827,70 @@ input[type="checkbox"].ai-switch-control.switch-fallback:checked::before {
     color: var(--text-color);
 }
 
+/* In-page confirm dialog & toast (avoid native dialogs being auto-dismissed in embedded webviews) */
+.ui-confirm-content {
+    width: min(92vw, 460px);
+    margin: 12vh auto 0;
+}
+
+.ui-confirm-message {
+    white-space: pre-line;
+    color: var(--text-color);
+    font-size: 0.92rem;
+    line-height: 1.7;
+    margin-bottom: 18px;
+    word-break: break-word;
+}
+
+.ui-confirm-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+.ui-toast-container {
+    position: fixed;
+    top: 20px;
+    right: 20px;
+    z-index: 2000;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+}
+
+.ui-toast {
+    min-width: 220px;
+    max-width: 420px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    background: var(--surface-color);
+    color: var(--text-color);
+    box-shadow: 0 10px 20px rgba(0, 0, 0, 0.12);
+    font-size: 0.86rem;
+    line-height: 1.5;
+    pointer-events: auto;
+    animation: uiToastIn 0.18s ease-out;
+}
+
+.ui-toast.success {
+    border-color: #86efac;
+    color: #166534;
+    background: #f0fdf4;
+}
+
+.ui-toast.error {
+    border-color: #fca5a5;
+    color: #991b1b;
+    background: #fef2f2;
+}
+
+@keyframes uiToastIn {
+    from { transform: translateY(-6px); opacity: 0; }
+    to { transform: translateY(0); opacity: 1; }
+}
+
 /* Tabs in Modal */
 .task-tabs {
     display: flex;

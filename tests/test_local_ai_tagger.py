@@ -2682,3 +2682,124 @@ def test_failure_log_lines_are_red_in_console(monkeypatch):
     from api.services.crawler_manager import crawler_manager
     assert crawler_manager._parse_log_level("[保险销售排查] 获取作者主页简介失败") == "error"
     assert crawler_manager._parse_log_level("[AI打标] 候选模型链（失败自动切换）: a -> b") != "error"
+
+
+def test_obvious_insurance_marketing_note_rule_catches_brochure_cta_and_ignores_buyer_inquiry():
+    """产品册报价/保障拆解 + 留言测算应判营销；普通消费者询价不能误伤。"""
+    from tools.local_ai_tagger import detect_obvious_insurance_marketing_note
+
+    title = "出国7天才RM31？旅游险别再乱买了"
+    desc = (
+        "我把 Great Eastern 的 Travel For More+ 整本册子啃完了，重点帮你们划好：\n"
+        "7天一个人 RM31 起（计划A）；计划B 海外医疗最高 RM300,000；航班延误每6小时 RM200；\n"
+        "既往病症不保，须符合条款与条件，详情以保单合同为准。\n"
+        "想知道你的行程多少钱？留言「目的地 + 天数」，我帮你算。"
+    )
+    hit, reason = detect_obvious_insurance_marketing_note(title, desc)
+    assert hit is True
+    assert "转化引导" in reason
+
+    # 普通消费者询价：没有销售转化入口与产品册结构，不应命中
+    hit2, _ = detect_obvious_insurance_marketing_note(
+        "旅游险多少钱？求推荐",
+        "想买旅游险，去日本7天大概多少钱？有靠谱的推荐吗？",
+    )
+    assert hit2 is False
+
+
+def test_insurance_advisor_profile_rule_requires_professional_bio_and_titles():
+    """简介含保险知识 + 规划定位，且近期至少 2 篇保险作品，应零 token 判销售。"""
+    from tools.local_ai_tagger import match_insurance_advisor_profile
+
+    hit, reason = match_insurance_advisor_profile(
+        nickname="Sifu Louis",
+        bio_desc=(
+            "🇲🇾 Sifu Louis｜Life Planning\n"
+            "🛡️ 保险知识：孕期、医疗、旅行\n"
+            "🏠 房产经验：买房、分租、报税"
+        ),
+        recent_titles=[
+            "出国7天才RM31？旅游险别再乱买了",
+            "买房3年内卖，利润要缴30%税？",
+            "看不懂医疗卡？搞懂这6个词就不会买错",
+            "买了保险≠有保障！这5处不查等于白买",
+        ],
+    )
+    assert hit is True
+    assert "保险专业/规划定位" in reason
+
+    # 仅一句“保险知识学习中”、没有规划/服务定位，不直判
+    hit2, _ = match_insurance_advisor_profile(
+        nickname="普通用户",
+        bio_desc="保险知识学习中，记录生活",
+        recent_titles=["百万医疗险怎么选", "周末去哪儿玩"],
+    )
+    assert hit2 is False
+
+
+@pytest.mark.asyncio
+async def test_brochure_sales_post_overrides_llm_experience_recommendation():
+    """即使模型误判为「经验推荐」，规则兜底也要把产品册销售帖改判为营销。"""
+    from tools.local_ai_tagger import LocalOllamaTagger
+
+    tagger = LocalOllamaTagger(model="qwen3.5:2b-q4_K_M", keep_alive="0")
+
+    async def fake_post(url, json=None, **kwargs):
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status = MagicMock()
+        payload = {
+            "author_goal": "博主以自身研究体验向他人推荐旅游险产品及方案选择，属主动推荐型真实线索",
+            "intent": "经验推荐",
+            "category": "消费者求服务或提问",
+            "insurance_type": "意外险",
+            "affluence_score": -1,
+            "affluence_evidence": [],
+            "affluence_reason": "未发现消费力证据",
+        }
+        mock_resp.json.return_value = {
+            "message": {"content": __import__("json").dumps(payload, ensure_ascii=False)}
+        }
+        return mock_resp
+
+    note = {
+        "note_id": "brochure_sales_1",
+        "nickname": "Sifu Louis",
+        "title": "出国7天才RM31？旅游险别再乱买了",
+        "desc": (
+            "把某旅游险册子啃完了帮你们划重点：7天RM31起（计划A）；计划B海外医疗最高RM300,000；"
+            "航班延误每6小时RM200；既往病症不保，须符合条款与条件，详情以保单合同为准。"
+            "想知道你的行程多少钱？留言「目的地 + 天数」，我帮你算。"
+        ),
+        "comments": "",
+        "creator_is_insurance_sales": 0,
+    }
+    with patch("tools.local_ai_tagger.httpx.AsyncClient.post", side_effect=fake_post):
+        async with httpx.AsyncClient() as client:
+            res = await tagger.classify_single_note(client, note)
+
+    assert res["ai_is_marketing"] == 1
+    assert res["has_real_user_voice"] == 0
+    assert res["quality_tag"] == "peer_marketing"
+    assert "规则识别为保险营销内容" in res["ai_tag_reason"]
+
+
+def test_manual_sales_mark_suppresses_stale_real_voice_and_deal_score():
+    """人工标记为销售后，即使历史 has_real_user_voice=1，也不能继续算真实线索或成交机会。"""
+    from tools.local_ai_tagger import is_real_user_voice_note, score_deal_opportunity
+
+    note = {
+        "note_id": "manual_sales_stale_voice",
+        "creator_is_insurance_sales": 1,
+        "has_real_user_voice": 1,
+        "real_user_voice_location": "帖子",
+        "ai_is_marketing": 0,
+        "quality_tag": "peer_marketing",
+        "title": "出国7天才RM31？旅游险别再乱买了",
+        "desc": "留言目的地+天数我帮你算",
+        "ip_location": "浙江",
+        "insurance_type": "意外险",
+    }
+    assert is_real_user_voice_note(note) is False
+    deal = score_deal_opportunity(note)
+    assert deal["score"] == 0
+    assert deal["level"] == "none"

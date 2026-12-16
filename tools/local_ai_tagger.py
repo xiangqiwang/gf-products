@@ -338,20 +338,24 @@ INSURANCE_TYPE_ENUM_CHOICES: List[str] = list(INSURANCE_TYPES) + ["非保险", "
 
 POST_SYSTEM_PROMPT = """请结合【标题 + 正文】整体判断小红书博主发这篇帖子的真实意图（intent）、内容性质（category）与保险类型。
 
-一、intent（必填，五选一）——这是判定"是否真实线索"的唯一依据：
+一、intent（必填，六选一）——这是判定"是否真实线索"的唯一依据：
 1. "明确求购"：博主自己或家人有需求，发帖找人帮忙买——求推荐、求介绍、怎么买、求靠谱经纪人、求方案、求报价对比。
    - 只要【标题】写了"求推荐/求助/求介绍/怎么买"，即便正文只有话题标签或为空，也必须判"明确求购"。
    - 先交代曾买过某保险、现在急需换购/补配更稳妥的产品，也算"明确求购"。
 2. "比较咨询"：拿两款及以上产品问"选哪个/哪个好/区别是什么"，正在认真选型（如"好医保和众安尊享选哪个""赔付型还是报销型"）。
-3. "经验推荐"：博主已买过，**主动向他人推荐产品或给出配置建议**（如"推荐大家可以买一个""建议给爸妈也配一份""这款产品真的实用"），包括踩坑后的反向提醒。→ 算真实线索。
+3. "经验推荐"：**仅限真实消费者本人**已买过/亲历后，以个人体验为主向他人推荐（如"推荐大家可以买一个""建议给爸妈也配一份""这款产品真的实用"），包括踩坑后的反向提醒。→ 算真实线索。
+   - 若正文带有销售转化动作或产品册结构（产品名 + 计划/保费/保额/保障项目拆解 + "留言目的地+天数我帮你算""私信领方案""帮你选"等），必须判"推广营销"，即使口吻是第一人称分享或"我帮你们划重点"也不算真实消费者经验。
 4. "已购分享"：仅晒已买的保单、讲理赔经历、吐槽服务、表达续保意愿或纯感受，**既不提问也不向他人推荐**。→ 不是线索。
 5. "推广营销"：供方接单、明码标价、招兼职/招同行、推销产品、引流让用户发资料/加联系方式；先讲故事后推销也算此项。
+   - 保险产品册式内容：拆解具体产品/计划/报价/保障项目、投保规则与免责条款，并留下"留言/私信/评论"测算或领取方案入口，属于典型获客营销，必须判"推广营销"，不得判"经验推荐"或"已购分享"。
+   - "我啃完了整本册子帮你们划重点""想知道你的行程多少钱？留言目的地+天数我帮你算"这类供给侧整理+咨询入口，是销售转化，不是消费者提问。
 6. "无关"：内容与保险无关（如上门喂猫求助/接单、房产租售等）。
 
 边界规则：
 - "已购分享"即便提到保险公司名称或产品名，只要没有提问/求推荐、也没有向他人推荐，也**不是**线索。
 - 品牌话题活动帖（正文只有 #话题#、口吻像使用分享）若没有第一人称需求或提问，判"已购分享"或"推广营销"，不要判成"明确求购"。
 - 显式否定购买（"不买了/退保吧/大家别买/太坑了"）不算"明确求购"。
+- 判断"经验推荐"前先找有没有销售转化入口：出现"留言/私信 + 帮你算/帮你选/领方案/报价"时，优先按"推广营销"处理。
 
 二、category（必填，三选一，由 intent 推导）：
 - intent="明确求购"/"比较咨询"/"经验推荐" → "消费者求服务或提问"
@@ -362,7 +366,7 @@ POST_SYSTEM_PROMPT = """请结合【标题 + 正文】整体判断小红书博�
 - "车险"：交强险、商业车险、车损险、三者险、新能源车险、车辆续保/报价
 - "医疗险"：百万医疗险、中高端医疗、免健告医疗、防癌医疗、惠民保、门急诊/住院报销
 - "健康险"：重疾险、防癌险（给付型）、癌症复发险、护理险等疾病保障
-- "意外险"：个人/少儿/老人意外险、团体意外险、学平险、旅游出行意外险
+- "意外险"：个人/少儿/老人意外险、团体意外险、学平险、旅游险/旅行险、旅游出行意外险（含航班延误、行李延误、海外医疗等旅行保障）
 - "寿险"：定期寿险、纯保障型终身寿险、人寿保险
 - "投资保险"：年金险、储蓄险、分红险、增额终身寿、万能险、教育金、养老年金、个人养老金、税优健康险、投连险
 - "宠物险"：宠物医疗险、宠物保险、猫狗保险、爱宠保障卡
@@ -488,6 +492,14 @@ POST_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
     {
         "role": "assistant",
         "content": '{"author_goal":"博主参与品牌话题活动，以宠物口吻展示家财险组合并引导投保，属活动内容而非个人求购","intent":"推广营销","category":"供方接单或营销推广","insurance_type":"财产险"}',
+    },
+    {
+        "role": "user",
+        "content": "博主昵称：某生活规划师\n标题：出国7天才RM31？旅游险别再乱买了\n正文：把某旅游险册子啃完了，帮你们划重点：7天RM31起；计划A/B/C怎么选；航班延误、行李延误、海外医疗分别赔多少；投保前注意既往症不保、以保单合同为准；想知道你的行程多少钱？留言「目的地+天数」，我帮你算。",
+    },
+    {
+        "role": "assistant",
+        "content": '{"author_goal":"博主拆解旅游险产品册的报价、计划与保障项目，并用留言测算引导获客，属保险营销推广","intent":"推广营销","category":"供方接单或营销推广","insurance_type":"意外险"}',
     },
 ]
 
@@ -1048,6 +1060,7 @@ INSURANCE_CREATOR_SYSTEM_PROMPT = """请根据小红书博主的“昵称 + 主�
    - 昵称或简介明示保险从业、经纪人、顾问、保单规划/整理、团队招募或保险机构；
    - 或近期作品列表中有多篇聚焦保险科普测评、险种对比（重疾险/医疗险/年金险/增额终身寿/学平险）、保费测算、理赔案例引流、投保方案推荐，即便昵称看似普通宝妈/生活号，本质是高频输出保险内容获客；
    - 或作品列表数量少但高度集中于**供给侧推销/科普引流**：即使主页仅有 3~10 篇作品，只要绝大多数（≥70%）是保险产品推荐、保险测评、投保攻略、保单方案、增员招募等内容，同样判 true。
+   - **简介专业定位优先**：若主页简介明确写有“保险知识/保险科普/保险规划/保单规划/保障规划/Life Planning/财务规划/理财规划”等专业服务定位，且近期作品中有 ≥2 篇涉及具体险种、产品报价、保障拆解或投保攻略（如“旅游险别再乱买”“买了保险≠有保障”“看不懂医疗卡怎么买错”），即使保险作品不占多数、夹杂大量生活/房产/运动内容，也必须判 true；不得以“保险内容占比不足70%”作为反证。
 2. 返回 is_insurance_sales=false（非保险销售/普通个人用户）：
    - 近期作品以日常生活、育儿、工作、宠物、租房、闲置、美食旅游等非保险内容为主，仅含少量站在**消费者自身立场**发帖的内容；
    - 明确属于消费者个人诉求：**提问/咨询买哪款**（如“21岁应该买哪个百万医疗险”）、**找靠谱顾问/求推荐**（如“求靠谱的保险经纪人”）、**消费者自发找拼团省钱**（如“才发现宠物险拼团，人多便宜有一起的嘛”）、**吐槽/维权理赔**，即便主页总作品只有 1~4 篇、或简介为空，只要没有销售侧测评/攻略/方案/招人内容，一律判 false。
@@ -1093,6 +1106,24 @@ INSURANCE_CREATOR_FEW_SHOTS: List[Dict[str, str]] = [
     {
         "role": "assistant",
         "content": '{"profile_summary":"主页全是旅游美食养猫等个人生活分享，仅1篇站在消费者立场维权吐槽自己的保单，不是保险销售","is_insurance_sales":false}',
+    },
+    {
+        "role": "user",
+        "content": (
+            "博主昵称：某生活规划师\n"
+            "主页简介：Life Planning｜保险知识：孕期、医疗、旅行｜房产经验｜生活日常\n"
+            "近期作品标题(6篇)：\n"
+            "1. 出国7天才RM31？旅游险别再乱买了\n"
+            "2. 买房3年内卖，利润要缴30%税？\n"
+            "3. 看不懂医疗卡？搞懂这6个词就不会买错\n"
+            "4. 买了保险≠有保障！这5处不查等于白买\n"
+            "5. 周末带娃去公园\n"
+            "6. 业余羽毛球比赛复盘"
+        ),
+    },
+    {
+        "role": "assistant",
+        "content": '{"profile_summary":"简介以 Life Planning 与保险知识定位，近期多篇作品拆解旅游险价格、医疗卡与保单避坑，属保险规划获客号","is_insurance_sales":true}',
     },
 ]
 
@@ -1474,6 +1505,82 @@ def match_obvious_insurance_sales_profile(nickname: str = "", bio_desc: str = ""
     level, kw = classify_sales_keyword_hit(nickname=nickname, bio_desc=bio_desc)
     if level == "hard":
         return True, f"昵称/主页简介包含明确保险从业特征词「{kw}」"
+    return False, ""
+
+
+_ADVISOR_BIO_INSURANCE_RE = re.compile(
+    r"(保险知识|保险科普|保险规划|保单规划|保障规划|保险咨询|保险方案|保险顾问|保险经纪|保险代理)"
+)
+_ADVISOR_BIO_PLANNING_RE = re.compile(
+    r"(life\s*planning|life\s*planner|保险规划|保单规划|保障规划|保险咨询|保险方案|财务规划|理财规划|家庭保障|风险管理|规划)",
+    re.I,
+)
+_INSURANCE_TITLE_SIGNAL_RE = re.compile(
+    r"(保险|医疗险|重疾险|意外险|旅游险|旅行险|宠物险|车险|寿险|年金|储蓄险|医疗卡|保单|投保|核保|理赔|保费|保额|保障)"
+)
+_OBVIOUS_MARKETING_CTA_RE = re.compile(
+    r"(?:留言|评论区|私信|扣\s*1|滴滴|发我|告诉我|加我)[^\n。！？]{0,40}"
+    r"(?:帮你算|帮你看|帮你选|帮你配|帮你做|给方案|发方案|出方案|报价|测算|定制|领取)"
+    r"|(?:想知道|想了解)[^\n。！？]{0,24}(?:多少钱|怎么买|怎么选)[^\n。！？]{0,30}"
+    r"(?:留言|私信|评论)[^\n。！？]{0,30}(?:帮你|给|领)"
+)
+_OBVIOUS_MARKETING_PRODUCT_RE = re.compile(
+    r"(旅游险|旅行险|医疗险|重疾险|意外险|宠物险|车险|寿险|年金险|储蓄险|家财险|百万医疗|学平险|惠民保|保险)"
+)
+_OBVIOUS_MARKETING_PRICE_RE = re.compile(
+    r"(?:计划\s*[A-D一二三四]|保费|保额|多少钱|RM\s*\d+|¥\s*\d+|\d+\s*元(?:起|/年)?|每年[^\n]{0,12}\d+)",
+    re.I,
+)
+_OBVIOUS_MARKETING_BROCHURE_RE = re.compile(
+    r"(保障|赔付|理赔|投保|核保|免赔|既往症|条款与条件|保单合同|航班延误|行李延误|海外医疗|紧急医疗|医疗卡|买了保险|别再乱买|怎么选|怎么买|避坑|测评|攻略|必看|投保前)"
+)
+_OBVIOUS_MARKETING_DISCLAIMER_RE = re.compile(
+    r"(须符合条款|条款与条件|详情以保单|以保单合同为准|具体以合同|投保前请|免责声明)"
+)
+
+
+def match_insurance_advisor_profile(
+    nickname: str = "",
+    bio_desc: str = "",
+    recent_titles: Optional[List[str]] = None,
+) -> Tuple[bool, str]:
+    """Zero-token rule: bio positions as insurance planning/knowledge + multiple insurance titles.
+
+    用于覆盖「生活号里夹带几篇保险内容」的保险规划/获客号：只要简介同时具备保险专业定位
+    与规划/服务定位，且近期作品中有 >=2 篇涉及保险/保障内容，即可直接判为销售，不再要求
+    保险作品占比达到 70%。
+    """
+    bio = _clean_topic_tags(str(bio_desc or ""))
+    if not bio:
+        return False, ""
+    if not (_ADVISOR_BIO_INSURANCE_RE.search(bio) and _ADVISOR_BIO_PLANNING_RE.search(bio)):
+        return False, ""
+    titles = [str(t or "").strip() for t in (recent_titles or []) if str(t or "").strip()]
+    hit_titles = [t for t in titles if _INSURANCE_TITLE_SIGNAL_RE.search(t)]
+    if len(hit_titles) >= 2:
+        return True, f"简介含保险专业/规划定位且近期 {len(hit_titles)} 篇作品涉及保险内容"
+    return False, ""
+
+
+def detect_obvious_insurance_marketing_note(title: Any, desc: Any) -> Tuple[bool, str]:
+    """Zero-token rule: catch product-brochure/quote-table posts with lead-gen CTA.
+
+    重点拦截「保险产品册拆解 + 报价/保障表 + 留言/私信帮你算」这类销售帖，避免模型把
+    它们误判为真实用户的「经验推荐」。普通消费者询价（如“旅游险多少钱？求推荐”）不会命中。
+    """
+    text = f"{title or ''}\n{desc or ''}"
+    if not text.strip():
+        return False, ""
+    if not _OBVIOUS_MARKETING_PRODUCT_RE.search(text):
+        return False, ""
+    cta = _OBVIOUS_MARKETING_CTA_RE.search(text)
+    price = _OBVIOUS_MARKETING_PRICE_RE.search(text)
+    brochure_hits = sorted({m.group(0) for m in _OBVIOUS_MARKETING_BROCHURE_RE.finditer(text)})
+    disclaimer = _OBVIOUS_MARKETING_DISCLAIMER_RE.search(text)
+    if cta and (price or len(brochure_hits) >= 2):
+        return True, f"含转化引导「{cta.group(0)[:24]}」+ 产品/保障拆解"
+    if disclaimer and price and len(brochure_hits) >= 3:
+        return True, "产品报价/保障拆解 + 条款免责声明（产品册式营销）"
     return False, ""
 
 
@@ -2026,7 +2133,11 @@ def is_real_user_voice_note(note: Dict[str, Any]) -> bool:
         ai_mkt = 1 if bool(ai_mkt_raw) else -1
 
     q_tag = (n.get("quality_tag") or "normal").strip()
-    is_marketing = (creator_ins == 1) or (ai_mkt == 1) or (ai_mkt == -1 and q_tag == "peer_marketing")
+    loc = (n.get("real_user_voice_location") or "").strip()
+    # 作者已被判定/人工标记为保险销售时：主帖不算真实线索，但评论区仍可能有真实客户询价
+    if creator_ins == 1:
+        return has_voice == 1 and "评论" in loc
+    is_marketing = (ai_mkt == 1) or (ai_mkt == -1 and q_tag == "peer_marketing")
     return (has_voice == 1) or (has_voice == -1 and q_tag == "real_user" and not is_marketing)
 
 
@@ -3273,6 +3384,17 @@ class LocalOllamaTagger:
                 post_has_real_voice = bool(post_res.get("post_has_real_voice", False))
                 post_reason = str(post_res.get("reason") or "").strip()
 
+        # 规则兜底：产品册/报价表 + 留言测算等强转化结构直接判营销，避免模型误判为「经验推荐」
+        rule_marketing, rule_marketing_reason = detect_obvious_insurance_marketing_note(title, desc)
+        if rule_marketing:
+            if not post_is_marketing:
+                prev_reason = post_reason
+                post_reason = f"规则识别为保险营销内容（{rule_marketing_reason}）"
+                if prev_reason:
+                    post_reason += f"；AI原判: {prev_reason}"
+            post_is_marketing = True
+            post_has_real_voice = False
+
         # 作者消费潜力：只对「真实想买保险」的作者评分，销售/纯观点不给分
         author_affluence_score: Optional[int] = None
         author_affluence_reason = ""
@@ -3896,6 +4018,29 @@ async def tag_notes_batch_serially(
                             continue
                         if kw_level == "weak":
                             weak_hint = f"昵称/主页简介含疑似保险从业特征词「{kw_hit}」"
+
+                        # 1b-2. 简介含保险/规划专业定位 + 多篇保险作品：零 token 直判，避免小模型被生活帖带偏
+                        adv_hit, adv_reason = match_insurance_advisor_profile(
+                            nickname=nickname,
+                            bio_desc=bio_desc,
+                            recent_titles=recent_titles,
+                        )
+                        if adv_hit:
+                            verdict = {
+                                "is_insurance_sales": 1,
+                                "reason": adv_reason,
+                                "source": "rule_advisor_profile",
+                                "checked_ts": now_ms,
+                                "nickname": nickname,
+                            }
+                            creator_cache[uid] = verdict
+                            await asyncio.to_thread(
+                                _save_db_creator_insurance_result,
+                                db_path, uid, 1, adv_reason, "rule_advisor_profile", now_ms,
+                                nickname=nickname, bio_desc=bio_desc, recent_titles=recent_titles,
+                            )
+                            await _emit(f"🛡️ [作者直判] {nickname or uid} => 是保险销售 ({adv_reason})", "info")
+                            continue
 
                         # 1c. Homepage list evaluation (0ms skip if totally clean, else 1 Ollama call)
                         # 注意：命中 weak 词时不走"主页干净即非销售"的短路，必须让模型看到该线索后裁决

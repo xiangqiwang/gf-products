@@ -297,9 +297,17 @@ def build_notes_excel(
                 display_reason,
             ]
             if include_ai_cols:
-                voice_lbl = format_real_user_voice_label(
-                    item.get("has_real_user_voice", -1),
-                    item.get("real_user_voice_location", ""),
+                try:
+                    _creator_is_sales = int(item.get("creator_is_insurance_sales", -1))
+                except (TypeError, ValueError):
+                    _creator_is_sales = -1
+                voice_lbl = (
+                    ("是（评论区）" if "评论" in str(item.get("real_user_voice_location") or "") else "否")
+                    if _creator_is_sales == 1
+                    else format_real_user_voice_label(
+                        item.get("has_real_user_voice", -1),
+                        item.get("real_user_voice_location", ""),
+                    )
                 )
                 row_data.extend([voice_lbl, item.get("ai_tag_reason") or "-"])
             if use_insurance_cols:
@@ -313,8 +321,15 @@ def build_notes_excel(
                 vc_txt = format_voice_comments_plain_text(resolved_voice_comments[idx - 1])
                 row_data.append(vc_txt or "-")
             if use_insurance_type_col:
+                try:
+                    _creator_is_sales_for_type = int(item.get("creator_is_insurance_sales", -1))
+                except (TypeError, ValueError):
+                    _creator_is_sales_for_type = -1
                 row_data.append(
-                    format_insurance_type_label(
+                    "-"
+                    if _creator_is_sales_for_type == 1
+                    and "评论" not in str(item.get("real_user_voice_location") or "")
+                    else format_insurance_type_label(
                         item.get("insurance_type"),
                         item.get("has_real_user_voice", -1),
                     )

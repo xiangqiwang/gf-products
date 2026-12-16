@@ -13,6 +13,77 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     initDefaultDates();
 
+    // ---- In-page confirm / toast (embedded webviews may auto-dismiss native dialogs) ----
+    function uiToast(message, type = 'info', duration = 2800) {
+        const container = document.getElementById('ui-toast-container');
+        const text = String(message || '');
+        if (!container) {
+            console.log(text);
+            return;
+        }
+        const el = document.createElement('div');
+        el.className = `ui-toast ${type}`;
+        el.textContent = text;
+        container.appendChild(el);
+        setTimeout(() => {
+            el.style.opacity = '0';
+            el.style.transition = 'opacity 0.18s ease';
+            setTimeout(() => el.remove(), 200);
+        }, duration);
+    }
+
+    function uiConfirm(options = {}) {
+        if (typeof options === 'string') options = { message: options };
+        const modal = document.getElementById('modal-ui-confirm');
+        if (!modal) {
+            return Promise.resolve(window.confirm(String(options.message || '')));
+        }
+        const titleEl = document.getElementById('ui-confirm-title');
+        const msgEl = document.getElementById('ui-confirm-message');
+        const okBtn = document.getElementById('ui-confirm-ok');
+        const cancelBtn = document.getElementById('ui-confirm-cancel');
+        const closeBtn = document.getElementById('ui-confirm-close');
+        if (titleEl) titleEl.textContent = options.title || '请确认';
+        if (msgEl) msgEl.textContent = options.message || '';
+        if (okBtn) {
+            okBtn.textContent = options.confirmText || '确认';
+            okBtn.className = options.danger ? 'btn btn-danger' : 'btn btn-primary';
+        }
+        if (cancelBtn) cancelBtn.textContent = options.cancelText || '取消';
+        modal.style.display = 'block';
+
+        return new Promise((resolve) => {
+            let settled = false;
+            const cleanup = (result) => {
+                if (settled) return;
+                settled = true;
+                modal.style.display = 'none';
+                if (okBtn) okBtn.removeEventListener('click', onOk);
+                if (cancelBtn) cancelBtn.removeEventListener('click', onCancel);
+                if (closeBtn) closeBtn.removeEventListener('click', onCancel);
+                modal.removeEventListener('click', onBackdrop);
+                document.removeEventListener('keydown', onKeydown);
+                resolve(result);
+            };
+            const onOk = () => cleanup(true);
+            const onCancel = () => cleanup(false);
+            const onBackdrop = (ev) => {
+                if (ev.target === modal) cleanup(false);
+            };
+            const onKeydown = (ev) => {
+                if (ev.key === 'Escape') cleanup(false);
+            };
+            if (okBtn) okBtn.addEventListener('click', onOk);
+            if (cancelBtn) cancelBtn.addEventListener('click', onCancel);
+            if (closeBtn) closeBtn.addEventListener('click', onCancel);
+            modal.addEventListener('click', onBackdrop);
+            document.addEventListener('keydown', onKeydown);
+            setTimeout(() => {
+                try { if (okBtn) okBtn.focus(); } catch (_) {}
+            }, 0);
+        });
+    }
+
     // ---- Navigation Logic ----
     const navItems = document.querySelectorAll('.nav-item');
     const sections = document.querySelectorAll('.view-section');
@@ -683,9 +754,18 @@ document.addEventListener('DOMContentLoaded', () => {
         const flag = (val === null || val === undefined || val === '') ? -1 : Number(val);
         const loc = row.real_user_voice_location ? String(row.real_user_voice_location).trim() : '';
         const aiReason = row.ai_tag_reason ? escapeHtml(String(row.ai_tag_reason)) : '';
+        const creatorIsSales = Number(row.creator_is_insurance_sales) === 1;
         if (flag === 1) {
-            const label = loc ? `是 (${escapeHtml(loc)})` : '是';
-            const isCommentOnly = loc === '评论区';
+            let displayLoc = loc;
+            if (creatorIsSales) {
+                if (loc.includes('评论')) {
+                    displayLoc = '评论区';
+                } else {
+                    return `<span class="badge" style="background:#fee2e2;color:#b91c1c;padding:3px 8px;border-radius:12px;font-size:0.78rem;font-weight:600;white-space:nowrap;display:inline-block;" title="博主已标记为保险销售，主帖视为商业引流">否</span>`;
+                }
+            }
+            const label = displayLoc ? `是 (${escapeHtml(displayLoc)})` : '是';
+            const isCommentOnly = displayLoc === '评论区';
             const bg = isCommentOnly ? '#e0f2fe' : '#dcfce7';
             const fg = isCommentOnly ? '#0369a1' : '#15803d';
             const icon = isCommentOnly ? '💬' : '🎯';
@@ -738,6 +818,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const insuranceTypeFormat = (val, row) => {
         if (!row || Number(row.has_real_user_voice) !== 1) {
+            return `<span style="color:#94a3b8;">-</span>`;
+        }
+        if (Number(row.creator_is_insurance_sales) === 1
+            && !String(row.real_user_voice_location || '').includes('评论')) {
             return `<span style="color:#94a3b8;">-</span>`;
         }
         const raw = (val === null || val === undefined) ? '' : String(val).trim();
@@ -1104,19 +1188,30 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!btn) return;
         e.preventDefault();
         e.stopPropagation();
+        if (btn.dataset.busy === '1') return;
         const uid = btn.getAttribute('data-uid') || '';
         const nickname = btn.getAttribute('data-nickname') || '';
         const platform = btn.getAttribute('data-platform') || 'xhs';
         const action = btn.getAttribute('data-action') || 'mark';
         if (!uid) {
-            alert('该记录缺少作者 ID，无法标记');
+            uiToast('该记录缺少作者 ID，无法标记', 'error');
             return;
         }
         const who = nickname || uid;
         const confirmMsg = action === 'mark'
             ? `确认将「${who}」标记为保险销售？\n该作者名下所有笔记会同步改为同行营销。`
             : `确认撤销「${who}」的保险销售标记？\n该作者名下由其导致的同行营销标记会还原为普通内容。`;
-        if (!confirm(confirmMsg)) return;
+        btn.dataset.busy = '1';
+        const confirmed = await uiConfirm({
+            title: action === 'mark' ? '标记为保险销售' : '撤销保险销售标记',
+            message: confirmMsg,
+            confirmText: action === 'mark' ? '确认标记' : '确认撤销',
+            danger: action === 'mark'
+        });
+        if (!confirmed) {
+            btn.dataset.busy = '';
+            return;
+        }
 
         const oldText = btn.textContent;
         btn.disabled = true;
@@ -1131,12 +1226,13 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!resp.ok || data.success === false) {
                 throw new Error(data.detail || data.msg || '标记失败');
             }
-            alert(data.msg || '操作成功');
+            uiToast(data.msg || '操作成功', 'success');
             await performSearch(currentQueryPage);
         } catch (err) {
-            alert('操作失败: ' + err.message);
+            uiToast('操作失败: ' + err.message, 'error');
             btn.disabled = false;
             btn.textContent = oldText;
+            btn.dataset.busy = '';
         }
     });
 
@@ -1286,7 +1382,13 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             const names = Array.from(authors.values()).slice(0, 5).join('、');
             const more = authors.size > 5 ? ' 等' : '';
-            if (!confirm(`确认将以下 ${authors.size} 位作者标记为保险销售？\n${names}${more}\n\n其名下笔记会同步归为同行营销。`)) {
+            const batchConfirmed = await uiConfirm({
+                title: '批量标记为保险销售',
+                message: `确认将以下 ${authors.size} 位作者标记为保险销售？\n${names}${more}\n\n其名下笔记会同步归为同行营销。`,
+                confirmText: '确认标记',
+                danger: true
+            });
+            if (!batchConfirmed) {
                 return;
             }
 
@@ -1310,7 +1412,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         fail += 1;
                     }
                 }
-                alert(`标记完成：成功 ${ok} 位作者${fail ? `，失败 ${fail} 位` : ''}${skipped ? `，跳过 ${skipped} 条非小红书/无作者记录` : ''}`);
+                uiToast(`标记完成：成功 ${ok} 位作者${fail ? `，失败 ${fail} 位` : ''}${skipped ? `，跳过 ${skipped} 条非小红书/无作者记录` : ''}`, fail ? 'error' : 'success');
                 selectedItems.clear();
                 updateSelectionCountUI();
                 await performSearch(currentQueryPage);

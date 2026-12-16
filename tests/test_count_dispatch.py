@@ -509,3 +509,19 @@ async def test_count_mode_skips_completion_dispatch_and_restores_config_on_start
         if task_id:
             async with get_session() as sess:
                 await sess.execute(delete(MonitorTask).where(MonitorTask.id == task_id))
+
+
+def test_creator_mark_uses_in_page_confirm_and_toast():
+    """查询页「标为销售」不能依赖会被嵌入式浏览器自动关闭的原生 confirm/alert。"""
+    html = client.get("/").text
+    assert 'id="modal-ui-confirm"' in html
+    assert 'id="ui-confirm-ok"' in html
+    assert 'id="ui-toast-container"' in html
+    js = client.get("/static/app.js").text
+    assert "function uiConfirm(" in js
+    assert "function uiToast(" in js
+    assert "await uiConfirm({" in js
+    assert "confirm(confirmMsg)" not in js
+    assert "alert(data.msg || '操作成功')" not in js
+    # 已标记为销售的作者，查询页不再显示「真实发声 / 险种」以免前后矛盾
+    assert "Number(row.creator_is_insurance_sales) === 1" in js
