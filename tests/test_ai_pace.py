@@ -83,7 +83,7 @@ async def test_creator_verdict_reused_across_batches_without_db():
             "note_id": note_id,
             "user_id": "u-cache-1",
             "nickname": "阿评测",
-            "_creator_desc": "分享保险知识与日常",
+            "_creator_desc": "记录生活与读书笔记",
             "_creator_recent_titles": json_lib.dumps(["一篇保险测评", "周末逛街"], ensure_ascii=False),
             "title": title,
             "desc": "求推荐百万医疗险",

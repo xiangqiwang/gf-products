@@ -66,15 +66,18 @@ def test_save_sales_keywords_config_writes_file_and_hot_reloads(tmp_path, monkey
     monkeypatch.delenv("XQE_SALES_KEYWORDS_PATH")
 
 
-def test_weak_keyword_goes_to_model_not_direct_verdict():
-    """弱特征词不再零 token 定罪；已升级为硬词的「讲保险」则直判。"""
+def test_upgraded_keywords_go_directly_to_hard_verdict():
+    """原弱特征词已全部升级为硬特征：命中即零 token 直判销售。"""
     level, kw = local_ai_tagger.classify_sales_keyword_hit(nickname="风险管理师阿May")
-    assert (level, kw) == ("weak", "风险管理师")
+    assert (level, kw) == ("hard", "风险管理师")
     hit, _ = local_ai_tagger.match_obvious_insurance_sales_profile(nickname="风险管理师阿May")
-    assert hit is False
+    assert hit is True
 
     hard_level, hard_kw = local_ai_tagger.classify_sales_keyword_hit(nickname="婷婷饮茶讲保险")
     assert (hard_level, hard_kw) == ("hard", "讲保险")
+
+    for word in ("规划师", "保险知识", "保险科普", "投保攻略", "复星保德信"):
+        assert local_ai_tagger.classify_sales_keyword_hit(nickname=f"测试{word}") == ("hard", word)
 
 
 @pytest.mark.asyncio

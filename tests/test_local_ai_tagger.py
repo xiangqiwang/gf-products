@@ -1596,7 +1596,7 @@ def test_voice_first_then_latest_time_sort_and_red_bold_styling(tmp_path):
 
 
 def test_short_ascii_token_boundary_and_zhongan_sales_whitelist_bypass():
-    """回归：PA 不误杀 Mrpanda；众安尊享中高端承保文案不再因含「纠结」通过一级白名单。"""
+    """回归：PA 不误杀 Mrpanda；众安尊享不再作为硬特征词，但仍应被通用同行营销规则拦截。"""
     from tools.data_filter import classify_note_quality, match_token_in_text
     from tools.local_ai_tagger import match_obvious_insurance_sales_profile
 
@@ -1605,9 +1605,11 @@ def test_short_ascii_token_boundary_and_zhongan_sales_whitelist_bypass():
     assert match_token_in_text("PA", "PA顾问") is True
     assert match_token_in_text("PA", "平安 PA 代理人") is True
 
-    is_sales, reason = match_obvious_insurance_sales_profile("众安尊享中高端", "")
-    assert is_sales is True
-    assert "众安尊享" in reason
+    # 新硬词表只保留用户指定词；「众安尊享」不再走硬特征直判
+    is_sales, _ = match_obvious_insurance_sales_profile("众安尊享中高端", "")
+    assert is_sales is False
+    hard_hit, hard_reason = match_obvious_insurance_sales_profile("明亚小李", "")
+    assert hard_hit is True and "明亚" in hard_reason
 
     zhongan_note = {
         "note_id": "6b111034000000001203e066",

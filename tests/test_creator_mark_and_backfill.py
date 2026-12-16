@@ -78,9 +78,11 @@ def test_rule_matches_hard_keyword_nickname():
     hit3, _ = match_obvious_insurance_sales_profile(nickname="深圳二胎宝妈理财规划师")
     assert hit3 is True
 
-    # 未升级的弱词仍走模型
+    # 「风险管理师」按用户要求已升级为硬特征
     level3, kw3 = classify_sales_keyword_hit(nickname="风险管理师阿May")
-    assert (level3, kw3) == ("weak", "风险管理师")
+    assert (level3, kw3) == ("hard", "风险管理师")
+    hit4, _ = match_obvious_insurance_sales_profile(nickname="风险管理师阿May")
+    assert hit4 is True
 
 
 def test_editable_keyword_config_hot_reload(tmp_path, monkeypatch):
