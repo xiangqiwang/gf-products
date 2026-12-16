@@ -2805,3 +2805,150 @@ def test_manual_sales_mark_suppresses_stale_real_voice_and_deal_score():
     deal = score_deal_opportunity(note)
     assert deal["score"] == 0
     assert deal["level"] == "none"
+
+
+@pytest.mark.asyncio
+async def test_post_marketing_rule_promotes_author_to_sales_without_homepage_ai():
+    """当前帖子本身是广告时，直接反推作者为保险销售，不再调用作者主页模型。"""
+    calls = []
+
+    async def fake_post(url, json=None, **kwargs):
+        calls.append(json)
+        raise AssertionError("帖子规则已判广告，不应再调用模型")
+
+    notes = [{
+        "note_id": "post_ad_promote_1",
+        "user_id": "u_post_ad",
+        "nickname": "生活记录者",
+        "_creator_desc": "记录生活与读书笔记",
+        "_creator_recent_titles": json.dumps(["周末逛街", "美食分享"], ensure_ascii=False),
+        "title": "出国7天才RM31？旅游险别再乱买了",
+        "desc": (
+            "把某旅游险册子啃完了帮你们划重点：7天RM31起（计划A）；计划B海外医疗最高RM300,000；"
+            "航班延误每6小时RM200；既往病症不保，须符合条款与条件，详情以保单合同为准。"
+            "想知道你的行程多少钱？留言「目的地 + 天数」，我帮你算。"
+        ),
+        "comments": "",
+        "creator_is_insurance_sales": -1,
+    }]
+
+    with patch("tools.local_ai_tagger.httpx.AsyncClient.post", side_effect=fake_post):
+        summary = await tag_notes_batch_serially(
+            notes,
+            model="qwen3.5:0.8b-q8_0",
+            enable_post_tag=True,
+            enable_insurance_sales_check=True,
+        )
+
+    assert calls == []
+    verdict = summary["creator_results"]["u_post_ad"]
+    assert verdict["is_insurance_sales"] == 1
+    assert verdict["source"] == "rule_post_marketing"
+    assert notes[0]["creator_is_insurance_sales"] == 1
+    assert notes[0]["ai_is_marketing"] == 1
+    assert notes[0]["quality_tag"] == "peer_marketing"
+    assert summary["insurance_sales_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_ai_post_marketing_promotes_author_when_homepage_looks_normal():
+    """主页看起来正常，但主帖被模型判为推广营销时，也应把作者反推为保险销售。"""
+    calls = []
+
+    async def fake_post(url, json=None, **kwargs):
+        calls.append(json)
+        body = json or {}
+        messages = body.get("messages") or []
+        system = str(messages[0].get("content") if messages else "")
+        if "保险销售" in system and "主页" in system:
+            resp_obj = {"is_insurance_sales": False, "profile_summary": "普通生活博主"}
+        elif "author_goal" in str(body.get("format") or ""):
+            resp_obj = {
+                "author_goal": "博主整理保险思路并引导咨询，属获客推广",
+                "intent": "推广营销",
+                "category": "供方接单或营销推广",
+                "insurance_type": "未明确",
+                "affluence_score": -1,
+                "affluence_evidence": [],
+                "affluence_reason": "未发现消费力证据",
+            }
+        else:
+            resp_obj = {"has_real_customer_inquiry": False, "summary": "无真实客户"}
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status = MagicMock()
+        mock_resp.json.return_value = {
+            "message": {"content": __import__("json").dumps(resp_obj, ensure_ascii=False)}
+        }
+        return mock_resp
+
+    notes = [{
+        "note_id": "post_ai_promote_1",
+        "user_id": "u_post_ai",
+        "nickname": "生活记录者",
+        "_creator_desc": "记录生活与读书笔记",
+        "_creator_recent_titles": json.dumps(["周末逛街", "读书笔记"], ensure_ascii=False),
+        "title": "聊聊保险这件事",
+        "desc": "最近整理了一些保险思路，分享一下",
+        "comments": "",
+        "creator_is_insurance_sales": -1,
+    }]
+
+    with patch("tools.local_ai_tagger.httpx.AsyncClient.post", side_effect=fake_post):
+        summary = await tag_notes_batch_serially(
+            notes,
+            model="qwen3.5:0.8b-q8_0",
+            enable_post_tag=True,
+            enable_insurance_sales_check=True,
+        )
+
+    verdict = summary["creator_results"]["u_post_ai"]
+    assert verdict["is_insurance_sales"] == 1
+    assert verdict["source"] == "ai_post_marketing"
+    assert notes[0]["creator_is_insurance_sales"] == 1
+    assert notes[0]["quality_tag"] == "peer_marketing"
+
+
+@pytest.mark.asyncio
+async def test_manual_non_sales_is_not_overridden_by_post_ad_rule():
+    """人工撤销标记为「非销售」时，帖子广告规则不得再次把作者改回销售。"""
+
+    async def fake_post(url, json=None, **kwargs):
+        payload = {
+            "author_goal": "博主分享保险思路",
+            "intent": "推广营销",
+            "category": "供方接单或营销推广",
+            "insurance_type": "未明确",
+            "affluence_score": -1,
+            "affluence_evidence": [],
+            "affluence_reason": "未发现消费力证据",
+        }
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status = MagicMock()
+        mock_resp.json.return_value = {
+            "message": {"content": __import__("json").dumps(payload, ensure_ascii=False)}
+        }
+        return mock_resp
+
+    notes = [{
+        "note_id": "post_ad_manual_unmark",
+        "user_id": "u_manual_unmark",
+        "nickname": "人工确认非销售",
+        "_creator_desc": "记录生活",
+        "_creator_recent_titles": json.dumps(["周末逛街"], ensure_ascii=False),
+        "title": "出国7天才RM31？旅游险别再乱买了",
+        "desc": "7天RM31起（计划A），留言目的地+天数我帮你算。",
+        "comments": "",
+        "creator_is_insurance_sales": 0,
+        "creator_insurance_reason": "人工标记：运营确认为非保险销售（撤销自动判定）",
+    }]
+
+    with patch("tools.local_ai_tagger.httpx.AsyncClient.post", side_effect=fake_post):
+        summary = await tag_notes_batch_serially(
+            notes,
+            model="qwen3.5:0.8b-q8_0",
+            enable_post_tag=True,
+            enable_insurance_sales_check=True,
+        )
+
+    assert notes[0]["creator_is_insurance_sales"] == 0
+    assert summary["creator_results"]["u_manual_unmark"]["is_insurance_sales"] == 0

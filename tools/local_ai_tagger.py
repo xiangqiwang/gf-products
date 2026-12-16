@@ -3907,11 +3907,64 @@ async def tag_notes_batch_serially(
                 if use_local_perf_guard:
                     prev_swap_outs = before_snap.get("swap_outs", 0)
 
+                creator_cache: Dict[str, Dict[str, Any]] = {}
+                verdict_keys: Dict[str, str] = {}
+                pending_uids: Dict[str, Dict[str, Any]] = {}
+                manual_non_sales_uids: set[str] = set()
+
+                def _note_creator_flag(n: Dict[str, Any]) -> int:
+                    raw = n.get("creator_is_insurance_sales", -1)
+                    try:
+                        return -1 if raw is None else int(raw)
+                    except (TypeError, ValueError):
+                        return -1
+
+                async def _promote_author_sales_from_post(
+                    uid: str,
+                    nickname: str,
+                    reason: str,
+                    source: str,
+                ) -> None:
+                    """当前帖子本身为营销内容时，反推作者为保险销售并同步本批同作者笔记。"""
+                    if not uid or uid in manual_non_sales_uids:
+                        return
+                    now_ms = int(time.time() * 1000)
+                    verdict = {
+                        "is_insurance_sales": 1,
+                        "reason": reason,
+                        "source": source,
+                        "checked_ts": now_ms,
+                        "nickname": nickname,
+                    }
+                    creator_cache[uid] = verdict
+                    summary["creator_results"][uid] = verdict
+                    if verdict_keys.get(uid):
+                        _cache_creator_verdict(verdict_keys[uid], verdict)
+                    await asyncio.to_thread(
+                        _save_db_creator_insurance_result,
+                        db_path, uid, 1, reason, source, now_ms,
+                        nickname=nickname,
+                    )
+                    affected = 0
+                    for other in notes:
+                        if str(other.get("user_id") or "").strip() != uid:
+                            continue
+                        if _note_creator_flag(other) != 1:
+                            affected += 1
+                        other["creator_is_insurance_sales"] = 1
+                        other["creator_insurance_reason"] = reason
+                        other["ai_is_marketing"] = 1
+                        other["quality_tag"] = "peer_marketing"
+                        other["quality_reason"] = f"[保险销售识别] {reason}"
+                    if affected:
+                        summary["insurance_sales_count"] += affected
+                    await _emit(
+                        f"🛡️ [帖子反推作者] {nickname or uid} => 是保险销售 ({reason})",
+                        "info",
+                    )
+
                 # Phase 1: Deduplicated creator insurance-sales classification
                 if enable_insurance_sales_check:
-                    creator_cache: Dict[str, Dict[str, Any]] = {}
-                    verdict_keys: Dict[str, str] = {}
-                    pending_uids: Dict[str, Dict[str, Any]] = {}
                     for note in notes:
                         if aborted_by_guard:
                             break
@@ -3942,8 +3995,74 @@ async def tag_notes_batch_serially(
                             uid, nickname, bio_desc, list(recent_titles or [])
                         )
 
-                        # 1a-0. 进程内画像缓存：同批/相邻批次同一作者直接复用，零模型调用
+                        # 1a. 人工标记（运营后期修补）永久生效，优先于任何自动规则/帖子反推
+                        db_is_manual = bool(
+                            db_prof
+                            and str(db_prof.get("insurance_sales_source") or "") == "manual"
+                            and db_prof.get("is_insurance_sales") in (0, 1)
+                        )
+                        note_is_manual = bool(pre_flag in (0, 1) and "人工标记" in pre_reason)
+                        if db_is_manual or note_is_manual:
+                            manual_flag = int(db_prof["is_insurance_sales"]) if db_is_manual else int(pre_flag)
+                            manual_reason = (
+                                db_prof.get("insurance_sales_reason") if db_is_manual else pre_reason
+                            ) or "人工标记（运营后期修补）"
+                            if manual_flag == 0:
+                                manual_non_sales_uids.add(uid)
+                            creator_cache[uid] = {
+                                "is_insurance_sales": manual_flag,
+                                "reason": manual_reason,
+                                "source": "cache",
+                                "checked_ts": int((db_prof or {}).get("insurance_checked_ts") or now_ms),
+                                "nickname": nickname,
+                            }
+                            await _emit(
+                                f"🖐️ [作者人工标记] {nickname or uid} => 保险销售:"
+                                f"{format_insurance_sales_label(manual_flag)} (人工结论优先)",
+                                "info",
+                            )
+                            continue
+
+                        if not ignore_creator_cache and _note_creator_flag(note) == 1 and pre_reason:
+                            creator_cache[uid] = {
+                                "is_insurance_sales": 1,
+                                "reason": pre_reason,
+                                "source": "cache",
+                                "checked_ts": now_ms,
+                                "nickname": nickname,
+                            }
+                            continue
+
+                        # 1a-1. 当前帖子本身就是广告 -> 直接反推作者为销售；
+                        # 当前帖子不是广告，才继续看作者主页的其他作品。
+                        post_rule_hit, post_rule_reason = detect_obvious_insurance_marketing_note(
+                            note.get("title"), note.get("desc") or note.get("content")
+                        )
+                        if post_rule_hit:
+                            post_reason = (
+                                f"当前帖子本身为保险营销内容（{post_rule_reason}），反推作者为保险销售"
+                            )
+                            verdict = {
+                                "is_insurance_sales": 1,
+                                "reason": post_reason,
+                                "source": "rule_post_marketing",
+                                "checked_ts": now_ms,
+                                "nickname": nickname,
+                            }
+                            creator_cache[uid] = verdict
+                            await asyncio.to_thread(
+                                _save_db_creator_insurance_result,
+                                db_path, uid, 1, post_reason, "rule_post_marketing", now_ms,
+                                nickname=nickname, bio_desc=bio_desc, recent_titles=recent_titles,
+                            )
+                            await _emit(
+                                f"🛡️ [帖子反推作者] {nickname or uid} => 是保险销售 ({post_reason})",
+                                "info",
+                            )
+                            continue
+
                         if not ignore_creator_cache:
+                            # 1a-2. 进程内画像缓存：同批/相邻批次同一作者直接复用，零模型调用
                             mem_verdict = _get_cached_creator_verdict(verdict_keys[uid], now_ms)
                             if mem_verdict is not None:
                                 creator_cache[uid] = mem_verdict
@@ -3954,27 +4073,13 @@ async def tag_notes_batch_serially(
                                 )
                                 continue
 
-                            # 1a. Reuse pre-tagged or valid TTL DB cache (0 LLM calls)
-                            if pre_flag in (0, 1) and pre_reason:
+                            # 1a-3. Reuse pre-tagged or valid TTL DB cache (0 LLM calls)
+                            if _note_creator_flag(note) == 0 and pre_reason:
                                 creator_cache[uid] = {
-                                    "is_insurance_sales": int(pre_flag),
+                                    "is_insurance_sales": 0,
                                     "reason": pre_reason,
                                     "source": "cache",
                                     "checked_ts": now_ms,
-                                    "nickname": nickname,
-                                }
-                                continue
-                            # 1a-2. 人工标记（运营后期修补）永久生效，不受缓存 TTL 影响
-                            if (
-                                db_prof
-                                and str(db_prof.get("insurance_sales_source") or "") == "manual"
-                                and db_prof.get("is_insurance_sales") in (0, 1)
-                            ):
-                                creator_cache[uid] = {
-                                    "is_insurance_sales": int(db_prof["is_insurance_sales"]),
-                                    "reason": db_prof.get("insurance_sales_reason") or "人工标记（运营后期修补）",
-                                    "source": "cache",
-                                    "checked_ts": int(db_prof.get("insurance_checked_ts") or now_ms),
                                     "nickname": nickname,
                                 }
                                 continue
@@ -4134,6 +4239,28 @@ async def tag_notes_batch_serially(
                     t_item = time.time()
                     nid = str(note.get("note_id") or "")
                     title_preview = (note.get("title") or "")[:24]
+                    uid = str(note.get("user_id") or "").strip()
+
+                    # 当前帖子本身命中广告规则时，先把作者反推为销售，后续主帖可直接走作者门控
+                    if (
+                        enable_insurance_sales_check
+                        and uid
+                        and uid not in manual_non_sales_uids
+                        and _note_creator_flag(note) != 1
+                    ):
+                        post_hit, post_reason = detect_obvious_insurance_marketing_note(
+                            note.get("title"), note.get("desc") or note.get("content")
+                        )
+                        if post_hit:
+                            promote_reason = (
+                                f"当前帖子本身为保险营销内容（{post_reason}），反推作者为保险销售"
+                            )
+                            await _promote_author_sales_from_post(
+                                uid,
+                                str(note.get("nickname") or "").strip(),
+                                promote_reason,
+                                "rule_post_marketing",
+                            )
 
                     if not enable_post_tag:
                         if enable_insurance_sales_check and note.get("creator_is_insurance_sales") == 1:
@@ -4159,6 +4286,25 @@ async def tag_notes_batch_serially(
                             summary["marketing_count"] += 1
                         if res["has_real_user_voice"] == 1:
                             summary["real_voice_count"] += 1
+
+                        # 主帖被模型判定为营销内容，但作者此前未被判销售 -> 用帖子反推作者为销售
+                        if (
+                            enable_insurance_sales_check
+                            and res.get("ai_is_marketing") == 1
+                            and uid
+                            and uid not in manual_non_sales_uids
+                            and _note_creator_flag(note) != 1
+                        ):
+                            ai_reason = str(res.get("ai_tag_reason") or "营销帖").strip()[:160]
+                            promote_reason = (
+                                f"当前帖子被判定为保险营销内容（{ai_reason}），反推作者为保险销售"
+                            )
+                            await _promote_author_sales_from_post(
+                                uid,
+                                str(note.get("nickname") or "").strip(),
+                                promote_reason,
+                                "ai_post_marketing",
+                            )
 
                         voice_lbl = format_real_user_voice_label(res["has_real_user_voice"], res["real_user_voice_location"])
                         mkt_lbl = "营销" if res["ai_is_marketing"] == 1 else "非营销"
