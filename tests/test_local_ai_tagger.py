@@ -25,6 +25,7 @@ from tools.local_ai_tagger import (
     format_resource_log,
     get_system_resource_snapshot,
     resolve_note_voice_times_display,
+    should_block_non_insurance_comment_voice,
     sort_notes_by_real_user_voice,
     tag_notes_batch_serially,
 )
@@ -3145,3 +3146,32 @@ async def test_persist_creator_only_does_not_wipe_tagged_post(tmp_path):
             await sess.execute(delete(XhsNote).where(XhsNote.note_id == nid))
             await sess.commit()
         config.SAVE_DATA_OPTION = old_opt
+
+
+def test_should_block_non_insurance_comment_voice():
+    """P0 护栏：主帖非保险 + 评论判非保险/未明确时阻断晋升；真保险线索不拦截。"""
+    # 集运贴误召回案例：主帖未明确、评论未明确 -> 拦截
+    blocked, reason = should_block_non_insurance_comment_voice("未明确", "未明确", False)
+    assert blocked is True and "阻断" in reason
+    # 主帖非保险、评论非保险 -> 拦截
+    blocked, _ = should_block_non_insurance_comment_voice("非保险", "非保险", False)
+    assert blocked is True
+    # 评论未返回保险类型(空值) -> 不拦截（兼容旧响应格式，避免误伤真实评论线索）
+    blocked, _ = should_block_non_insurance_comment_voice("", "", False)
+    assert blocked is False
+    # 真保险线索：主帖有保险求购声音 -> 不拦截
+    blocked, _ = should_block_non_insurance_comment_voice("意外险", "未明确", True)
+    assert blocked is False
+    # 评论给出明确险种 -> 不拦截（即便是评论声音）
+    blocked, _ = should_block_non_insurance_comment_voice("未明确", "宠物险", False)
+    assert blocked is False
+    # 主帖明确险种、评论未明确 -> 不拦截
+    blocked, _ = should_block_non_insurance_comment_voice("医疗险", "未明确", False)
+    assert blocked is False
+
+
+def test_non_insurance_few_shot_no_longer_teaches_true():
+    """few-shot 不再示范『非保险场景 has_real_customer_inquiry=true』。"""
+    from tools.local_ai_tagger import COMM_FEW_SHOT_MESSAGES
+    bad = [m for m in COMM_FEW_SHOT_MESSAGES if '"has_real_customer_inquiry":true' in str(m.get("content")) and '"insurance_type":"非保险"' in str(m.get("content"))]
+    assert bad == []

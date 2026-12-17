@@ -1625,20 +1625,25 @@ document.addEventListener('DOMContentLoaded', () => {
             const res = await fetch(`/api/data/task_results/${item.id}`);
             const data = await res.json();
             if (data.data && data.data.length > 0) {
-                resultsBody.innerHTML = data.data.map(row => `
+                resultsBody.innerHTML = data.data.map(row => {
+                    const safeLink = row.link && row.link !== '#' ? row.link : '';
+                    const titleHtml = safeLink
+                        ? `<a href="${esc(safeLink)}" target="_blank" rel="noopener noreferrer" title="点击跳转原帖" style="color:#2563eb;text-decoration:none;border-bottom:1px dashed #93c5fd;cursor:pointer;">${esc(row.content)}</a>`
+                        : esc(row.content);
+                    return `
                     <tr>
                         <td>${row.index}</td>
-                        <td title="${row.content}">${row.content}</td>
-                        <td>${row.nickname}</td>
+                        <td title="${esc(row.content)}">${titleHtml}</td>
+                        <td>${esc(row.nickname)}</td>
                         <td>${row.gender}</td>
                         <td>${row.fans}</td>
                         <td>${row.ip}</td>
                         <td>${row.create_time || '-'}</td>
                         <td>${row.stats}</td>
                         <td>${(row.comments || '-').replace(/\n/g, '<br>')}</td>
-                        <td><a href="${row.link}" target="_blank" class="link-btn">打开</a></td>
+                        <td>${safeLink ? `<a href="${esc(safeLink)}" target="_blank" rel="noopener noreferrer" class="link-btn">打开</a>` : '-'}</td>
                     </tr>
-                `).join('');
+                `;}).join('');
             } else {
                 resultsBody.innerHTML = '<tr><td colspan="10" class="text-center">该任务未捕获到新成果（可能数据已存在或不在时间范围内）</td></tr>';
             }
@@ -3030,7 +3035,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 monitorAiModelSelect.appendChild(customOpt);
 
                 const hasPrev = Array.from(monitorAiModelSelect.options).some(o => o.value === prevValue);
-                monitorAiModelSelect.value = hasPrev ? prevValue : (data.default_model || 'qwen3.5:2b-q4_K_M');
+                const hasDefault = data.default_model && Array.from(monitorAiModelSelect.options).some(o => o.value === data.default_model);
+                // 无历史配置时优先选实测最稳的推荐模型（550B），其次 default_model
+                const recommended = (models.find(m => m.recommended) || {}).name;
+                const fallbackModel = hasDefault ? data.default_model
+                    : (recommended || 'qwen3.5:2b-q4_K_M');
+                monitorAiModelSelect.value = hasPrev ? prevValue : fallbackModel;
                 if (monitorCustomAiModelInput) {
                     monitorCustomAiModelInput.style.display = monitorAiModelSelect.value === 'custom' ? 'inline-block' : 'none';
                 }
@@ -4150,6 +4160,23 @@ document.addEventListener('DOMContentLoaded', () => {
         const hint = document.getElementById('derivation_source_hint');
         if (!hint) return;
         const d = statusData || {};
+        // AI 派生原始推理链（reasoning_content）：有内容才展示，避免初次登录空白误报
+        const thinkBox = document.getElementById('derivation_thinking_box');
+        const thinkText = document.getElementById('derivation_thinking_text');
+        const thinkModel = document.getElementById('derivation_thinking_model');
+        const reasoning = (d.keyword_derivation_reasoning || '').trim();
+        if (thinkBox && thinkText) {
+            if (reasoning) {
+                thinkText.textContent = reasoning;
+                if (thinkModel) {
+                    const m = (d.keyword_derivation_reasoning_model || '').replace(/^nvidia\//, '');
+                    thinkModel.textContent = m ? `· ${m}` : '';
+                }
+                thinkBox.style.display = '';
+            } else {
+                thinkBox.style.display = 'none';
+            }
+        }
         const src = d.keyword_derivation_source;
         const running = !!d.is_running;
         // 未跑过任何一轮：显示预告，不误报「模型不可用」

@@ -194,10 +194,12 @@ def _model_health_sort_tuple(cand: Dict[str, Any], idx: int, now: float) -> Tupl
 # 已移除 EOL 模型：moonshotai/kimi-k2.6（2026-11-15 下线）、z-ai/glm-5.3（2026-10-28 下线），
 # 两者调用均返回 410 Gone，留在列表里只会被误选后必定失败。
 # 已验证可用；kimi-k3.1-pro 高峰期限流，故不设为默认。
+# 默认首选顺序按 2026-12-17 实测稳定性排序：550B 成功率 98.6%、接管 68.3% 调用，
+# 放首位可减少每 180s 撞一次 minimax 的 429/超时试探；nano 次之，minimax 降为第三。
 REMOTE_AI_MODELS: List[Dict[str, Any]] = [
-    {"name": "minimaxai/minimax-m3.1-flash", "label": "minimax-m3.1-flash (262K · 极速直出 · 推荐)", "mem_hint": "云端"},
-    {"name": "nvidia/nemotron-3-ultra-550b-a55b", "label": "nemotron-3-ultra-550b (1M · 可关思考 · 高精度)", "mem_hint": "云端"},
+    {"name": "nvidia/nemotron-3-ultra-550b-a55b", "label": "nemotron-3-ultra-550b (1M · 可关思考 · 高精度 · 推荐)", "mem_hint": "云端"},
     {"name": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "label": "nemotron-3-nano-omni-30b (轻量 · 可关思考)", "mem_hint": "云端"},
+    {"name": "minimaxai/minimax-m3.1-flash", "label": "minimax-m3.1-flash (262K · 极速直出)", "mem_hint": "云端"},
     {"name": "z-ai/glm-5.3-flash", "label": "glm-5.3-flash (1M · 备用)", "mem_hint": "云端"},
     {"name": "moonshotai/kimi-k3.1-pro", "label": "kimi-k3.1-pro (多模态 · 高峰限流)", "mem_hint": "云端"},
 ]
@@ -344,12 +346,14 @@ async def list_available_ai_models(
         utils.logger.debug(f"[AI打标] 远程模型探测失败: {exc}")
 
     remote_models: List[Dict[str, Any]] = []
-    for preset in REMOTE_AI_MODELS:
+    for idx, preset in enumerate(REMOTE_AI_MODELS):
         remote_models.append({
             "name": preset["name"],
             "label": preset["label"],
             "mem_hint": preset["mem_hint"],
             "is_default": preset["name"] == default_model,
+            # 实测最稳模型排在首位，标记推荐供前端在无历史配置时优先选中
+            "recommended": idx == 0,
             "installed": True,
             "source": "remote-preset",
             "group": "remote",
@@ -611,7 +615,7 @@ COMM_FEW_SHOT_MESSAGES: List[Dict[str, str]] = [
     },
     {
         "role": "assistant",
-        "content": '{"summary":"1号是真实客户询问过年上门价格","has_ad_or_sitter_or_job_spam":false,"has_real_customer_inquiry":true,"real_customer_indices":[1],"insurance_type":"非保险"}',
+        "content": '{"summary":"1号虽在询问上门价格，但原帖与保险无关，非保险场景不得计为保险真实客户线索","has_ad_or_sitter_or_job_spam":false,"has_real_customer_inquiry":false,"real_customer_indices":[],"insurance_type":"非保险"}',
     },
     {
         "role": "user",
@@ -1348,6 +1352,34 @@ def normalize_insurance_type(raw: Any) -> str:
         if any(a.lower() in s_lower for a in aliases):
             return canonical
     return ""
+
+
+def should_block_non_insurance_comment_voice(
+    post_llm_ins_raw: Any,
+    comm_llm_ins_raw: Any,
+    post_has_real_voice: bool,
+) -> Tuple[bool, str]:
+    """评论区「非保险」拦截护栏。
+
+    当主帖本身不是保险线索（既无真实保险求购声音、保险类型也不是明确险种），
+    且评论侧模型把保险类型判为「非保险 / 未明确」时，即使评论模型输出
+    has_real_customer_inquiry=true，也不能晋升为 real=1。
+
+    根因案例：派生词「家电雷击理赔」误召回《英国留学集运避雷贴》（命中「大件家电」），
+    模型已判 insurance_type=未明确、评论属「非保险类真实消费者需求」（求集运服务），
+    但旧逻辑仅凭 comment_has_real_voice 就放行了线索并发出邮件。
+    保留真正的保险线索：主帖有保险求购声音，或评论侧给出明确险种时不拦截。
+    """
+    post_ins = normalize_insurance_type(post_llm_ins_raw)
+    comm_ins = normalize_insurance_type(comm_llm_ins_raw)
+    # 只有模型「显式」判为非保险/未明确才可能是拦截对象；空值(模型未返回该字段)不拦截，
+    # 避免误伤旧响应格式与未带保险类型字段的真实评论线索。
+    comm_non_ins = comm_ins in ("非保险", "未明确")
+    # 主帖必须是非保险语境：无保险求购声音，且保险类型也不是明确险种
+    post_non_ins = (not post_has_real_voice) and post_ins in ("非保险", "未明确", "")
+    if comm_non_ins and post_non_ins:
+        return True, f"主帖非保险且评论判为{comm_ins}，阻断评论晋升为真实线索"
+    return False, ""
 
 
 def format_insurance_type_label(
@@ -3359,6 +3391,10 @@ class LocalOllamaTagger:
         else:
             msgs.insert(0, {"role": "system", "content": schema_hint.strip()})
 
+        # 派生任务可选：覆盖全局 reasoning_effort 以捕获原始推理链（reasoning_content）。
+        # 默认仍走全局配置（通常是 none，关闭思考求快），不改变打标/画像等既有链路。
+        reasoning_effort = getattr(self, "reasoning_effort_override", None) or DEFAULT_AI_REASONING_EFFORT
+        self.last_reasoning = ""  # 每次调用先清空，供上层按需读取
         base_payload: Dict[str, Any] = {
             "model": self.model,
             "messages": msgs,
@@ -3368,9 +3404,9 @@ class LocalOllamaTagger:
             "max_tokens": max(int(max_predict) + 1024, 1536),
             "stream": False,
         }
-        if DEFAULT_AI_REASONING_EFFORT:
-            base_payload["reasoning_effort"] = DEFAULT_AI_REASONING_EFFORT
-        if DEFAULT_AI_REASONING_EFFORT in ("none", "off", "false", "0"):
+        if reasoning_effort:
+            base_payload["reasoning_effort"] = reasoning_effort
+        if reasoning_effort in ("none", "off", "false", "0"):
             base_payload["chat_template_kwargs"] = {"enable_thinking": False}
 
         url = f"{self.base_url}/chat/completions"
@@ -3407,10 +3443,15 @@ class LocalOllamaTagger:
         choice = (choices[0] or {}) if choices else {}
         msg = choice.get("message") or {}
         raw_msg = str(msg.get("content") or "")
+        # 捕获原始推理链（NIM / OpenAI 兼容模型常见字段），供关键词派生等任务展示「思考过程」。
+        # 默认关闭思考时这两个字段为空，不影响既有链路。
+        reasoning_text = str(msg.get("reasoning_content") or msg.get("reasoning") or "")
+        if hasattr(self, "last_reasoning"):
+            self.last_reasoning = reasoning_text
         parsed = _extract_json_object(raw_msg)
         if not parsed:
             # 兜底：部分推理模型把 JSON 落在 reasoning_content 里，正文为空
-            reasoning = str(msg.get("reasoning_content") or "")
+            reasoning = reasoning_text or str(msg.get("reasoning_content") or "")
             parsed = _extract_json_object(reasoning)
         if not parsed:
             usage = data.get("usage") or {}
@@ -3672,6 +3713,16 @@ class LocalOllamaTagger:
                 entry["affluence_score"] = clamped
                 cleaned_reason = _clean_affluence_reason(reason_txt, max_len=40)
                 entry["affluence_reason"] = cleaned_reason or "模型未给出可读依据（仅分数）"
+
+        # P0 护栏：主帖非保险 + 评论判非保险/未明确时，阻断评论晋升，杜绝集运/生活贴混入线索
+        blocked, block_reason = should_block_non_insurance_comment_voice(
+            post_llm_ins_raw, comm_llm_ins_raw, bool(post_has_real_voice)
+        )
+        if blocked:
+            if comment_has_real_voice:
+                comment_reason = f"{comment_reason}（已拦截：{block_reason}）".strip("（")
+            comment_has_real_voice = False
+            matched_customer_entries = []
 
         has_voice = post_has_real_voice or comment_has_real_voice
         if post_has_real_voice and comment_has_real_voice:

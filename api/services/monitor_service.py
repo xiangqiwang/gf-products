@@ -149,6 +149,23 @@ def _format_interval_label(minutes: int) -> str:
     return f"{minutes}分钟"
 
 
+def normalize_note_title_key(title: Any) -> str:
+    """归一化标题用于同作者短期去重：去空白与常见标点、统一小写。"""
+    import re as _re
+    s = str(title or "").strip().lower()
+    s = _re.sub(r"[\s\W_]+", "", s)  # 去空白与标点，中文字符保留
+    return s
+
+
+def author_title_dedup_key(user_id: Any, title: Any) -> str:
+    """(作者, 归一化标题) 去重键；作者为空时不参与去重，避免误合并不同用户。"""
+    uid = str(user_id or "").strip()
+    norm = normalize_note_title_key(title)
+    if not uid or not norm:
+        return ""
+    return f"{uid}|{norm}"
+
+
 def parse_email_list(raw_emails: Any) -> List[str]:
     """Parse comma/semicolon/whitespace-separated email addresses, deduplicating case-insensitively."""
     if isinstance(raw_emails, list):
@@ -493,6 +510,8 @@ class MonitorService:
         self.total_notes_found: int = 0
         self.total_emails_sent: int = 0
         self.seen_note_ids: Set[str] = set()
+        # P2：同作者同标题短期去重键集合（跨轮累计，随任务重置）
+        self._seen_author_title_keys: Set[str] = set()
         self.error_message: str = ""
         self.recent_notes: List[Dict] = []
         self.monitor_start_ts: int = 0
@@ -504,6 +523,9 @@ class MonitorService:
         self._active_derivation_map: Dict[str, List[str]] = {}
         # 空串表示「尚未生成过任何一轮」；只有 worker 真正跑过一轮后才写入 ai/config
         self._active_derivation_source: str = ""
+        # 本轮 AI 派生时捕获的原始推理链（reasoning_content），供 UI 展示「思考过程」
+        self._active_derivation_reasoning: str = ""
+        self._active_derivation_reasoning_model: str = ""
         self._completion_dispatch_is_timeout: bool = False
         self._count_poll_seconds: float = 5.0
         self._count_wakeup_event: Optional[asyncio.Event] = None
@@ -941,6 +963,9 @@ class MonitorService:
             # 派生词展示：主词 -> 派生词清单，供前端展示"本轮搜索了哪些派生词"
             "keyword_derivation_map": self._derivation_map_for_display(),
             "keyword_derivation_source": self._active_derivation_source,
+            # AI 派生时的原始推理链（reasoning_content），供 UI 展示「思考过程」
+            "keyword_derivation_reasoning": self._active_derivation_reasoning,
+            "keyword_derivation_reasoning_model": self._active_derivation_reasoning_model,
         }
 
     def _effective_keywords(self, keywords: Optional[str] = None) -> List[str]:
@@ -1650,9 +1675,12 @@ class MonitorService:
             self.error_message = ""
             self.recent_notes = []
             self.seen_note_ids.clear()
+            self._seen_author_title_keys.clear()
             # 新任务重置派生来源，避免沿用上一轮任务的「模型不可用」状态
             self._active_derivation_map = {}
             self._active_derivation_source = ""
+            self._active_derivation_reasoning = ""
+            self._active_derivation_reasoning_model = ""
             crawler_manager.auth_expired = False
             crawler_manager.risk_controlled = False
             crawler_manager.verify_type = ""
@@ -2104,6 +2132,7 @@ class MonitorService:
         self._get_or_build_sender_pool()
 
         self.seen_note_ids.clear()
+        self._seen_author_title_keys.clear()
         try:
             async with get_session() as session:
                 if session:
@@ -2485,6 +2514,9 @@ class MonitorService:
         # 派生词，结果缓存到实例状态，供本轮搜索注入、发信过滤、展示与归因共用同一份。
         primary_kws = split_monitor_keywords(keywords)
         ai_models_cfg = self.current_config.get("ai_models") or []
+        reasoning_out: Dict[str, str] = {}
+        self._active_derivation_reasoning = ""
+        self._active_derivation_reasoning_model = ""
         try:
             self._active_derivation_map, self._active_derivation_source = (
                 await generate_monitor_derivation_async(
@@ -2495,8 +2527,11 @@ class MonitorService:
                     ai_api_key=self.current_ai_api_key,
                     ai_provider=str(self.current_config.get("ai_provider") or ""),
                     timeout_seconds=20.0,
+                    reasoning_out=reasoning_out,
                 )
             )
+            self._active_derivation_reasoning = str(reasoning_out.get("text") or "")
+            self._active_derivation_reasoning_model = str(reasoning_out.get("model") or "")
         except Exception as derive_err:
             # 极端情况兜底，保证后续搜索不受影响
             self._active_derivation_map = build_monitor_derivation_map(primary_kws)
@@ -2516,6 +2551,12 @@ class MonitorService:
         )
         if detail:
             await crawler_manager.add_system_log(f"🔎 [派生词清单] {detail}", "info")
+        if self._active_derivation_reasoning:
+            reasoning_brief = " ".join(self._active_derivation_reasoning.split())[:300]
+            await crawler_manager.add_system_log(
+                f"🧠 [派生思考·{self._active_derivation_reasoning_model or src_label}] {reasoning_brief}",
+                "info",
+            )
 
         if max_notes > 40:
             await crawler_manager.add_system_log(
@@ -3331,6 +3372,10 @@ class MonitorService:
             nid = n.get("note_id")
             if nid:
                 self.seen_note_ids.add(nid)
+            # P2：真正发出的笔记才登记作者+标题去重键
+            dedup_key = author_title_dedup_key(n.get("user_id"), n.get("title"))
+            if dedup_key:
+                self._seen_author_title_keys.add(dedup_key)
         pushed_ids = [n["id"] for n in notes if n.get("id")]
         if pushed_ids:
             try:
@@ -3751,6 +3796,7 @@ class MonitorService:
 
         notes_to_push: List[Dict[str, Any]] = []
         batch_seen_ids = set()
+        batch_author_title_keys: Set[str] = set()
         skipped_duplicate_ids: List[str] = []
         deferred_comment_count = 0
         for n in unpushed_notes:
@@ -3777,7 +3823,18 @@ class MonitorService:
                         deferred_comment_count += 1
                         continue
 
+            # P2：同作者同标题短期去重（跨派生词重发帖只推一次）
+            dedup_key = author_title_dedup_key(getattr(n, "user_id", ""), getattr(n, "title", ""))
+            if dedup_key and (dedup_key in self._seen_author_title_keys or dedup_key in batch_author_title_keys):
+                skipped_duplicate_ids.append(n.note_id)
+                utils.logger.info(
+                    f"[MonitorService] 同作者同标题去重跳过 note_id={n.note_id} key={dedup_key}"
+                )
+                continue
+
             batch_seen_ids.add(n.note_id)
+            if dedup_key:
+                batch_author_title_keys.add(dedup_key)
             notes_to_push.append(self._note_model_to_dict(n, keywords, self._active_derivation_map))
 
         return (

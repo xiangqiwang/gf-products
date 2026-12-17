@@ -14,5 +14,6 @@
     "保险": ["保险怎么买"]
   },
   "suffix_templates": ["{kw}怎么买", "{kw}求推荐"],
-  "max_derived_per_keyword": 3
+  "_max_note": "每主词派生上限：实测每词3个(共20词)撑满60分钟窗口导致末尾词扫不到；2026-12-17 收紧为2(共15词)。",
+  "max_derived_per_keyword": 2
 }

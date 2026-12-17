@@ -204,3 +204,34 @@ def test_derivation_source_initially_unset():
     svc = MonitorService()
     assert svc._active_derivation_source == ""
     assert svc._active_derivation_map == {}
+
+
+@pytest.mark.asyncio
+async def test_generate_derivation_captures_reasoning(monkeypatch):
+    """派生任务开启思考，并把模型原始推理链回填到 reasoning_out。"""
+    captured = {}
+
+    class ReasoningTagger:
+        def __init__(self, **kwargs):
+            self.base_url = "https://integrate.api.nvidia.com/v1"
+            self.timeout_seconds = 30.0
+            self.remote_timeout_seconds = 30.0
+            self.model = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+            self.reasoning_effort_override = None
+            self.last_reasoning = ""
+
+        async def _chat_json(self, client, system_prompt, user_prompt, schema, max_predict, call_label):
+            captured["effort"] = getattr(self, "reasoning_effort_override", None)
+            captured["last_reset"] = self.last_reasoning
+            self.last_reasoning = "用户在问宠物险的同义词，我给出宠物保险与宠物医保两个常见搜索表达。"
+            return {"宠物险": ["宠物保险", "宠物医保"]}
+
+    monkeypatch.setattr("tools.local_ai_tagger.LocalOllamaTagger", ReasoningTagger, raising=False)
+    monkeypatch.setattr("tools.local_ai_tagger._attach_default_fallbacks", _fake_attach, raising=False)
+    reasoning_out = {}
+    dmap, source = await kd.generate_derivation_map_async("宠物险", reasoning_out=reasoning_out)
+    assert source == "ai"
+    assert captured["effort"] == "low"  # 派生任务开启思考
+    assert captured["last_reset"] == ""  # 调用前先清空
+    assert "宠物险" in reasoning_out["text"]
+    assert "nemotron" in reasoning_out["model"]

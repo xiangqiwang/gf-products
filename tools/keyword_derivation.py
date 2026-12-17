@@ -47,8 +47,9 @@ SUFFIX_TEMPLATES: tuple[str, ...] = (
 )
 
 # 单个主关键词最多派生的搜索词数量（防止派生过多触发平台风控 / 拖长轮次）
-# 实测 15 个搜索词里有 2 个触发小红书 461 风控；控制在每词最多 3 个，全量约 20 词较稳。
-MAX_DERIVED_PER_KEYWORD = 3
+# 2026-12-17 实测：每词 3 个（5+15=20 词）撑满 60 分钟窗口，末尾派生词整天扫不到；
+# 收紧到每词 2 个（5+10=15 词），兼顾召回宽度与单轮完整度，也降低 461 风控概率。
+MAX_DERIVED_PER_KEYWORD = 2
 
 _CONFIG_FILENAME = "keyword_derivation_config.json"
 _config_cache: Dict[str, Any] = {"mtime_ns": None, "data": None}
@@ -299,7 +300,8 @@ DERIVE_SYSTEM_PROMPT = (
     "请为每个主关键词生成真实用户在社交平台（如小红书）搜索同类保险产品或服务时"
     "最可能用到的搜索词，覆盖三类表达：同义简称、具体场景/人群、口语化求购或疑问。"
     "要求：\n"
-    "1. 每个主词生成 3-5 个派生词，都是简短搜索短语（不超过 12 个字）；\n"
+    "1. 每个主词只生成 2 个派生词，优先选转化意图最强、用户最常搜的同义/场景表达，"
+    "都是简短搜索短语（不超过 12 个字）；\n"
     "2. 派生词不要包含主词本身，彼此不要重复；\n"
     "3. 必须是用户真实会搜的表达，不要营销话术、不要产品型号全称；\n"
     "4. 只输出一个 JSON 对象：键为主关键词原文，值为派生词字符串数组，不要任何解释或 Markdown。"
@@ -360,6 +362,7 @@ async def generate_derivation_map_async(
     ai_provider: str = "",
     enabled: Any = None,
     timeout_seconds: float = 20.0,
+    reasoning_out: Optional[Dict[str, str]] = None,
 ) -> Tuple[Dict[str, List[str]], str]:
     """每轮实时生成派生词映射，带三级降级。
 
@@ -397,6 +400,12 @@ async def generate_derivation_map_async(
         tagger.remote_timeout_seconds = min(float(tagger.remote_timeout_seconds), timeout_seconds)
         # 三级降级：任务指定模型 -> 其它远程模型 -> 本机 Ollama（大参数优先）
         await _attach_default_fallbacks(tagger)
+        # 派生任务开启思考：让支持的模型产出原始推理链，供 UI 展示「AI 为什么这样派生」。
+        # 仅影响本次派生调用（实例级覆盖），不改全局打标链路；关闭思考的模型推理为空，自动降级展示。
+        tagger.reasoning_effort_override = "low"
+        tagger.last_reasoning = ""
+        if reasoning_out is not None:
+            reasoning_out["text"] = ""
         # 用 httpx 复用 tagger 的模型候选与 fallback，但派生任务需要更大 token 预算
         import httpx
         use_loopback = "127.0.0.1" in tagger.base_url or "localhost" in tagger.base_url
@@ -409,6 +418,10 @@ async def generate_derivation_map_async(
                 max_predict=1024,
                 call_label="关键词派生",
             )
+        # 回填本次派生调用的原始推理链（可能为空：模型未开启思考或不支持）
+        if reasoning_out is not None:
+            reasoning_out["model"] = tagger.model
+            reasoning_out["text"] = str(getattr(tagger, "last_reasoning", "") or "")
         cleaned = _sanitize_ai_derivation(raw, primary)
         if any(cleaned.values()):
             return cleaned, "ai"

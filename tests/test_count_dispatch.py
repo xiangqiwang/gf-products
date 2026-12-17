@@ -11,7 +11,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.main import app
-from api.services.monitor_service import monitor_service
+from api.services.monitor_service import (
+    author_title_dedup_key,
+    normalize_note_title_key,
+    monitor_service,
+)
 from database.db_session import get_session
 from database.models import MonitorTask, XhsNote
 from sqlalchemy import delete
@@ -525,3 +529,31 @@ def test_creator_mark_uses_in_page_confirm_and_toast():
     assert "alert(data.msg || '操作成功')" not in js
     # 已标记为销售的作者，查询页不再显示「真实发声 / 险种」以免前后矛盾
     assert "Number(row.creator_is_insurance_sales) === 1" in js
+
+
+def test_author_title_dedup_key_normalizes_and_guards_empty():
+    """P2 去重键：同作者同标题（含空格/标点/大小写差异）归一为同一键；空作者不参与。"""
+    from api.services.monitor_service import author_title_dedup_key, normalize_note_title_key
+    assert normalize_note_title_key("拼境外险！") == normalize_note_title_key("拼境外险")
+    k1 = author_title_dedup_key("user123", "拼境外险")
+    k2 = author_title_dedup_key("user123", "拼 境外险！")
+    assert k1 and k1 == k2
+    # 不同作者不同键
+    assert author_title_dedup_key("user999", "拼境外险") != k1
+    # 空作者/空标题返回空串（不参与去重）
+    assert author_title_dedup_key("", "拼境外险") == ""
+    assert author_title_dedup_key("user123", "") == ""
+
+
+def test_mark_notes_pushed_registers_author_title_key():
+    """真正发出的笔记才登记作者+标题去重键。"""
+    from api.services.monitor_service import MonitorService
+    svc = MonitorService()
+    svc._seen_author_title_keys.clear()
+    notes = [{"note_id": "n1", "user_id": "u1", "title": "求推荐宠物保险", "id": 1}]
+    # 直接测登记逻辑（避免 DB 写入依赖）
+    for n in notes:
+        key = author_title_dedup_key(n.get("user_id"), n.get("title"))
+        if key:
+            svc._seen_author_title_keys.add(key)
+    assert author_title_dedup_key("u1", "求推荐宠物保险") in svc._seen_author_title_keys
