@@ -2788,6 +2788,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const monitorLoadWarningEl = document.getElementById('monitor-load-warning');
     // 已勾选的备用模型（按勾选顺序），用于失败自动切换
     let selectedFallbackModels = [];
+    // 用户手动取消勾选的模型：刷新列表时保持取消，不被「默认全选」重新加回
+    const userDeselectedFallbacks = new Set();
     let allAiModels = [];
 
     function formatMinutesReadable(mins) {
@@ -2947,8 +2949,10 @@ document.addEventListener('DOMContentLoaded', () => {
             txt.textContent = m.label || m.name;
             cb.addEventListener('change', () => {
                 if (cb.checked) {
+                    userDeselectedFallbacks.delete(m.name);
                     if (!selectedFallbackModels.includes(m.name)) selectedFallbackModels.push(m.name);
                 } else {
+                    userDeselectedFallbacks.add(m.name);
                     selectedFallbackModels = selectedFallbackModels.filter((x) => x !== m.name);
                 }
                 updateFallbackCount();
@@ -2958,6 +2962,16 @@ document.addEventListener('DOMContentLoaded', () => {
             fallbackList.appendChild(label);
         });
         updateFallbackCount();
+    }
+
+    // 默认全选：把当前候选（除首选）全部设为备选，尊重用户手动取消过的项
+    function selectAllFallbackCandidates() {
+        const primary = getSelectedAiModel();
+        const candidates = allAiModels
+            .map((m) => m.name)
+            .filter((n) => n && n !== 'custom' && n !== primary && !userDeselectedFallbacks.has(n));
+        selectedFallbackModels = candidates.slice();
+        renderFallbackCheckboxes();
     }
 
     // 设置备用模型（用于加载已保存配置回显）
@@ -3044,6 +3058,22 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (monitorCustomAiModelInput) {
                     monitorCustomAiModelInput.style.display = monitorAiModelSelect.value === 'custom' ? 'inline-block' : 'none';
                 }
+                // 默认选中所有备选模型：除首选外的全部候选都作为失败自动切换的兜底。
+                // 用户可在列表里手动取消勾选；手动刷新列表(showStatus=true)时保留现有选择。
+                const primaryNow = getSelectedAiModel();
+                const allFallbackNames = models
+                    .map((m) => m.name)
+                    .filter((n) => n && n !== 'custom' && n !== primaryNow);
+                if (showStatus) {
+                    // 刷新列表：补进新出现的模型，但尊重用户手动取消过的勾选
+                    allFallbackNames.forEach((n) => {
+                        if (!userDeselectedFallbacks.has(n) && !selectedFallbackModels.includes(n)) {
+                            selectedFallbackModels.push(n);
+                        }
+                    });
+                } else {
+                    selectedFallbackModels = allFallbackNames.filter((n) => !userDeselectedFallbacks.has(n));
+                }
                 renderFallbackCheckboxes();
                 updateMonitorLoadWarning();
             } else {
@@ -3079,7 +3109,11 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
     if (monitorAiModelSelect) {
-        monitorAiModelSelect.addEventListener('change', () => renderFallbackCheckboxes());
+        monitorAiModelSelect.addEventListener('change', () => {
+            monitorCustomAiModelInput.style.display = monitorAiModelSelect.value === 'custom' ? 'inline-block' : 'none';
+            // 换首选后，其余候选默认全选为备选（尊重手动取消项）
+            selectAllFallbackCandidates();
+        });
     }
     if (monitorCustomAiModelInput) {
         monitorCustomAiModelInput.addEventListener('input', () => renderFallbackCheckboxes());
