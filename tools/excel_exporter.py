@@ -275,7 +275,7 @@ def build_notes_excel(
             row_data = [
                 idx,
                 p_label,
-                item.get("source_keyword") or "-",
+                item.get("keyword_attr_label") or item.get("source_keyword") or "-",
                 nid_val,
                 str(item.get("user_id") or ""),
                 item.get("nickname") or "-",

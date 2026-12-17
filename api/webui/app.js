@@ -4140,4 +4140,43 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 输入历史：填过的邮箱/关键词自动变成下拉候选
     initInputHistory();
+
+    // 关键词派生预览：编辑主词时实时展示会额外搜索的派生词
+    initKeywordDerivationPreview();
 });
+
+    function initKeywordDerivationPreview() {
+        const input = document.getElementById('monitor_keywords');
+        const preview = document.getElementById('keyword_derivation_preview');
+        if (!input || !preview) return;
+        let timer = null;
+        let seq = 0;
+        const render = (map) => {
+            const pairs = Object.entries(map || {}).filter(([, terms]) => Array.isArray(terms) && terms.length);
+            if (!pairs.length) {
+                preview.innerHTML = '<span style="color:#94a3b8;">当前无派生词（派生关闭或无匹配同义词）</span>';
+                return;
+            }
+            const total = pairs.reduce((s, [, terms]) => s + terms.length, 0);
+            const parts = pairs.map(([primary, terms]) =>
+                `<span style="display:inline-block;margin:2px 10px 2px 0;"><b style="color:#334155;">${escapeHtml(primary)}</b> <span style="color:#94a3b8;">→</span> ${terms.map(t => `<span style="background:#eef2ff;color:#4338ca;padding:1px 6px;border-radius:4px;margin-left:3px;">${escapeHtml(t)}</span>`).join('')}</span>`
+            ).join('');
+            preview.innerHTML = `<div style="color:#64748b;">🔎 派生 ${total} 个搜索词一起检索（命中会标注归因主词）：</div><div style="margin-top:2px;">${parts}</div>`;
+        };
+        const fetchPreview = async () => {
+            const my = ++seq;
+            try {
+                const kw = (input.value || '').trim();
+                const resp = await fetch('/api/monitor/keyword_derivation?keywords=' + encodeURIComponent(kw));
+                if (!resp.ok) return;
+                const data = await resp.json();
+                if (my !== seq) return;
+                render(data.map || {});
+            } catch (e) { /* 预览失败不打断输入 */ }
+        };
+        input.addEventListener('input', () => {
+            clearTimeout(timer);
+            timer = setTimeout(fetchPreview, 300);
+        });
+        fetchPreview();
+    }

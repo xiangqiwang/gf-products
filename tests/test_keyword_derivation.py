@@ -72,3 +72,36 @@ def test_derive_uses_editable_config(monkeypatch, tmp_path):
     assert kd.derive_terms("扫地机器人") == ["机器狗", "机械臂"]
     monkeypatch.delenv("XQE_KEYWORD_DERIVATION_PATH")
     kd._config_cache.update({"mtime_ns": None, "data": None})
+
+
+def test_build_derivation_map_groups_by_primary():
+    dmap = kd.build_derivation_map("宠物险,旅游险")
+    assert "宠物险" in dmap and "旅游险" in dmap
+    assert "宠物保险" in dmap["宠物险"]
+    assert "宠物险" not in dmap["宠物险"]  # 主词不作为自己的派生词
+    assert all("宠物" in t for t in dmap["宠物险"])
+
+
+def test_build_derivation_map_disabled_is_empty():
+    dmap = kd.build_derivation_map("宠物险", enabled=False)
+    assert dmap == {"宠物险": []}
+
+
+def test_attribute_keyword_primary_hit():
+    r = kd.attribute_keyword("宠物险", "宠物险,旅游险")
+    assert r["is_derived"] is False
+    assert r["primary_kw"] == "宠物险"
+    assert "主词" in r["label"]
+
+
+def test_attribute_keyword_derived_hit():
+    r = kd.attribute_keyword("宠物保险", "宠物险,旅游险")
+    assert r["is_derived"] is True
+    assert r["primary_kw"] == "宠物险"
+    assert "派生词" in r["label"] and "宠物险" in r["label"]
+
+
+def test_attribute_keyword_unrelated_hit():
+    r = kd.attribute_keyword("太原二手房", "宠物险")
+    assert r["primary_kw"] == ""
+    assert r["is_derived"] is False

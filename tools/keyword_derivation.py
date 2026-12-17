@@ -177,3 +177,89 @@ def expand_keywords(keywords: Any, enabled: Any = None) -> List[str]:
                     seen_all.add(derived.lower())
                     result.append(derived)
     return result
+
+
+def _split_primary(keywords: Any) -> List[str]:
+    """把主关键词拆成去重保序的列表（expand_keywords 的主词部分）。"""
+    if isinstance(keywords, list):
+        parts = [str(k or "").strip() for k in keywords]
+    else:
+        parts = [p.strip() for p in str(keywords or "").replace("，", ",").split(",")]
+    primary: List[str] = []
+    seen = set()
+    for p in parts:
+        if not p or p.lower() in seen:
+            continue
+        seen.add(p.lower())
+        primary.append(p)
+    return primary
+
+
+def build_derivation_map(keywords: Any, enabled: Any = None) -> Dict[str, List[str]]:
+    """构建「主词 -> 派生词列表」映射，供 WebUI/日志展示实际会搜索哪些派生词。
+
+    只包含真正派生出的词；派生关闭时返回 {主词: []}。键为原始主词，值为该主词
+    派生出去重后的搜索词（与 expand_keywords 的归因口径一致）。
+    """
+    primary = _split_primary(keywords)
+    if not derivation_enabled(enabled):
+        return {kw: [] for kw in primary}
+    primary_lower = {kw.lower() for kw in primary}
+    result: Dict[str, List[str]] = {kw: [] for kw in primary}
+    seen_all = set(primary_lower)
+    for kw in primary:
+        for term in derive_terms(kw):
+            low = term.lower()
+            # 派生词若恰好是另一个主词，则归到那个主词名下更直观，避免重复计入
+            if low in primary_lower:
+                continue
+            if low in seen_all:
+                # 多个主词派生出同一个词：同时记录到各自主词名下（展示用，去重即可）
+                for owner, terms in result.items():
+                    if term not in terms and any(derive_terms(owner) and t.lower() == low for t in derive_terms(owner)):
+                        terms.append(term)
+                continue
+            seen_all.add(low)
+            result[kw].append(term)
+    return result
+
+
+def attribute_keyword(hit_keyword: str, primary_keywords: Any, enabled: Any = None) -> Dict[str, Any]:
+    """把一条笔记的实际命中词归因到主词，标记是否为派生词命中。
+
+    返回 dict：
+      - hit_keyword: 原样命中词
+      - primary_kw: 归因到的主词（命中词本身就是主词时为主词本身；无法归因时为空）
+      - is_derived: 命中词是否为某个主词的派生词（True 表示"由派生词检索到"）
+      - label: 便于展示的归因文案，如「派生词·宠物保险 → 宠物险」或「主词·宠物险」
+    """
+    hit = str(hit_keyword or "").strip()
+    primary = _split_primary(primary_keywords)
+    out: Dict[str, Any] = {
+        "hit_keyword": hit,
+        "primary_kw": "",
+        "is_derived": False,
+        "label": "",
+    }
+    if not hit:
+        return out
+
+    for kw in primary:
+        if hit.lower() == kw.lower():
+            out["primary_kw"] = kw
+            out["label"] = f"主词·{kw}"
+            return out
+
+    if derivation_enabled(enabled):
+        dmap = build_derivation_map(primary, enabled=True)
+        for owner, terms in dmap.items():
+            for term in terms:
+                if hit.lower() == term.lower():
+                    out["primary_kw"] = owner
+                    out["is_derived"] = True
+                    out["label"] = f"派生词·{hit} → {owner}"
+                    return out
+
+    # 兜底：大小写/空白归一后仍匹配不到主词表，保留命中词本身
+    out["label"] = f"命中词·{hit}"
+    return out

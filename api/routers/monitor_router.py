@@ -15,6 +15,7 @@ from tools.local_ai_tagger import (
     DEFAULT_AI_MODEL,
     list_available_ai_models,
 )
+from tools.keyword_derivation import build_derivation_map as _build_derivation_map
 
 router = APIRouter(prefix="/monitor", tags=["monitor"])
 
@@ -106,6 +107,12 @@ class TestEmailRequest(BaseModel):
 async def get_monitor_status():
     """获取当前实时监控运行状态与指标"""
     return await monitor_service.get_status()
+
+
+@router.get("/keyword_derivation")
+async def get_keyword_derivation(keywords: str = ""):
+    """预览主关键词将派生出的搜索词（主词 -> 派生词映射），供 WebUI 实时展示。"""
+    return {"map": _build_derivation_map(keywords)}
 
 
 @router.post("/start")

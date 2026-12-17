@@ -38,7 +38,11 @@ from api.schemas.crawler import (
     SaveDataOptionEnum
 )
 from api.services.crawler_manager import crawler_manager
-from tools.keyword_derivation import expand_keywords as expand_monitor_keywords
+from tools.keyword_derivation import (
+    expand_keywords as expand_monitor_keywords,
+    build_derivation_map as build_monitor_derivation_map,
+    attribute_keyword as attribute_monitor_keyword,
+)
 from tools.email_sender import (
     DEFAULT_BRAND_NAME,
     EmailSender,
@@ -927,12 +931,19 @@ class MonitorService:
             "pending_total_unpushed": self._pending_total_unpushed,
             "count_window_start_ts": self._count_window_start_ts,
             "error_message": self.error_message,
-            "recent_notes": self.recent_notes[:20]
+            "recent_notes": self.recent_notes[:20],
+            # 派生词展示：主词 -> 派生词清单，供前端展示"将搜索哪些派生词"
+            "keyword_derivation_map": build_monitor_derivation_map(
+                split_monitor_keywords(self.current_config.get("keywords", ""))
+            ),
         }
 
     @staticmethod
-    def _note_model_to_dict(n: XhsNote) -> Dict:
-        """将 XhsNote ORM 对象标准化为邮件渲染与 Excel 导出所需的字典结构"""
+    def _note_model_to_dict(n: XhsNote, primary_keywords: str = "") -> Dict:
+        """将 XhsNote ORM 对象标准化为邮件渲染与 Excel 导出所需的字典结构
+
+        primary_keywords 非空时，附加命中词归因字段（是否派生词命中 / 归因主词）。
+        """
         raw_ai_mkt = getattr(n, "ai_is_marketing", -1)
         raw_real_voice = getattr(n, "has_real_user_voice", -1)
         raw_ins_sales = getattr(n, "creator_is_insurance_sales", -1)
@@ -975,6 +986,16 @@ class MonitorService:
             "affluence_reason": getattr(n, "affluence_reason", "") or "",
             "note_url": getattr(n, "note_url", "") or f"https://www.xiaohongshu.com/explore/{n.note_id}",
         }
+        # 命中词归因：标记该笔记是否由派生词检索到，并归因到主关键词
+        if primary_keywords:
+            attr = attribute_monitor_keyword(
+                normalized["source_keyword"], split_monitor_keywords(primary_keywords)
+            )
+            normalized.update({
+                "keyword_is_derived": attr["is_derived"],
+                "keyword_primary_kw": attr["primary_kw"],
+                "keyword_attr_label": attr["label"],
+            })
         deal = score_deal_opportunity(normalized)
         normalized.update({
             "deal_score": deal["score"],
@@ -1008,7 +1029,7 @@ class MonitorService:
                 for row in db_res.scalars().all():
                     if row.title and str(row.title).startswith("[重复]"):
                         continue
-                    sample_notes.append(self._note_model_to_dict(row))
+                    sample_notes.append(self._note_model_to_dict(row, keywords))
         except Exception as db_err:
             utils.logger.debug(f"[MonitorService] Load DB samples for test_email skipped: {db_err}")
 
@@ -2437,11 +2458,17 @@ class MonitorService:
         crawl_keywords = ",".join(expand_monitor_keywords(split_monitor_keywords(keywords)))
         derived_cnt = len(split_monitor_keywords(crawl_keywords)) - len(split_monitor_keywords(keywords))
         if derived_cnt > 0:
+            dmap = build_monitor_derivation_map(split_monitor_keywords(keywords))
+            detail = "；".join(
+                f"{primary} → {', '.join(terms)}" for primary, terms in dmap.items() if terms
+            )
             await crawler_manager.add_system_log(
                 f"🔎 [关键词派生] 已按 {keywords} 自动派生 {derived_cnt} 个同义/场景/口语搜索词，"
                 f"本轮共搜索 {len(split_monitor_keywords(crawl_keywords))} 个词以扩大召回（结果按主关键词等价归因）",
                 "info"
             )
+            if detail:
+                await crawler_manager.add_system_log(f"🔎 [派生词清单] {detail}", "info")
 
         if max_notes > 40:
             await crawler_manager.add_system_log(
@@ -3704,7 +3731,7 @@ class MonitorService:
                         continue
 
             batch_seen_ids.add(n.note_id)
-            notes_to_push.append(self._note_model_to_dict(n))
+            notes_to_push.append(self._note_model_to_dict(n, keywords))
 
         return (
             notes_to_push,

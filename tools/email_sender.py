@@ -1124,6 +1124,21 @@ def render_monitor_new_notes_html(
         collect_cnt = html.escape(collect_cnt_raw)
         url = html.escape(str(url_raw))
         kw_label = html.escape(str(kw_raw))
+        # 派生词命中标注：让每条线索显示由哪个词检索到、是否为派生词、归因到哪个主词
+        is_derived_kw = bool(n.get("keyword_is_derived"))
+        kw_attr_label = str(n.get("keyword_attr_label") or "")
+        kw_primary = str(n.get("keyword_primary_kw") or "")
+        if is_derived_kw:
+            kw_hit_html = (
+                '<span style="display:inline-block;background:#eef2ff;color:#4338ca;border:1px solid #c7d2fe;'
+                'border-radius:4px;padding:1px 6px;font-size:11px;font-weight:700;margin-left:6px;">'
+                f'🔎 派生词命中：{kw_label} <span style="color:#6366f1;">→ 主词 {html.escape(kw_primary)}</span></span>'
+            )
+        else:
+            kw_hit_html = (
+                '<span style="display:inline-block;background:#f1f5f9;color:#475569;border-radius:4px;'
+                'padding:1px 6px;font-size:11px;margin-left:6px;">命中词：' + kw_label + '</span>'
+            )
         post_time_lbl = html.escape(post_time_str or "未知")
 
         quality_tag = n.get("quality_tag", "normal") or "normal"
@@ -1326,7 +1341,7 @@ def render_monitor_new_notes_html(
         <div style="background:#ffffff;border:1px solid #e8ebf0;border-radius:12px;padding:16px 15px;margin-bottom:12px;">
             <a href="{url}" target="_blank" style="display:block;font-size:17px;font-weight:800;color:{C_TEXT_NORMAL};text-decoration:none;line-height:1.42;">{lead_bar}{idx}. {title}{deal_badge}</a>
             <div style="margin-top:10px;font-size:11.5px;color:#9aa3af;line-height:1.7;">
-                {_role_pill("博主", "author")}<strong style="color:#111827;">{author}</strong> · {ip_loc} · {post_time_html}
+                {_role_pill("博主", "author")}<strong style="color:#111827;">{author}</strong> · {ip_loc} · {post_time_html}{kw_hit_html}
                 <div style="margin-top:2px;">{stats_html}</div>
             </div>
             <div style="margin-top:10px;padding-top:9px;border-top:1px solid #f1f3f6;font-size:11.5px;color:#9aa3af;line-height:1.9;">
