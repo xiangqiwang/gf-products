@@ -40,8 +40,10 @@ from api.schemas.crawler import (
 from api.services.crawler_manager import crawler_manager
 from tools.keyword_derivation import (
     expand_keywords as expand_monitor_keywords,
+    expand_from_map as expand_monitor_keywords_from_map,
     build_derivation_map as build_monitor_derivation_map,
     attribute_keyword as attribute_monitor_keyword,
+    generate_derivation_map_async as generate_monitor_derivation_async,
 )
 from tools.email_sender import (
     DEFAULT_BRAND_NAME,
@@ -498,6 +500,9 @@ class MonitorService:
         self._consecutive_empty_rounds: int = 0
         # 每批线索的“主题”只让本地模型归纳一次，按批次签名缓存，避免重复调用
         self._batch_theme_cache: Dict[str, str] = {}
+        # 本轮派生词映射（主词->派生词）与来源，由每轮 worker 生成，搜索/过滤/展示/归因共用同一份
+        self._active_derivation_map: Dict[str, List[str]] = {}
+        self._active_derivation_source: str = "config"
         self._completion_dispatch_is_timeout: bool = False
         self._count_poll_seconds: float = 5.0
         self._count_wakeup_event: Optional[asyncio.Event] = None
@@ -932,14 +937,31 @@ class MonitorService:
             "count_window_start_ts": self._count_window_start_ts,
             "error_message": self.error_message,
             "recent_notes": self.recent_notes[:20],
-            # 派生词展示：主词 -> 派生词清单，供前端展示"将搜索哪些派生词"
-            "keyword_derivation_map": build_monitor_derivation_map(
-                split_monitor_keywords(self.current_config.get("keywords", ""))
-            ),
+            # 派生词展示：主词 -> 派生词清单，供前端展示"本轮搜索了哪些派生词"
+            "keyword_derivation_map": self._derivation_map_for_display(),
+            "keyword_derivation_source": self._active_derivation_source,
         }
 
+    def _effective_keywords(self, keywords: Optional[str] = None) -> List[str]:
+        """当前生效的扩展关键词列表：优先用本轮 AI 生成/缓存的派生映射，保证搜索与过滤一致。"""
+        primary = split_monitor_keywords(
+            keywords if keywords is not None else self.current_config.get("keywords", "")
+        )
+        if self._active_derivation_map:
+            return expand_monitor_keywords_from_map(primary, self._active_derivation_map)
+        return expand_monitor_keywords(primary)
+
+    def _derivation_map_for_display(self) -> Dict[str, List[str]]:
+        """供 UI/日志展示的派生映射：本轮 AI 生成优先，否则静态兜底。"""
+        primary = split_monitor_keywords(self.current_config.get("keywords", ""))
+        if self._active_derivation_map:
+            return {kw: list(self._active_derivation_map.get(kw, [])) for kw in primary}
+        return build_monitor_derivation_map(primary)
+
     @staticmethod
-    def _note_model_to_dict(n: XhsNote, primary_keywords: str = "") -> Dict:
+    def _note_model_to_dict(
+        n: XhsNote, primary_keywords: str = "", derivation_map: Optional[Dict[str, List[str]]] = None
+    ) -> Dict:
         """将 XhsNote ORM 对象标准化为邮件渲染与 Excel 导出所需的字典结构
 
         primary_keywords 非空时，附加命中词归因字段（是否派生词命中 / 归因主词）。
@@ -989,7 +1011,9 @@ class MonitorService:
         # 命中词归因：标记该笔记是否由派生词检索到，并归因到主关键词
         if primary_keywords:
             attr = attribute_monitor_keyword(
-                normalized["source_keyword"], split_monitor_keywords(primary_keywords)
+                normalized["source_keyword"],
+                split_monitor_keywords(primary_keywords),
+                derivation_map=derivation_map,
             )
             normalized.update({
                 "keyword_is_derived": attr["is_derived"],
@@ -1029,7 +1053,7 @@ class MonitorService:
                 for row in db_res.scalars().all():
                     if row.title and str(row.title).startswith("[重复]"):
                         continue
-                    sample_notes.append(self._note_model_to_dict(row, keywords))
+                    sample_notes.append(self._note_model_to_dict(row, keywords, self._active_derivation_map))
         except Exception as db_err:
             utils.logger.debug(f"[MonitorService] Load DB samples for test_email skipped: {db_err}")
 
@@ -1436,7 +1460,7 @@ class MonitorService:
 
             # 标记本监控关键词历史既有笔记为已推送，避免启动时旧数据误当增量发出（不干扰其他关键词记录）
             self.monitor_start_ts = int(time.time() * 1000)
-            target_keywords = expand_monitor_keywords(split_monitor_keywords(keywords))
+            target_keywords = self._effective_keywords(keywords)
             try:
                 from database.db_session import create_tables
                 await create_tables()
@@ -2453,22 +2477,41 @@ class MonitorService:
         max_notes = int(self.current_config.get("max_notes_count", 20) or 20)
         sort_type = self.current_config.get("search_sort_type", "latest")
 
-        # 关键词派生：主词 + 同义/场景/口语派生词一起搜，扩大真实线索召回面。
-        # 派生开关遵循 current_config / 环境变量；归因仍按等价集处理（见 expand_monitor_keywords）。
-        crawl_keywords = ",".join(expand_monitor_keywords(split_monitor_keywords(keywords)))
-        derived_cnt = len(split_monitor_keywords(crawl_keywords)) - len(split_monitor_keywords(keywords))
-        if derived_cnt > 0:
-            dmap = build_monitor_derivation_map(split_monitor_keywords(keywords))
-            detail = "；".join(
-                f"{primary} → {', '.join(terms)}" for primary, terms in dmap.items() if terms
+        # 关键词派生：每轮实时调用模型（远程 API Key -> 本地 Ollama -> config 静态词表）生成
+        # 派生词，结果缓存到实例状态，供本轮搜索注入、发信过滤、展示与归因共用同一份。
+        primary_kws = split_monitor_keywords(keywords)
+        ai_models_cfg = self.current_config.get("ai_models") or []
+        try:
+            self._active_derivation_map, self._active_derivation_source = (
+                await generate_monitor_derivation_async(
+                    primary_kws,
+                    ai_model=str(self.current_config.get("ai_model") or ""),
+                    ai_models=[str(m.get("name") if isinstance(m, dict) else m) for m in ai_models_cfg] or None,
+                    ai_base_url=str(self.current_config.get("ai_base_url") or ""),
+                    ai_api_key=self.current_ai_api_key,
+                    ai_provider=str(self.current_config.get("ai_provider") or ""),
+                    timeout_seconds=20.0,
+                )
             )
-            await crawler_manager.add_system_log(
-                f"🔎 [关键词派生] 已按 {keywords} 自动派生 {derived_cnt} 个同义/场景/口语搜索词，"
-                f"本轮共搜索 {len(split_monitor_keywords(crawl_keywords))} 个词以扩大召回（结果按主关键词等价归因）",
-                "info"
-            )
-            if detail:
-                await crawler_manager.add_system_log(f"🔎 [派生词清单] {detail}", "info")
+        except Exception as derive_err:
+            # 极端情况兜底，保证后续搜索不受影响
+            self._active_derivation_map = build_monitor_derivation_map(primary_kws)
+            self._active_derivation_source = "config"
+            utils.logger.warning(f"[关键词派生] 生成异常已兜底: {derive_err}")
+
+        crawl_keywords = ",".join(expand_monitor_keywords_from_map(primary_kws, self._active_derivation_map))
+        derived_cnt = len(split_monitor_keywords(crawl_keywords)) - len(primary_kws)
+        detail = "；".join(
+            f"{primary} → {', '.join(terms)}" for primary, terms in self._active_derivation_map.items() if terms
+        )
+        src_label = "AI实时生成" if self._active_derivation_source == "ai" else "config静态兜底"
+        await crawler_manager.add_system_log(
+            f"🔎 [关键词派生·{src_label}] 本轮为 {keywords} 派生 {derived_cnt} 个搜索词，"
+            f"共搜索 {len(split_monitor_keywords(crawl_keywords))} 个词以扩大召回（结果按主关键词等价归因）",
+            "info"
+        )
+        if detail:
+            await crawler_manager.add_system_log(f"🔎 [派生词清单] {detail}", "info")
 
         if max_notes > 40:
             await crawler_manager.add_system_log(
@@ -2986,7 +3029,7 @@ class MonitorService:
         # 与 _count_dispatch_tick 共享 _dispatch_lock，避免“定量主批次打标”和“作者补位”
         # 同时读同一批未核查笔记并用旧快照回写覆盖掉已标好的真实用户结果。
         async with self._dispatch_lock:
-            target_keywords = expand_monitor_keywords(split_monitor_keywords(self.current_config.get("keywords", "")))
+            target_keywords = self._effective_keywords()
             try:
                 async with get_session() as session:
                     if not session:
@@ -3668,7 +3711,7 @@ class MonitorService:
         from tools.local_ai_tagger import _lookup_db_comments
 
         keywords = self.current_config.get("keywords", "")
-        target_keywords = expand_monitor_keywords(split_monitor_keywords(keywords))
+        target_keywords = self._effective_keywords(keywords)
         target_keyword_set = {kw.lower() for kw in target_keywords}
         unpushed_notes = []
         try:
@@ -3731,7 +3774,7 @@ class MonitorService:
                         continue
 
             batch_seen_ids.add(n.note_id)
-            notes_to_push.append(self._note_model_to_dict(n, keywords))
+            notes_to_push.append(self._note_model_to_dict(n, keywords, self._active_derivation_map))
 
         return (
             notes_to_push,

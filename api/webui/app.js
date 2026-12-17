@@ -3327,6 +3327,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (statTotalRuns) statTotalRuns.textContent = `${data.total_runs || 0} 次`;
             if (statNotesFound) statNotesFound.textContent = `${data.total_notes_found || 0} 篇`;
+            updateDerivationSourceHint(data);
             const poolStat = data.sender_pool_status || {};
             if (statEmailsSent) {
                 const poolDesc = (poolStat.total || 0) > 1
@@ -4145,10 +4146,25 @@ document.addEventListener('DOMContentLoaded', () => {
     initKeywordDerivationPreview();
 });
 
+    function updateDerivationSourceHint(statusData) {
+        const hint = document.getElementById('derivation_source_hint');
+        if (!hint) return;
+        const src = (statusData || {}).keyword_derivation_source;
+        if (!src) { hint.textContent = ''; return; }
+        hint.textContent = src === 'ai'
+            ? '● 本轮派生词由 AI 实时生成'
+            : '● 本轮派生词来自 config 静态词表（模型不可用）';
+        hint.style.color = src === 'ai' ? '#4338ca' : '#94a3b8';
+    }
+
     function initKeywordDerivationPreview() {
         const input = document.getElementById('monitor_keywords');
         const preview = document.getElementById('keyword_derivation_preview');
         if (!input || !preview) return;
+        const hint = document.createElement('div');
+        hint.id = 'derivation_source_hint';
+        hint.style.cssText = 'font-size:0.74rem;margin-bottom:2px;';
+        preview.parentNode.insertBefore(hint, preview);
         let timer = null;
         let seq = 0;
         const render = (map) => {

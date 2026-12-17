@@ -22,7 +22,7 @@ import json
 import os
 import threading
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 # ---- 默认同义词/场景词映射：主关键词片段 -> 派生词列表 ----
 # key 用「包含匹配」：主关键词中包含 key 时，追加对应派生词（去重）。
@@ -224,7 +224,32 @@ def build_derivation_map(keywords: Any, enabled: Any = None) -> Dict[str, List[s
     return result
 
 
-def attribute_keyword(hit_keyword: str, primary_keywords: Any, enabled: Any = None) -> Dict[str, Any]:
+def expand_from_map(primary_keywords: Any, derivation_map: Dict[str, List[str]]) -> List[str]:
+    """用给定的「主词 -> 派生词」映射展开搜索词（主词在前、保序去重）。
+
+    与 ``expand_keywords`` 等价，但接受本轮生成/缓存的映射，确保搜索注入与
+    过滤等价集使用的是同一批词（动态派生时尤其重要）。
+    """
+    primary = _split_primary(primary_keywords)
+    result: List[str] = list(primary)
+    seen = {k.lower() for k in primary}
+    dmap = derivation_map or {}
+    for kw in primary:
+        for term in dmap.get(kw, []) or []:
+            t = str(term or "").strip()
+            if not t or t.lower() in seen:
+                continue
+            seen.add(t.lower())
+            result.append(t)
+    return result
+
+
+def attribute_keyword(
+    hit_keyword: str,
+    primary_keywords: Any,
+    enabled: Any = None,
+    derivation_map: Optional[Dict[str, List[str]]] = None,
+) -> Dict[str, Any]:
     """把一条笔记的实际命中词归因到主词，标记是否为派生词命中。
 
     返回 dict：
@@ -251,7 +276,7 @@ def attribute_keyword(hit_keyword: str, primary_keywords: Any, enabled: Any = No
             return out
 
     if derivation_enabled(enabled):
-        dmap = build_derivation_map(primary, enabled=True)
+        dmap = derivation_map if derivation_map is not None else build_derivation_map(primary, enabled=True)
         for owner, terms in dmap.items():
             for term in terms:
                 if hit.lower() == term.lower():
@@ -263,3 +288,145 @@ def attribute_keyword(hit_keyword: str, primary_keywords: Any, enabled: Any = No
     # 兜底：大小写/空白归一后仍匹配不到主词表，保留命中词本身
     out["label"] = f"命中词·{hit}"
     return out
+
+
+# ============================================================================
+# AI 派生词生成（每轮实时生成，远程 API Key -> 本地 Ollama -> config 静态词表）
+# ============================================================================
+
+DERIVE_SYSTEM_PROMPT = (
+    "你是保险领域的搜索关键词扩展专家。用户会给出若干「主关键词」，"
+    "请为每个主关键词生成真实用户在社交平台（如小红书）搜索同类保险产品或服务时"
+    "最可能用到的搜索词，覆盖三类表达：同义简称、具体场景/人群、口语化求购或疑问。"
+    "要求：\n"
+    "1. 每个主词生成 3-5 个派生词，都是简短搜索短语（不超过 12 个字）；\n"
+    "2. 派生词不要包含主词本身，彼此不要重复；\n"
+    "3. 必须是用户真实会搜的表达，不要营销话术、不要产品型号全称；\n"
+    "4. 只输出一个 JSON 对象：键为主关键词原文，值为派生词字符串数组，不要任何解释或 Markdown。"
+)
+
+
+def _ai_derivation_schema(primary: List[str]) -> Dict[str, Any]:
+    """构造约束 JSON Schema：键固定为主词，值为字符串数组。"""
+    return {
+        "type": "object",
+        "properties": {
+            kw: {"type": "array", "items": {"type": "string"}} for kw in primary
+        },
+        "required": list(primary),
+    }
+
+
+def _sanitize_ai_derivation(raw_map: Any, primary: List[str]) -> Dict[str, List[str]]:
+    """清洗模型输出：只保留主词键、去空/去重/去与主词相同、限量。"""
+    result: Dict[str, List[str]] = {kw: [] for kw in primary}
+    if not isinstance(raw_map, dict):
+        return result
+    cap = _load_config().get("max_derived_per_keyword", MAX_DERIVED_PER_KEYWORD)
+    primary_lower = {kw.lower() for kw in primary}
+    for kw in primary:
+        # 兼容模型把键写成了变体：优先精确键，其次大小写不敏感匹配
+        values = raw_map.get(kw)
+        if values is None:
+            for rk, rv in raw_map.items():
+                if str(rk).strip().lower() == kw.lower():
+                    values = rv
+                    break
+        if not isinstance(values, list):
+            continue
+        seen = {kw.lower()}
+        out: List[str] = []
+        for v in values:
+            term = str(v or "").strip().lstrip("#").strip()
+            if not term or term.lower() in seen or term.lower() in primary_lower:
+                continue
+            if len(term) > 12:
+                term = term[:12]
+            seen.add(term.lower())
+            out.append(term)
+            if len(out) >= cap:
+                break
+        result[kw] = out
+    return result
+
+
+async def generate_derivation_map_async(
+    primary_keywords: Any,
+    *,
+    ai_model: str = "",
+    ai_models: Optional[List[str]] = None,
+    ai_base_url: str = "",
+    ai_api_key: str = "",
+    ai_provider: str = "",
+    enabled: Any = None,
+    timeout_seconds: float = 20.0,
+) -> Tuple[Dict[str, List[str]], str]:
+    """每轮实时生成派生词映射，带三级降级。
+
+    降级链：远程 API Key / 模型 -> 本地 Ollama -> config 静态同义词表。
+    返回 ``(derivation_map, source)``，source 为 ``"ai"`` 或 ``"config"``，
+    便于日志与 UI 标注本轮派生词来自模型还是静态兜底。
+
+    模型调用复用 ``LocalOllamaTagger._chat_json`` 的多候选 + 冷却 + fallback 机制：
+    只要配置了任一可用模型（远程或本地），就能生成；全部失败才回退 config。
+    """
+    primary = _split_primary(primary_keywords)
+    if not primary:
+        return {}, "config"
+    if not derivation_enabled(enabled):
+        return {kw: [] for kw in primary}, "config"
+
+    # 延迟导入：避免与 tagger 模块的循环依赖
+    try:
+        from tools.local_ai_tagger import LocalOllamaTagger, _attach_default_fallbacks
+    except Exception:
+        return build_derivation_map(primary, enabled=True), "config"
+
+    user_prompt = "主关键词（每行一个）：\n" + "\n".join(primary)
+    schema = _ai_derivation_schema(primary)
+    try:
+        tagger = LocalOllamaTagger(
+            model=ai_model,
+            base_url=ai_base_url,
+            api_key=ai_api_key,
+            provider=ai_provider,
+            models=ai_models,
+            timeout_seconds=timeout_seconds,
+        )
+        # 派生是轻量任务：收紧远程超时，避免多候选逐个超时拖慢轮次
+        tagger.remote_timeout_seconds = min(float(tagger.remote_timeout_seconds), timeout_seconds)
+        # 三级降级：任务指定模型 -> 其它远程模型 -> 本机 Ollama（大参数优先）
+        await _attach_default_fallbacks(tagger)
+        # 用 httpx 复用 tagger 的模型候选与 fallback，但派生任务需要更大 token 预算
+        import httpx
+        use_loopback = "127.0.0.1" in tagger.base_url or "localhost" in tagger.base_url
+        async with httpx.AsyncClient(timeout=tagger.timeout_seconds, trust_env=not use_loopback) as client:
+            raw = await tagger._chat_json(
+                client,
+                system_prompt=DERIVE_SYSTEM_PROMPT,
+                user_prompt=user_prompt,
+                schema=schema,
+                max_predict=1024,
+                call_label="关键词派生",
+            )
+        cleaned = _sanitize_ai_derivation(raw, primary)
+        if any(cleaned.values()):
+            return cleaned, "ai"
+        # 模型成功返回但清洗后为空：退回静态保证可用
+        try:
+            from tools import utils as _u
+            _u.logger.warning("[关键词派生] 模型返回无有效派生词，降级到 config 静态词表")
+        except Exception:
+            pass
+        return build_derivation_map(primary, enabled=True), "config"
+    except Exception as exc:
+        # 三级降级的最后一级：config 静态同义词表
+        try:
+            from tools import utils as _u
+            _u.logger.warning(
+                f"[关键词派生] 模型调用全部失败({type(exc).__name__}: {str(exc)[:100]})，"
+                f"降级到 config 静态词表"
+            )
+        except Exception:
+            pass
+        return build_derivation_map(primary, enabled=True), "config"

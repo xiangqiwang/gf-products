@@ -105,3 +105,94 @@ def test_attribute_keyword_unrelated_hit():
     r = kd.attribute_keyword("太原二手房", "宠物险")
     assert r["primary_kw"] == ""
     assert r["is_derived"] is False
+
+
+def test_sanitize_ai_derivation_filters_and_caps():
+    raw = {
+        "宠物险": ["宠物保险", "", "宠物险", "宠物保险", "宠物医疗保险超长超长超长超长", "宠物医保", "宠物医疗险", "宠物意外险"],
+        "旅游险": "not a list",
+        "无关词": ["xxx"],
+    }
+    out = kd._sanitize_ai_derivation(raw, ["宠物险", "旅游险"])
+    assert "无关词" not in out
+    assert "宠物险" not in out["宠物险"]  # 主词本身被剔除
+    assert len(out["宠物险"]) == len(set(out["宠物险"]))  # 去重
+    assert len(out["宠物险"]) <= kd._load_config()["max_derived_per_keyword"]
+    assert out["旅游险"] == []  # 非数组输入被忽略
+    assert all(len(t) <= 12 for t in out["宠物险"])
+
+
+@pytest.mark.asyncio
+async def test_generate_derivation_map_uses_ai_when_available(monkeypatch):
+    captured = {}
+
+    class FakeTagger:
+        def __init__(self, **kwargs):
+            self.base_url = "https://integrate.api.nvidia.com/v1"
+            self.timeout_seconds = 30.0
+            self.remote_timeout_seconds = 30.0
+
+        async def _chat_json(self, client, system_prompt, user_prompt, schema, max_predict, call_label):
+            captured["max_predict"] = max_predict
+            captured["call_label"] = call_label
+            return {"宠物险": ["宠物保险", "宠物医保"], "旅游险": ["旅行保险"]}
+
+    monkeypatch.setattr("tools.local_ai_tagger.LocalOllamaTagger", FakeTagger, raising=False)
+    monkeypatch.setattr("tools.local_ai_tagger._attach_default_fallbacks", _fake_attach, raising=False)
+    dmap, source = await kd.generate_derivation_map_async("宠物险,旅游险")
+    assert source == "ai"
+    assert dmap["宠物险"] == ["宠物保险", "宠物医保"]
+    assert dmap["旅游险"] == ["旅行保险"]
+    assert captured["max_predict"] >= 1024  # 派生任务 token 预算足够
+    assert captured["call_label"] == "关键词派生"
+
+
+async def _fake_attach(tagger):
+    return 0, 0
+
+
+@pytest.mark.asyncio
+async def test_generate_derivation_map_falls_back_to_config(monkeypatch):
+    class FailingTagger:
+        def __init__(self, **kwargs):
+            self.base_url = "https://integrate.api.nvidia.com/v1"
+            self.timeout_seconds = 30.0
+            self.remote_timeout_seconds = 30.0
+
+        async def _chat_json(self, *a, **k):
+            raise RuntimeError("all models failed")
+
+    monkeypatch.setattr("tools.local_ai_tagger.LocalOllamaTagger", FailingTagger, raising=False)
+    monkeypatch.setattr("tools.local_ai_tagger._attach_default_fallbacks", _fake_attach, raising=False)
+    dmap, source = await kd.generate_derivation_map_async("宠物险")
+    assert source == "config"
+    assert "宠物保险" in dmap["宠物险"]  # config 静态词表兜底
+
+
+@pytest.mark.asyncio
+async def test_generate_derivation_map_disabled_returns_empty():
+    dmap, source = await kd.generate_derivation_map_async("宠物险", enabled=False)
+    assert source == "config"
+    assert dmap == {"宠物险": []}
+
+
+def test_effective_keywords_uses_active_map():
+    from api.services.monitor_service import MonitorService
+    svc = MonitorService()
+    svc.current_config = {"keywords": "宠物险"}
+    svc._active_derivation_map = {"宠物险": ["宠物保险", "宠物医保"]}
+    eff = svc._effective_keywords()
+    assert eff == ["宠物险", "宠物保险", "宠物医保"]
+    # 过滤等价集与搜索注入拿到的词完全一致
+    assert kd.expand_from_map("宠物险", svc._active_derivation_map) == eff
+
+
+def test_derivation_map_for_display_tracks_active():
+    from api.services.monitor_service import MonitorService
+    svc = MonitorService()
+    svc.current_config = {"keywords": "宠物险,旅游险"}
+    svc._active_derivation_map = {"宠物险": ["宠物保险"], "旅游险": []}
+    svc._active_derivation_source = "ai"
+    display = svc._derivation_map_for_display()
+    assert display["宠物险"] == ["宠物保险"]
+    assert display["旅游险"] == []
