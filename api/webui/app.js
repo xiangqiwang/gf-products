@@ -4149,12 +4149,27 @@ document.addEventListener('DOMContentLoaded', () => {
     function updateDerivationSourceHint(statusData) {
         const hint = document.getElementById('derivation_source_hint');
         if (!hint) return;
-        const src = (statusData || {}).keyword_derivation_source;
-        if (!src) { hint.textContent = ''; return; }
-        hint.textContent = src === 'ai'
-            ? '● 本轮派生词由 AI 实时生成'
-            : '● 本轮派生词来自 config 静态词表（模型不可用）';
-        hint.style.color = src === 'ai' ? '#4338ca' : '#94a3b8';
+        const d = statusData || {};
+        const src = d.keyword_derivation_source;
+        const running = !!d.is_running;
+        // 未跑过任何一轮：显示预告，不误报「模型不可用」
+        if (!src || src === 'none') {
+            const previewMap = d.keyword_derivation_map || {};
+            const hasPreview = Object.values(previewMap).some(v => Array.isArray(v) && v.length);
+            hint.textContent = hasPreview
+                ? '○ 启动监控后，每轮将用 AI 实时生成派生词（下方为预计词表）'
+                : '';
+            hint.style.color = '#94a3b8';
+            return;
+        }
+        const scope = running ? '本轮' : '最近一轮';
+        if (src === 'ai') {
+            hint.textContent = `● ${scope}派生词由 AI 实时生成`;
+            hint.style.color = '#4338ca';
+        } else {
+            hint.textContent = `● ${scope}派生词来自静态词表（模型不可用，已自动降级）`;
+            hint.style.color = '#94a3b8';
+        }
     }
 
     function initKeywordDerivationPreview() {

@@ -196,3 +196,11 @@ def test_derivation_map_for_display_tracks_active():
     display = svc._derivation_map_for_display()
     assert display["宠物险"] == ["宠物保险"]
     assert display["旅游险"] == []
+
+
+def test_derivation_source_initially_unset():
+    """初次登录、一轮未跑时，派生来源应为空（不误报模型不可用）。"""
+    from api.services.monitor_service import MonitorService
+    svc = MonitorService()
+    assert svc._active_derivation_source == ""
+    assert svc._active_derivation_map == {}

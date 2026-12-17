@@ -502,7 +502,8 @@ class MonitorService:
         self._batch_theme_cache: Dict[str, str] = {}
         # 本轮派生词映射（主词->派生词）与来源，由每轮 worker 生成，搜索/过滤/展示/归因共用同一份
         self._active_derivation_map: Dict[str, List[str]] = {}
-        self._active_derivation_source: str = "config"
+        # 空串表示「尚未生成过任何一轮」；只有 worker 真正跑过一轮后才写入 ai/config
+        self._active_derivation_source: str = ""
         self._completion_dispatch_is_timeout: bool = False
         self._count_poll_seconds: float = 5.0
         self._count_wakeup_event: Optional[asyncio.Event] = None
@@ -1649,6 +1650,9 @@ class MonitorService:
             self.error_message = ""
             self.recent_notes = []
             self.seen_note_ids.clear()
+            # 新任务重置派生来源，避免沿用上一轮任务的「模型不可用」状态
+            self._active_derivation_map = {}
+            self._active_derivation_source = ""
             crawler_manager.auth_expired = False
             crawler_manager.risk_controlled = False
             crawler_manager.verify_type = ""
