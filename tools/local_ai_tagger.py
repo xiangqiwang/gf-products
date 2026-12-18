@@ -4586,7 +4586,7 @@ async def tag_notes_batch_serially(
                         deal_suffix = f" | 成交机会: {deal_lbl}({res.get('deal_score', 0)})" if deal_lbl else ""
                         await _emit(
                             f"🤖 [AI打标 {idx}/{len(notes)}] {nid} 《{title_preview}》 => {mkt_lbl} | 真实用户声音: {voice_lbl} | 保险类型: {ins_type_lbl}{deal_suffix} | 耗时 {round(time.time() - t_item, 2)}s ({res['ai_tag_reason']})",
-                            "info",
+                            "success" if res.get("has_real_user_voice") == 1 else "info",
                         )
                     except Exception as exc:
                         summary["failed_count"] += 1

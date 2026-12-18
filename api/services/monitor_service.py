@@ -2227,6 +2227,8 @@ class MonitorService:
         self._crawler_task = asyncio.create_task(
             self._crawler_scheduler_loop(initial_wait_seconds=initial_crawl_wait)
         )
+        # 重启恢复后先对存量未打标笔记执行一次 AI 打标，避免 -1 积压
+        asyncio.create_task(self._evaluate_interval_backlog(force_all=True))
 
         email_wait_desc = self._format_duration_cn(initial_email_wait)
         crawl_wait_desc = self._format_duration_cn(initial_crawl_wait)
@@ -3044,7 +3046,15 @@ class MonitorService:
                     self.next_run_time = next_email_dt.strftime("%Y-%m-%d %H:%M:%S")
                 await self._update_task_db()
 
-                await self._sleep_interruptible(wait_seconds)
+                target_ts = time.time() + wait_seconds
+                while self.is_running and time.time() < target_ts:
+                    step_sleep = min(20.0, max(0.5, target_ts - time.time()))
+                    await self._sleep_interruptible(step_sleep)
+                    if not self.is_running:
+                        break
+                    if self.status in ("auth_expired", "cooling_down"):
+                        continue
+                    await self._evaluate_interval_backlog(force_all=False)
                 if not self.is_running:
                     break
 
@@ -3064,6 +3074,80 @@ class MonitorService:
                 utils.logger.error(f"[MonitorService] Unexpected error in timer loop: {e}")
                 self.error_message = str(e)
                 await asyncio.sleep(10)
+
+    async def _evaluate_interval_backlog(self, force_all: bool = False) -> None:
+        """定时发信模式下按批（默认每10条）提前完成 AI 打标；启动恢复时也可先清存量。"""
+        if not self.is_running or self.status in ("auth_expired", "cooling_down"):
+            return
+        enable_ai_tag = bool(self.current_config.get("enable_ai_tag", False))
+        enable_ins_check = bool(self.current_config.get("enable_insurance_sales_check", False))
+        if not (enable_ai_tag or enable_ins_check):
+            return
+
+        eval_batch_size = max(
+            1,
+            int(self.current_config.get("ai_eval_batch_size") or DEFAULT_AI_EVAL_BATCH_SIZE),
+        )
+        async with self._dispatch_lock:
+            target_keywords = self._effective_keywords()
+            try:
+                async with get_session() as session:
+                    if not session:
+                        return
+                    where_clauses = [
+                        XhsNote.is_pushed == 0,
+                        XhsNote.add_ts >= self.monitor_start_ts - 5000,
+                    ]
+                    if target_keywords:
+                        where_clauses.append(XhsNote.source_keyword.in_(target_keywords))
+                    res = await session.execute(
+                        select(XhsNote).where(*where_clauses).order_by(XhsNote.id.asc())
+                    )
+                    candidates = [
+                        {c.name: getattr(row, c.name) for c in row.__table__.columns}
+                        for row in res.scalars().all()
+                    ]
+            except Exception as e:
+                utils.logger.warning(f"[MonitorService] Interval backlog query failed: {e}")
+                return
+
+            def _needs_eval(n: Dict[str, Any]) -> bool:
+                nid = str(n.get("note_id") or "")
+                if enable_ai_tag:
+                    if int(n.get("ai_tagged_ts") or 0) > 0:
+                        return False
+                    return nid not in self._ai_eval_attempted_ids
+                if int(n.get("creator_is_insurance_sales", -1)) in (0, 1):
+                    return False
+                return nid not in self._ai_eval_attempted_ids
+
+            unevaluated = [n for n in candidates if _needs_eval(n)]
+            if not unevaluated:
+                return
+            if not force_all and len(unevaluated) < eval_batch_size:
+                return
+
+            tag_limit = max(len(unevaluated), self._ai_batch_limit()) if force_all else self._ai_batch_limit()
+            to_eval = unevaluated[:tag_limit]
+            for n in to_eval:
+                nid = str(n.get("note_id") or "")
+                if nid:
+                    self._ai_eval_attempted_ids.add(nid)
+
+            label = "启动存量打标" if force_all else f"累计满 {eval_batch_size} 条分批打标"
+            await crawler_manager.add_system_log(
+                f"🤖 [{label}] 发现 {len(unevaluated)} 条未打标新帖，本次先行 AI 判真 {len(to_eval)} 条...",
+                "info",
+            )
+            try:
+                await self._apply_ai_tagging_and_sort(
+                    to_eval,
+                    crawler_is_busy=self.is_crawling,
+                    enable_post_tag=enable_ai_tag,
+                    enable_insurance_sales_check=enable_ins_check,
+                )
+            except Exception as e:
+                utils.logger.warning(f"[MonitorService] Interval backlog AI tagging failed: {e}")
 
     async def _backfill_creator_verdicts(self) -> None:
         """轮次结束后为仍处于「未核查」的作者补跑一次作者核查。
