@@ -56,6 +56,7 @@ from tools.email_sender import (
 )
 from tools.local_ai_tagger import (
     DEFAULT_AI_API_KEY,
+    DEFAULT_AI_API_KEYS_TEXT,
     DEFAULT_AI_MODEL,
     DEFAULT_KEEP_ALIVE,
     NVIDIA_NIM_BASE_URL,
@@ -496,8 +497,9 @@ class MonitorService:
         self._crawler_task: Optional[asyncio.Task] = None
         
         self.current_config: Dict = {}
-        # NVIDIA NIM API Key 单独保存，不放入 current_config，避免 /api/monitor/status 暴露
-        self.current_ai_api_key: str = DEFAULT_AI_API_KEY
+        # NVIDIA NIM API Key 单独保存，不放入 current_config，避免 /api/monitor/status 暴露。
+        # 可能是逗号分隔的多 key 池（由 tagger 解析轮询）；未配置池时回落到单 key。
+        self.current_ai_api_key: str = DEFAULT_AI_API_KEYS_TEXT or DEFAULT_AI_API_KEY
         self.last_run_time: str = ""
         self.next_run_time: str = ""
         self.next_crawl_time: str = ""
@@ -1480,8 +1482,10 @@ class MonitorService:
             ai_models = parsed_ai_models or [DEFAULT_AI_MODEL]
             ai_model = ai_models[0]  # 向后兼容：单数字段保存首选模型
             ai_keep_alive = str(config_data.get("ai_keep_alive") or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE
-            # UI 输入的 key 优先；留空时回落到已提交的 NVIDIA NIM 默认配置
-            ai_api_key = str(config_data.get("ai_api_key") or DEFAULT_AI_API_KEY).strip()
+            # UI 输入的 key 优先（可为逗号分隔多 key 池）；留空时回落到已提交的 NVIDIA NIM 默认池
+            ai_api_key = str(
+                config_data.get("ai_api_key") or DEFAULT_AI_API_KEYS_TEXT or DEFAULT_AI_API_KEY
+            ).strip()
             title = str(config_data.get("title") or "").strip() or f"小红书监控: {keywords}"
 
             # 标记本监控关键词历史既有笔记为已推送，避免启动时旧数据误当增量发出（不干扰其他关键词记录）
@@ -2102,7 +2106,9 @@ class MonitorService:
             "classified_exclude_keywords": resumed_classified_excl,
             "receiver_rules": resumed_rules,
         }
-        self.current_ai_api_key = str(extra.get("ai_api_key") or DEFAULT_AI_API_KEY).strip()
+        self.current_ai_api_key = str(
+            extra.get("ai_api_key") or DEFAULT_AI_API_KEYS_TEXT or DEFAULT_AI_API_KEY
+        ).strip()
 
         created_ms = 0
         if getattr(latest_task, "created_at", None):

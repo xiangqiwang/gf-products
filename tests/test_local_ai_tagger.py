@@ -470,7 +470,10 @@ def test_webui_contains_nvidia_nim_api_key_input():
     res_html = client.get("/")
     assert res_html.status_code == 200
     assert 'id="monitor_ai_api_key" name="ai_api_key"' in res_html.text
-    assert 'value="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"' in res_html.text
+    # 默认 3 个 NIM key（多 key 轮询池）
+    assert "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" in res_html.text
+    assert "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" in res_html.text
+    assert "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" in res_html.text
     assert "仅用于 NVIDIA NIM 云端模型" in res_html.text
 
     res_js = client.get("/static/app.js")
@@ -3175,3 +3178,115 @@ def test_non_insurance_few_shot_no_longer_teaches_true():
     from tools.local_ai_tagger import COMM_FEW_SHOT_MESSAGES
     bad = [m for m in COMM_FEW_SHOT_MESSAGES if '"has_real_customer_inquiry":true' in str(m.get("content")) and '"insurance_type":"非保险"' in str(m.get("content"))]
     assert bad == []
+
+
+def test_parse_api_keys_supports_comma_newline_list_and_dedup():
+    """多 key 解析：逗号/分号/空白/换行分隔均可，list 直通，去重保序，忽略空项。"""
+    from tools.local_ai_tagger import parse_api_keys
+
+    assert parse_api_keys("k1,k2,k3") == ["k1", "k2", "k3"]
+    assert parse_api_keys("k1\nk2\nk3") == ["k1", "k2", "k3"]
+    assert parse_api_keys("k1; k2  k3") == ["k1", "k2", "k3"]
+    assert parse_api_keys(["k1", "k2", "k1", " "]) == ["k1", "k2"]
+    assert parse_api_keys("k1,k1,k2") == ["k1", "k2"]
+    assert parse_api_keys("") == []
+    assert parse_api_keys(None) == []
+
+
+def test_tagger_rotates_api_keys_round_robin():
+    """LocalOllamaTagger 每次请求按轮询池轮换 Authorization key。"""
+    from tools import local_ai_tagger as tagger_mod
+
+    t = tagger_mod.LocalOllamaTagger(
+        models=["nvidia/nemotron-3-ultra-550b-a55b"],
+        api_key="k1,k2,k3",
+    )
+    assert t.api_keys == ["k1", "k2", "k3"]
+    auths = [t._headers()["Authorization"] for _ in range(7)]
+    assert auths == [
+        "Bearer k1", "Bearer k2", "Bearer k3",
+        "Bearer k1", "Bearer k2", "Bearer k3", "Bearer k1",
+    ]
+
+
+def test_tagger_skips_cooled_key_and_recovers_after_cooldown(monkeypatch):
+    """key 冷却期内被轮询跳过；冷却到期后重新可用。"""
+    from tools import local_ai_tagger as tagger_mod
+
+    monkeypatch.setattr(tagger_mod, "API_KEY_FAIL_COOLDOWN_SECONDS", 60.0)
+    t = tagger_mod.LocalOllamaTagger(
+        models=["nvidia/nemotron-3-ultra-550b-a55b"],
+        api_key="k1,k2,k3",
+    )
+    # 冷却 k2 后，轮询只会在 k1/k3 之间交替
+    t._cooldown_api_key("k2", 429)
+    auths = [t._headers()["Authorization"] for _ in range(4)]
+    assert auths == ["Bearer k1", "Bearer k3", "Bearer k1", "Bearer k3"]
+    assert "k2" in t._key_cooldown_until
+    # 冷却到期 -> k2 重新可用
+    t._key_cooldown_until["k2"] = 0.0
+    auths_after = [t._headers()["Authorization"] for _ in range(3)]
+    assert "Bearer k2" in auths_after
+
+
+@pytest.mark.asyncio
+async def test_openai_switches_to_next_key_on_401_and_429(monkeypatch):
+    """某 key 返回 401/429 时自动冷却并切换下一个 key 重试，最终成功。"""
+    from tools import local_ai_tagger as tagger_mod
+
+    monkeypatch.setattr(tagger_mod, "API_KEY_FAIL_COOLDOWN_SECONDS", 60.0)
+    seen_auth = []
+
+    async def fake_post(url, json=None, headers=None, **kw):
+        auth = (headers or {}).get("Authorization", "")
+        seen_auth.append(auth)
+        resp = MagicMock()
+        if auth == "Bearer k1":
+            resp.status_code = 401
+            resp.text = "unauthorized"
+        elif auth == "Bearer k2":
+            resp.status_code = 429
+            resp.text = "too many requests"
+        else:
+            resp.status_code = 200
+            resp.json.return_value = {
+                "choices": [{"finish_reason": "stop", "message": {"content": '{"ok": true}'}}]
+            }
+        return resp
+
+    t = tagger_mod.LocalOllamaTagger(
+        models=["nvidia/nemotron-3-ultra-550b-a55b"],
+        api_key="k1,k2,k3",
+    )
+    client = tagger_mod.httpx.AsyncClient()
+    client.post = fake_post
+    res = await t._chat_json_openai(
+        client, [{"role": "user", "content": "hi"}], {"type": "object"}, max_predict=128
+    )
+    assert res == {"ok": True}
+    assert seen_auth[:3] == ["Bearer k1", "Bearer k2", "Bearer k3"]
+    assert "k1" in t._key_cooldown_until and "k2" in t._key_cooldown_until
+
+
+@pytest.mark.asyncio
+async def test_list_available_ai_models_probes_next_key_when_first_fails(monkeypatch):
+    """模型列表探测：多 key 时第一个 key 401 不会误判远程不可达，继续用下一个 key 探测。"""
+    from tools import local_ai_tagger as tagger_mod
+
+    seen_auth = []
+
+    async def fake_get(self, url, headers=None, **kw):
+        resp = MagicMock()
+        if str(url).startswith(tagger_mod.NVIDIA_NIM_BASE_URL):
+            auth = (headers or {}).get("Authorization", "")
+            seen_auth.append(auth)
+            resp.status_code = 401 if auth == "Bearer bad" else 200
+        else:
+            resp.status_code = 200
+            resp.json.return_value = {"models": []}
+        return resp
+
+    monkeypatch.setattr(tagger_mod.httpx.AsyncClient, "get", fake_get)
+    result = await tagger_mod.list_available_ai_models(api_key="bad,good")
+    assert result["remote_reachable"] is True
+    assert seen_auth == ["Bearer bad", "Bearer good"]

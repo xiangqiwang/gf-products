@@ -1,8 +1,13 @@
 {
-  "_comment": "云端 AI API 配置（随仓库同步）。环境变量(含本机 .env)优先于本文件；Ollama 地址与本地模型不在此文件，始终读本机配置。",
+  "_comment": "云端 AI API 配置（随仓库同步）。环境变量(含本机 .env)优先于本文件；Ollama 地址与本地模型不在此文件，始终读本机配置。api_keys 为多 key 轮询池（优先使用），api_key 保留为兼容单 key 的回落值。",
   "provider": "nvidia",
   "base_url": "https://integrate.api.nvidia.com/v1",
-  "api_key": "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",
+  "api_key": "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",
+  "api_keys": [
+    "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",
+    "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",
+    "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"
+  ],
   "model": "minimaxai/minimax-m3.1-flash",
   "reasoning_effort": "none",
   "auto_local_fallback": true

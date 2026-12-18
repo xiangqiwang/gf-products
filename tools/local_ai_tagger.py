@@ -99,6 +99,35 @@ DEFAULT_AI_PROVIDER = _ai_setting("AI_PROVIDER", "provider", "").lower()
 DEFAULT_AI_BASE_URL = _ai_setting("AI_BASE_URL", "base_url", "").rstrip("/")
 DEFAULT_AI_API_KEY = _ai_setting("AI_API_KEY", "api_key", "")
 
+
+def parse_api_keys(value: Any) -> List[str]:
+    """把单个 key 或「逗号/分号/空白/换行分隔的多个 key」解析为去重后的 key 列表。
+
+    支持 str（含 ``AI_API_KEYS`` 环境变量里的逗号/换行）与 list（config 里的 api_keys）。
+    保留输入顺序，去掉空项；返回空列表表示未配置任何 key。
+    """
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple, set)):
+        raw_items = list(value)
+    else:
+        raw_items = re.split(r"[,;\s]+", str(value).strip())
+    keys: List[str] = []
+    for item in raw_items:
+        key = str(item or "").strip()
+        if key and key not in keys:
+            keys.append(key)
+    return keys
+
+
+# NVIDIA NIM 多 key 轮询池：优先读 AI_API_KEYS（env / config api_keys），
+# 未配置时回落到单 key 配置 AI_API_KEY / api_key，保证向后兼容。
+DEFAULT_AI_API_KEYS: List[str] = parse_api_keys(
+    os.getenv("AI_API_KEYS", "")
+) or parse_api_keys(_AI_API_FILE_CFG.get("api_keys", "")) or parse_api_keys(DEFAULT_AI_API_KEY)
+# 供路由/服务层在 UI 未传 key 时回落：把整池拼成逗号串，下游 tagger 会再解析为列表轮询
+DEFAULT_AI_API_KEYS_TEXT = ",".join(DEFAULT_AI_API_KEYS)
+
 # 远程推理模型的思考强度。设 none 可彻底关闭思维链（NVIDIA NIM Nemotron/Qwen4/MiniMax
 # 实测 reasoning_tokens=0、1~2s 直出），而 low 在 Nemotron 上仍会消耗 128~1536 思考 token。
 DEFAULT_AI_REASONING_EFFORT = _ai_setting("AI_REASONING_EFFORT", "reasoning_effort", "none").lower()
@@ -123,6 +152,8 @@ MAX_AUTO_REMOTE_FALLBACKS = int(os.getenv("AI_MAX_REMOTE_FALLBACKS", "3") or 3)
 # 超时/异常模型的降权保留时长（秒）：即便过了冷却期，曾超时的模型仍会排在健康远程模型后面（但仍在本地兜底之前），
 # 直到保留期结束或再次调用成功，避免每一轮/每一批都反复顶着超时模型卡 30s。
 MODEL_TIMEOUT_DEMOTE_SECONDS = float(os.getenv("AI_MODEL_TIMEOUT_DEMOTE_SECONDS", "1800") or 1800)
+# 单个 API Key 触发鉴权失败(401/403)或限流(429)后的冷却时间（秒）：冷却期内该 key 被轮询跳过。
+API_KEY_FAIL_COOLDOWN_SECONDS = float(os.getenv("AI_KEY_FAIL_COOLDOWN_SECONDS", "60") or 60)
 
 # 进程级模型健康状态：{model_name: {"timeout_count": int, "fail_count": int, "cooldown_until": float, "demote_until": float}}
 _MODEL_HEALTH_STATE: Dict[str, Dict[str, Any]] = {}
@@ -331,17 +362,21 @@ async def list_available_ai_models(
     default_model = DEFAULT_AI_MODEL
 
     # ---- 远程：仅探测 NVIDIA NIM，不受通用 AI_BASE_URL 配置影响 ----
+    # 多 key 时逐个尝试，任意一个可用即视为远程可达（避免某个 key 失效就误判模型不可用）。
     remote_url = NVIDIA_NIM_BASE_URL
-    key = (api_key or DEFAULT_AI_API_KEY).strip()
+    probe_keys = parse_api_keys(api_key) or list(DEFAULT_AI_API_KEYS)
+    probe_keys = probe_keys or [""]  # 无 key 也探测一次，保持既有行为
     remote_reachable = False
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.get(
-                f"{remote_url}/models",
-                headers={"Authorization": f"Bearer {key}"} if key else {},
-            )
-            if resp.status_code == 200:
-                remote_reachable = True
+            for key in probe_keys:
+                resp = await client.get(
+                    f"{remote_url}/models",
+                    headers={"Authorization": f"Bearer {key}"} if key else {},
+                )
+                if resp.status_code == 200:
+                    remote_reachable = True
+                    break
     except Exception as exc:
         utils.logger.debug(f"[AI打标] 远程模型探测失败: {exc}")
 
@@ -3113,8 +3148,17 @@ class LocalOllamaTagger:
         api_key: str = "",
         provider: str = "",
         models: Optional[List[str]] = None,
+        api_keys: Optional[List[str]] = None,
     ):
-        self.api_key = (api_key or DEFAULT_AI_API_KEY).strip()
+        # 多 key 轮询池：显式 api_keys > api_key（可为逗号分隔多 key）> 模块默认池。
+        # self.api_key 保留为「当前使用的 key」，兼容既有读取点；真正请求时由 _headers 轮换。
+        keys = parse_api_keys(api_keys if api_keys is not None else api_key)
+        if not keys:
+            keys = list(DEFAULT_AI_API_KEYS)
+        self.api_keys: List[str] = keys
+        self.api_key = keys[0] if keys else ""
+        self._key_cursor = 0  # 下一次请求使用的 key 下标（round-robin）
+        self._key_cooldown_until: Dict[str, float] = {}  # key -> 冷却到期 monotonic 时间
         self.keep_alive = (keep_alive or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE
         self.timeout_seconds = float(timeout_seconds)
         # 远程请求单独使用更短超时；本地 Ollama 保留 timeout_seconds（8GB 机器可能较慢）
@@ -3244,10 +3288,47 @@ class LocalOllamaTagger:
     def is_loopback(self) -> bool:
         return _is_loopback_url(self.base_url)
 
+    def _active_api_keys(self, now: Optional[float] = None) -> List[str]:
+        """当前未被冷却的 key 列表（保持池内顺序）。全部冷却时返回整池，交由调用方继续尝试。"""
+        if not self.api_keys:
+            return []
+        ts = time.monotonic() if now is None else float(now)
+        usable = [k for k in self.api_keys if ts >= self._key_cooldown_until.get(k, 0.0)]
+        return usable or list(self.api_keys)
+
+    def _next_api_key(self) -> str:
+        """Round-robin 取下一个可用 key：跳过冷却中的 key，并把游标停在本次使用的 key 之后。"""
+        if not self.api_keys:
+            return ""
+        usable = self._active_api_keys()
+        if not usable:
+            return ""
+        # 从游标位置开始找第一个可用 key；游标可能已越过末尾，用取模回绕
+        start = self._key_cursor % len(self.api_keys)
+        ordered = self.api_keys[start:] + self.api_keys[:start]
+        chosen = next((k for k in ordered if k in usable), usable[0])
+        self.api_key = chosen
+        self._key_cursor = (self.api_keys.index(chosen) + 1) % len(self.api_keys)
+        return chosen
+
+    def _cooldown_api_key(self, key: str, status_code: int = 0) -> None:
+        """把鉴权失败/限流的 key 冷却一段时间，后续请求自动跳过。"""
+        if not key or len(self.api_keys) <= 1:
+            return  # 只有一个 key 时冷却没有意义（无其它 key 可切换）
+        until = time.monotonic() + API_KEY_FAIL_COOLDOWN_SECONDS
+        is_rate_limit = status_code == 429
+        self._key_cooldown_until[key] = max(self._key_cooldown_until.get(key, 0.0), until)
+        reason = "限流(429)" if is_rate_limit else f"鉴权失败({status_code or '未知'})"
+        masked = f"{key[:8]}...{key[-4:]}" if len(key) > 12 else key
+        utils.logger.warning(
+            f"[AI打标] API Key {masked} {reason}，冷却 {int(API_KEY_FAIL_COOLDOWN_SECONDS)}s，自动切换下一个 Key"
+        )
+
     def _headers(self) -> Dict[str, str]:
         headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
+        key = self._next_api_key()
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
         return headers
 
     def _remote_request_timeout(self) -> httpx.Timeout:
@@ -3425,14 +3506,26 @@ class LocalOllamaTagger:
         })
 
         resp = None
-        for attempt_payload in attempts:
-            resp = await client.post(
-                url,
-                json=attempt_payload,
-                headers=self._headers(),
-                timeout=self._remote_request_timeout(),
-            )
-            if resp.status_code not in (400, 404, 422):
+        # 外层按 key 轮询重试：某 key 鉴权失败/限流 -> 冷却该 key，换下一个 key 重走 payload 变体。
+        # 单 key 时只走一轮，行为与改造前一致。
+        max_key_rounds = len(self.api_keys) if len(self.api_keys) > 1 else 1
+        for _key_round in range(max_key_rounds):
+            for attempt_payload in attempts:
+                headers = self._headers()  # 每次请求轮换一个 key
+                used_key = self.api_key
+                resp = await client.post(
+                    url,
+                    json=attempt_payload,
+                    headers=headers,
+                    timeout=self._remote_request_timeout(),
+                )
+                if resp.status_code in (401, 403, 429):
+                    # 鉴权/限流是该 key 的问题，换 key 重试本轮；由 _headers 自动跳过冷却 key
+                    self._cooldown_api_key(used_key, resp.status_code)
+                    break
+                if resp.status_code not in (400, 404, 422):
+                    break
+            if resp is None or resp.status_code not in (401, 403, 429):
                 break
         if resp.status_code >= 400:
             raise RuntimeError(

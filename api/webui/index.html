@@ -952,14 +952,15 @@
                                         <span id="fallback-toggle-label">收起备选模型</span> <span id="fallback-count" style="color:#64748b;">(0)</span>
                                     </button>
                                 </div>
-                                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px;">
-                                    <label for="monitor_ai_api_key" style="font-size: 0.84rem; font-weight: 600; color: #0369a1; margin: 0;">🔑 NVIDIA NIM API Key:</label>
-                                    <input type="password" id="monitor_ai_api_key" name="ai_api_key"
-                                           value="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"
-                                           placeholder="在此填写 NVIDIA NIM API Key"
-                                           autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"
-                                           style="flex: 1; min-width: 260px; max-width: 560px; padding: 5px 10px; border-radius: 6px; border: 1px solid #7dd3fc; font-size: 0.85rem; background: #ffffff; font-family: monospace;">
-                                    <span style="font-size: 0.78rem; color: #64748b;">仅用于 NVIDIA NIM 云端模型；本地 Ollama 不使用</span>
+                                <div style="display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; margin-top: 2px;">
+                                    <label for="monitor_ai_api_key" style="font-size: 0.84rem; font-weight: 600; color: #0369a1; margin: 4px 0 0;">🔑 NVIDIA NIM API Keys（多 key 轮询）:</label>
+                                    <textarea id="monitor_ai_api_key" name="ai_api_key" rows="3"
+                                              placeholder="每行一个 NVIDIA NIM API Key（也支持逗号分隔），请求间自动轮询"
+                                              autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"
+                                              style="flex: 1; min-width: 260px; max-width: 560px; padding: 5px 10px; border-radius: 6px; border: 1px solid #7dd3fc; font-size: 0.82rem; background: #ffffff; font-family: monospace; resize: vertical;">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
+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
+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</textarea>
+                                    <span style="font-size: 0.78rem; color: #64748b; margin-top: 4px;">仅用于 NVIDIA NIM 云端模型；多个 key 自动轮询，401/429 自动切换；本地 Ollama 不使用</span>
                                 </div>
                                 <!-- 备用模型多选：勾选顺序即失败切换顺序 -->
                                 <div id="monitor_fallback_models_box" class="fallback-models-panel">

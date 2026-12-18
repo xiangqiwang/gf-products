@@ -47,6 +47,7 @@ os.environ["AI_API_CONFIG_FILE"] = ""
 os.environ["AI_PROVIDER"] = "ollama"
 os.environ["AI_BASE_URL"] = "http://127.0.0.1:11434"
 os.environ["AI_API_KEY"] = ""
+os.environ["AI_API_KEYS"] = ""
 os.environ["AI_MODEL"] = "qwen3.5:2b-q4_K_M"
 os.environ["AI_REASONING_EFFORT"] = ""
 

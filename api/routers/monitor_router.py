@@ -12,6 +12,7 @@ from api.services.monitor_service import (
 from api.services.env_check_service import env_check_service
 from tools.local_ai_tagger import (
     DEFAULT_AI_API_KEY,
+    DEFAULT_AI_API_KEYS_TEXT,
     DEFAULT_AI_MODEL,
     list_available_ai_models,
 )
@@ -83,7 +84,7 @@ class MonitorStartRequest(BaseModel):
     only_send_real_user_voice: Optional[bool] = True
     ai_model: Optional[str] = DEFAULT_AI_MODEL
     ai_keep_alive: Optional[str] = "90s"
-    ai_api_key: Optional[str] = DEFAULT_AI_API_KEY
+    ai_api_key: Optional[str] = DEFAULT_AI_API_KEYS_TEXT or DEFAULT_AI_API_KEY
     sender_email: Optional[str] = "pagetmore@126.com"
     auth_code: Optional[str] = "GQZhDcvnAWhE7mAz"
     sender_pool: Optional[Any] = ""
