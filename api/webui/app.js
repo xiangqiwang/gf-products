@@ -2759,10 +2759,20 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const monitorEmailModeIntervalRadio = document.getElementById('monitor_email_mode_interval');
     const monitorEmailModeCountRadio = document.getElementById('monitor_email_mode_count');
+    const monitorEmailModeScheduledRadio = document.getElementById('monitor_email_mode_scheduled');
     const monitorEmailModeIntervalOption = document.querySelector('label[for="monitor_email_mode_interval"]');
     const monitorEmailModeCountOption = document.querySelector('label[for="monitor_email_mode_count"]');
+    const monitorEmailModeScheduledOption = document.querySelector('label[for="monitor_email_mode_scheduled"]');
     const monitorEmailIntervalPanel = document.getElementById('monitor-email-interval-panel');
     const monitorEmailCountPanel = document.getElementById('monitor-email-count-panel');
+    const monitorEmailScheduledPanel = document.getElementById('monitor-email-scheduled-panel');
+    const monitorScheduleChipsEl = document.getElementById('monitor-schedule-chips');
+    const monitorScheduleTimePicker = document.getElementById('monitor_schedule_time_picker');
+    const btnAddScheduleTime = document.getElementById('btn-add-schedule-time');
+    const btnResetScheduleTimes = document.getElementById('btn-reset-schedule-times');
+    const monitorEmailScheduleTimesInput = document.getElementById('monitor_email_schedule_times');
+    const DEFAULT_SCHEDULE_TIMES = ['10:00', '14:00', '16:00'];
+    let monitorScheduleTimes = DEFAULT_SCHEDULE_TIMES.slice();
     const monitorAiEvalBatchInput = document.getElementById('monitor_ai_eval_batch_size');
     const monitorRealVoiceThresholdInput = document.getElementById('monitor_email_real_voice_threshold');
     const monitorEmailMaxWaitInput = document.getElementById('monitor_email_max_wait_minutes');
@@ -2799,20 +2809,84 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function getSelectedEmailDispatchMode() {
-        return (monitorEmailModeIntervalRadio && monitorEmailModeIntervalRadio.checked) ? 'interval' : 'count';
+        if (monitorEmailModeScheduledRadio && monitorEmailModeScheduledRadio.checked) return 'scheduled';
+        if (monitorEmailModeIntervalRadio && monitorEmailModeIntervalRadio.checked) return 'interval';
+        return 'count';
     }
 
     function getNvidiaNimApiKey() {
         return (monitorAiApiKeyInput ? monitorAiApiKeyInput.value : '').trim();
     }
 
+    function normalizeScheduleTimeValue(raw) {
+        const m = String(raw || '').trim().match(/^(\d{1,2})[:：](\d{1,2})$/);
+        if (!m) return '';
+        const hh = parseInt(m[1], 10);
+        const mm = parseInt(m[2], 10);
+        if (!(hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59)) return '';
+        return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+    }
+
+    function getMonitorScheduleTimes() {
+        return monitorScheduleTimes.slice();
+    }
+
+    function syncScheduleTimesUI() {
+        const times = monitorScheduleTimes.slice();
+        if (monitorEmailScheduleTimesInput) {
+            monitorEmailScheduleTimesInput.value = times.join(',');
+        }
+        if (monitorScheduleChipsEl) {
+            if (times.length === 0) {
+                monitorScheduleChipsEl.innerHTML = '<span class="schedule-empty">尚未配置推送时刻，请至少添加一个</span>';
+            } else {
+                monitorScheduleChipsEl.innerHTML = times.map((t) => (
+                    `<span class="schedule-chip" data-time="${escapeHtml(t)}">${escapeHtml(t)}`
+                    + `<button type="button" class="schedule-chip-remove" data-remove-time="${escapeHtml(t)}" aria-label="删除 ${escapeHtml(t)} 时刻" title="删除该时刻">×</button></span>`
+                )).join('');
+            }
+        }
+        updateEmailSchedulePreview();
+    }
+
+    function setMonitorScheduleTimes(times) {
+        const seen = new Set();
+        const clean = [];
+        (times || []).forEach((raw) => {
+            const v = normalizeScheduleTimeValue(raw);
+            if (v && !seen.has(v)) {
+                seen.add(v);
+                clean.push(v);
+            }
+        });
+        clean.sort();
+        monitorScheduleTimes = clean;
+        syncScheduleTimesUI();
+    }
+
+    function addMonitorScheduleTime(raw) {
+        const v = normalizeScheduleTimeValue(raw);
+        if (!v) {
+            alert('请输入有效的时刻（格式 HH:MM，例如 10:00）。');
+            return;
+        }
+        if (monitorScheduleTimes.includes(v)) {
+            updateEmailSchedulePreview();
+            return;
+        }
+        setMonitorScheduleTimes([...monitorScheduleTimes, v]);
+    }
+
     function syncEmailDispatchModeUI() {
         const mode = getSelectedEmailDispatchMode();
         if (monitorEmailIntervalPanel) {
-            monitorEmailIntervalPanel.style.display = mode === 'count' ? 'none' : 'flex';
+            monitorEmailIntervalPanel.style.display = mode === 'interval' ? 'flex' : 'none';
         }
         if (monitorEmailCountPanel) {
             monitorEmailCountPanel.style.display = mode === 'count' ? 'flex' : 'none';
+        }
+        if (monitorEmailScheduledPanel) {
+            monitorEmailScheduledPanel.style.display = mode === 'scheduled' ? 'flex' : 'none';
         }
         if (monitorEmailModeIntervalOption) {
             monitorEmailModeIntervalOption.classList.toggle('active', mode === 'interval');
@@ -2820,17 +2894,29 @@ document.addEventListener('DOMContentLoaded', () => {
         if (monitorEmailModeCountOption) {
             monitorEmailModeCountOption.classList.toggle('active', mode === 'count');
         }
+        if (monitorEmailModeScheduledOption) {
+            monitorEmailModeScheduledOption.classList.toggle('active', mode === 'scheduled');
+        }
         updateEmailSchedulePreview();
     }
 
     function updateEmailSchedulePreview() {
         if (!monitorEmailSchedulePreview) return;
-        if (getSelectedEmailDispatchMode() === 'count') {
+        const mode = getSelectedEmailDispatchMode();
+        monitorEmailSchedulePreview.classList.toggle('schedule-preview-count', mode === 'count');
+        monitorEmailSchedulePreview.classList.toggle('schedule-preview-scheduled', mode === 'scheduled');
+        if (mode === 'count') {
             const mVal = Math.max(1, parseInt((monitorAiEvalBatchInput || {}).value || '10', 10) || 10);
             const nVal = Math.max(1, parseInt((monitorRealVoiceThresholdInput || {}).value || '5', 10) || 5);
             const maxWaitVal = Math.max(1, parseInt((monitorEmailMaxWaitInput || {}).value || '15', 10) || 15);
             monitorEmailSchedulePreview.style.color = '#15803d';
             monitorEmailSchedulePreview.textContent = `🎯 策略：每爬满 ${mVal} 条新帖触发一批模型判真，累计 ${nVal} 条真实信息立即发信；最长等待 ${formatMinutesReadable(maxWaitVal)} 兜底`;
+            return;
+        }
+        if (mode === 'scheduled') {
+            monitorEmailSchedulePreview.style.color = '#b45309';
+            const timesText = monitorScheduleTimes.length ? monitorScheduleTimes.join(' / ') : '未配置（请至少添加一个时刻）';
+            monitorEmailSchedulePreview.textContent = `🕒 策略：每天在 ${timesText} 定时汇总推送；其余时间仅抓取入库并提前完成 AI 打标`;
             return;
         }
         monitorEmailSchedulePreview.style.color = '#0369a1';
@@ -2874,12 +2960,42 @@ document.addEventListener('DOMContentLoaded', () => {
 
     bindEmailSchedulePair(monitorEmailFirstDelayInput, monitorEmailFirstPresetSelect, '10');
     bindEmailSchedulePair(monitorEmailIntervalInput, monitorEmailIntervalSelect, '60');
-    [monitorEmailModeIntervalRadio, monitorEmailModeCountRadio].forEach((r) => {
+    [monitorEmailModeIntervalRadio, monitorEmailModeCountRadio, monitorEmailModeScheduledRadio].forEach((r) => {
         if (r) r.addEventListener('change', () => {
             syncEmailDispatchModeUI();
             updateMonitorLoadWarning();
         });
     });
+    if (monitorScheduleChipsEl) {
+        monitorScheduleChipsEl.addEventListener('click', (e) => {
+            const btn = e.target.closest('[data-remove-time]');
+            if (!btn) return;
+            const target = btn.getAttribute('data-remove-time');
+            setMonitorScheduleTimes(monitorScheduleTimes.filter((t) => t !== target));
+            updateMonitorLoadWarning();
+        });
+    }
+    if (btnAddScheduleTime) {
+        btnAddScheduleTime.addEventListener('click', () => {
+            addMonitorScheduleTime(monitorScheduleTimePicker ? monitorScheduleTimePicker.value : '');
+            updateMonitorLoadWarning();
+        });
+    }
+    if (monitorScheduleTimePicker) {
+        monitorScheduleTimePicker.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                addMonitorScheduleTime(monitorScheduleTimePicker.value);
+            }
+        });
+    }
+    if (btnResetScheduleTimes) {
+        btnResetScheduleTimes.addEventListener('click', () => {
+            setMonitorScheduleTimes(DEFAULT_SCHEDULE_TIMES);
+            updateMonitorLoadWarning();
+        });
+    }
+    syncScheduleTimesUI();
     [monitorAiEvalBatchInput, monitorRealVoiceThresholdInput, monitorEmailMaxWaitInput].forEach((el) => {
         if (!el) return;
         el.addEventListener('input', () => {
@@ -3161,6 +3277,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const maxWaitVal = Math.max(1, parseInt((monitorEmailMaxWaitInput || {}).value || '15', 10) || 15);
             warnings.push(`⏱️ 已开启【按条数触发发信】：每爬满 ${mVal} 条新帖判真、累计 ${nVal} 条真实信息即发，最长 ${maxWaitVal} 分钟兜底发信${aiTagOn ? '' : '（当前未开AI帖子打标，将按规则 real_user 计数）'}。`);
         }
+        if (getSelectedEmailDispatchMode() === 'scheduled') {
+            const schedTimes = getMonitorScheduleTimes();
+            warnings.push(`🕒 已开启【指定时刻发信】：每天在 ${schedTimes.length ? schedTimes.join(' / ') : '未配置'} 定时汇总推送，其余时间仅抓取入库并提前打标。`);
+        }
         if (warnings.length > 0) {
             monitorLoadWarningEl.style.display = 'block';
             monitorLoadWarningEl.innerHTML = `🛡️ <strong>运行负载与防风控提示：</strong>${warnings.join(' ')}`;
@@ -3182,6 +3302,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const keywords = document.getElementById('monitor_keywords').value.trim();
             const interval = parseInt(document.getElementById('monitor_interval').value) || 60;
             const dispatchMode = getSelectedEmailDispatchMode();
+            const emailScheduleTimes = getMonitorScheduleTimes();
             const emailFirstDelay = Math.max(1, parseInt((monitorEmailFirstDelayInput || {}).value || (monitorEmailFirstPresetSelect || {}).value || '10', 10) || 10);
             const emailInterval = Math.max(1, parseInt((monitorEmailIntervalInput || {}).value || (monitorEmailIntervalSelect || {}).value || '60', 10) || 60);
             const aiEvalBatchSize = Math.max(1, parseInt((monitorAiEvalBatchInput || {}).value || '10', 10) || 10);
@@ -3231,6 +3352,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 alert('请输入监控关键词！');
                 return;
             }
+            if (dispatchMode === 'scheduled' && emailScheduleTimes.length === 0) {
+                alert('指定时刻发信模式请至少配置一个推送时刻（如 10:00）！');
+                return;
+            }
             if (!receiver && receiverRules.length === 0) {
                 alert('请至少填写超级收件箱或一个分类收件箱地址！');
                 return;
@@ -3250,6 +3375,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         email_dispatch_mode: dispatchMode,
                         email_first_delay_minutes: emailFirstDelay,
                         email_interval_minutes: emailInterval,
+                        email_schedule_times: emailScheduleTimes,
                         ai_eval_batch_size: aiEvalBatchSize,
                         email_real_voice_threshold: emailRealVoiceThreshold,
                         email_max_wait_minutes: emailMaxWaitMinutes,
@@ -3393,6 +3519,9 @@ document.addEventListener('DOMContentLoaded', () => {
                         statNextRun.innerHTML = crawlNext
                             ? `${escapeHtml(progLine)}<br>${escapeHtml(emailNext)}<br>${escapeHtml(crawlNext)}`
                             : `${escapeHtml(progLine)}<br>${escapeHtml(emailNext)}`;
+                    } else if (cfg.email_dispatch_mode === 'scheduled') {
+                        const emailNext = data.next_run_time ? `下次定时: ${data.next_run_time}` : '下次定时: 计算中...';
+                        statNextRun.innerHTML = crawlNext ? `${escapeHtml(emailNext)}<br>${escapeHtml(crawlNext)}` : escapeHtml(emailNext);
                     } else {
                         const emailNext = data.next_run_time ? `发信: ${data.next_run_time}` : '发信: 计算中...';
                         statNextRun.innerHTML = crawlNext ? `${escapeHtml(emailNext)}<br>${escapeHtml(crawlNext)}` : escapeHtml(emailNext);
@@ -3413,6 +3542,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     crawlingDesc = data.is_crawling
                         ? `🟢 抓取中 · 真实 ${realCnt}/${realTh}条`
                         : `🟢 待命中 · 真实 ${realCnt}/${realTh}条`;
+                } else if (cfg.email_dispatch_mode === 'scheduled') {
+                    const times = Array.isArray(cfg.email_schedule_times) && cfg.email_schedule_times.length
+                        ? cfg.email_schedule_times.join('/')
+                        : '10:00/14:00/16:00';
+                    crawlingDesc = data.is_crawling
+                        ? (data.batch_count > 0 ? `🟢 抓取中 · 第${data.batch_count}批已发` : '🟢 后台抓取中...')
+                        : `🟢 等待定时发信 (${times})`;
                 } else {
                     crawlingDesc = data.is_crawling ? (data.batch_count > 0 ? `🟢 抓取中 · 第${data.batch_count}批已发` : '🟢 后台抓取中...') : '🟢 等待发信周期';
                 }

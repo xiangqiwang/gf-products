@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>XQEyes UGC商机嗅探</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css?v=20261217_v7">
+    <link rel="stylesheet" href="/static/style.css?v=20261222_v1">
 </head>
 <body>
     <div class="app-container">
@@ -643,7 +643,7 @@
                             <div class="settings-section-title">
                                 <span class="section-index">1</span>
                                 <span>巡检与发信策略</span>
-                                <span class="section-hint">默认按真实信息数量发信，定时任务只在兜底窗口触发</span>
+                                <span class="section-hint">默认按真实信息数量发信，也支持按周期或指定时刻定时推送</span>
                             </div>
                         <!-- Keep short fields separate from the taller dispatch controls. -->
                         <div class="monitor-primary-grid">
@@ -671,7 +671,7 @@
                             </div>
                         </div>
                             <div class="form-group monitor-dispatch-group">
-                                <label>发信触发策略 <span class="section-hint">独立于爬虫 · 支持定时 / 定量</span></label>
+                                <label>发信触发策略 <span class="section-hint">独立于爬虫 · 支持定量 / 周期 / 指定时刻</span></label>
                                 <div class="dispatch-controls">
                                     <div id="monitor-email-mode-selector" class="mode-selector">
                                         <label class="mode-option mode-option-count active" for="monitor_email_mode_count">
@@ -681,6 +681,10 @@
                                         <label class="mode-option mode-option-interval" for="monitor_email_mode_interval">
                                             <input type="radio" id="monitor_email_mode_interval" name="email_dispatch_mode" value="interval">
                                             <span>⏱️ 按时间周期发信</span>
+                                        </label>
+                                        <label class="mode-option mode-option-scheduled" for="monitor_email_mode_scheduled">
+                                            <input type="radio" id="monitor_email_mode_scheduled" name="email_dispatch_mode" value="scheduled">
+                                            <span>🕒 指定时刻发信 (每天定时)</span>
                                         </label>
                                     </div>
                                     <div id="monitor-email-interval-panel" class="mode-panel" style="display: none;">
@@ -745,6 +749,19 @@
                                             <span>分钟</span>
                                             <small>未满 N 条时由超时兜底发信</small>
                                         </div>
+                                    </div>
+                                    <div id="monitor-email-scheduled-panel" class="mode-panel mode-scheduled-panel" style="display: none;">
+                                        <div class="mode-row scheduled-chips-row">
+                                            <span class="field-label">每天推送时刻</span>
+                                            <div id="monitor-schedule-chips" class="schedule-chips" aria-live="polite"></div>
+                                        </div>
+                                        <div class="mode-row scheduled-add-row">
+                                            <input type="time" id="monitor_schedule_time_picker" value="10:00" step="60" aria-label="选择推送时刻">
+                                            <button type="button" class="btn btn-secondary-outline btn-schedule-add" id="btn-add-schedule-time">➕ 添加时刻</button>
+                                            <button type="button" class="btn btn-secondary-outline btn-schedule-reset" id="btn-reset-schedule-times">↺ 恢复默认</button>
+                                            <span class="schedule-hint">支持配置多个时刻（24 小时制，默认 10:00 / 14:00 / 16:00）</span>
+                                        </div>
+                                        <input type="hidden" id="monitor_email_schedule_times" name="email_schedule_times" value="10:00,14:00,16:00">
                                     </div>
                                     <div id="monitor-email-schedule-preview" class="schedule-preview">
                                         🎯 策略：每 10 条新帖触发 AI 判真，累计 5 条真实信息立刻发信；最长等待 15 分钟兜底
@@ -1265,7 +1282,7 @@ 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</textarea
     </div>
     <div id="ui-toast-container" class="ui-toast-container" aria-live="polite"></div>
 
-    <script src="/static/app.js?v=20261217_v8"></script>
+    <script src="/static/app.js?v=20261222_v1"></script>
     <script>
         // Use a robust observer to force and LOCK the one-year range
         (function() {

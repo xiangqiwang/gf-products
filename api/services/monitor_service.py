@@ -99,6 +99,7 @@ DEFAULT_MONITOR_KEYWORDS = "宠物险,旅游险,意外险,家财险,百万医疗
 DEFAULT_AI_EVAL_BATCH_SIZE = 10
 DEFAULT_EMAIL_REAL_VOICE_THRESHOLD = 5
 DEFAULT_EMAIL_MAX_WAIT_MINUTES = 15
+DEFAULT_EMAIL_SCHEDULE_TIMES = ["10:00", "14:00", "16:00"]
 DEFAULT_SUPER_RECEIVER_EMAILS = "pagetmore2@126.com"
 
 # 提前抓完后的续跑策略：
@@ -148,6 +149,67 @@ def _format_interval_label(minutes: int) -> str:
     if minutes >= 120 and minutes % 60 == 0:
         return f"{minutes // 60}小时({minutes}分钟)"
     return f"{minutes}分钟"
+
+
+def normalize_dispatch_mode(raw: Any) -> str:
+    """Normalize email dispatch mode: count / interval / scheduled."""
+    val = str(raw or "interval").strip().lower()
+    if val in ("count", "scheduled"):
+        return val
+    return "interval"
+
+
+def normalize_schedule_times(raw: Any) -> List[str]:
+    """Normalize daily fixed send times to sorted unique 'HH:MM' strings.
+
+    Accepts list/tuple or comma/semicolon/whitespace separated string; defaults to
+    10:00, 14:00, 16:00 when nothing valid is provided.
+    """
+    if raw is None:
+        return list(DEFAULT_EMAIL_SCHEDULE_TIMES)
+    parts: List[str] = []
+    if isinstance(raw, str):
+        parts = re.split(r"[,，;；\s]+", raw.strip())
+    elif isinstance(raw, (list, tuple, set)):
+        for item in raw:
+            if item is None:
+                continue
+            if isinstance(item, str):
+                parts.extend(re.split(r"[,，;；\s]+", item.strip()))
+            else:
+                parts.append(str(item).strip())
+    found = set()
+    for part in parts:
+        if not part:
+            continue
+        m = re.match(r"^(\d{1,2})[:：](\d{1,2})$", str(part).strip())
+        if not m:
+            continue
+        hh, mm = int(m.group(1)), int(m.group(2))
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            found.add(f"{hh:02d}:{mm:02d}")
+    if not found:
+        return list(DEFAULT_EMAIL_SCHEDULE_TIMES)
+    return sorted(found)
+
+
+def next_scheduled_datetime(schedule_times: Any, now: Optional[datetime] = None) -> datetime:
+    """Return the next datetime strictly after `now` that matches a configured HH:MM slot."""
+    now_dt = now or datetime.now()
+    candidates: List[datetime] = []
+    for slot in normalize_schedule_times(schedule_times):
+        hh, mm = [int(x) for x in slot.split(":")]
+        cand = now_dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if cand <= now_dt:
+            cand = cand + timedelta(days=1)
+        candidates.append(cand)
+    return min(candidates)
+
+
+def seconds_until_next_schedule(schedule_times: Any, now: Optional[datetime] = None) -> float:
+    """Seconds from `now` until the next configured daily send time (at least 1s)."""
+    now_dt = now or datetime.now()
+    return max(1.0, (next_scheduled_datetime(schedule_times, now_dt) - now_dt).total_seconds())
 
 
 def normalize_note_title_key(title: Any) -> str:
@@ -1407,7 +1469,12 @@ class MonitorService:
             if interval_minutes < 1:
                 interval_minutes = 1
             raw_dispatch_mode = str(config_data.get("email_dispatch_mode") or "interval").strip().lower()
-            email_dispatch_mode = "count" if raw_dispatch_mode == "count" else "interval"
+            email_dispatch_mode = normalize_dispatch_mode(raw_dispatch_mode)
+            email_schedule_times = normalize_schedule_times(
+                config_data.get("email_schedule_times")
+                if config_data.get("email_schedule_times") is not None
+                else config_data.get("email_send_times")
+            )
             raw_email_interval = config_data.get("email_interval_minutes")
             email_interval_minutes = int(raw_email_interval or interval_minutes)
             if email_interval_minutes < 1:
@@ -1515,6 +1582,9 @@ class MonitorService:
             if email_dispatch_mode == "count":
                 self._count_window_start_ts = self.last_crawl_started_ts
                 self.next_run_time = (now_dt + timedelta(minutes=email_max_wait_minutes)).strftime("%Y-%m-%d %H:%M:%S")
+            elif email_dispatch_mode == "scheduled":
+                self._count_window_start_ts = 0.0
+                self.next_run_time = next_scheduled_datetime(email_schedule_times, now_dt).strftime("%Y-%m-%d %H:%M:%S")
             else:
                 self._count_window_start_ts = 0.0
                 self.next_run_time = (now_dt + timedelta(minutes=email_first_delay_minutes)).strftime("%Y-%m-%d %H:%M:%S")
@@ -1555,6 +1625,7 @@ class MonitorService:
                 "email_dispatch_mode": email_dispatch_mode,
                 "email_first_delay_minutes": email_first_delay_minutes,
                 "email_interval_minutes": email_interval_minutes,
+                "email_schedule_times": email_schedule_times,
                 "ai_eval_batch_size": ai_eval_batch_size,
                 "ai_tag_batch_limit": ai_tag_batch_limit,
                 "email_real_voice_threshold": email_real_voice_threshold,
@@ -1605,6 +1676,7 @@ class MonitorService:
                 "email_dispatch_mode": email_dispatch_mode,
                 "email_first_delay_minutes": email_first_delay_minutes,
                 "email_interval_minutes": email_interval_minutes,
+                "email_schedule_times": email_schedule_times,
                 "ai_eval_batch_size": ai_eval_batch_size,
                 "email_real_voice_threshold": email_real_voice_threshold,
                 "email_max_wait_minutes": email_max_wait_minutes,
@@ -1723,6 +1795,8 @@ class MonitorService:
                 email_sched_desc = (
                     f"定量真实信息触发(每{ai_eval_batch_size}条AI判真 / 满{email_real_voice_threshold}条发信 / 最长{email_max_wait_minutes}分钟兜底)"
                 )
+            elif email_dispatch_mode == "scheduled":
+                email_sched_desc = f"指定时刻({','.join(email_schedule_times)})定时汇总推送"
             else:
                 email_sched_desc = (
                     f"首次{email_first_label}后 / 之后每{email_label}"
@@ -1855,7 +1929,8 @@ class MonitorService:
                     if next_email_ts > now_ts:
                         email_wait = max(5.0, next_email_ts - now_ts)
                     else:
-                        if str(self.current_config.get("email_dispatch_mode") or "interval").strip().lower() == "count":
+                        resume_mode = normalize_dispatch_mode(self.current_config.get("email_dispatch_mode"))
+                        if resume_mode == "count":
                             email_wait = float(
                                 max(
                                     1,
@@ -1865,6 +1940,10 @@ class MonitorService:
                                     ),
                                 )
                                 * 60
+                            )
+                        elif resume_mode == "scheduled":
+                            email_wait = seconds_until_next_schedule(
+                                self.current_config.get("email_schedule_times")
                             )
                         else:
                             crawl_iv = int(self.current_config.get("interval_minutes", 60) or 60)
@@ -1916,6 +1995,7 @@ class MonitorService:
             "email_dispatch_mode",
             "email_first_delay_minutes",
             "email_interval_minutes",
+            "email_schedule_times",
             "ai_eval_batch_size",
             "ai_tag_batch_limit",
             "email_real_voice_threshold",
@@ -2003,8 +2083,11 @@ class MonitorService:
             extra = {}
 
         interval_minutes = max(1, int(getattr(latest_task, "interval_minutes", 60) or 60))
-        email_dispatch_mode = (
-            "count" if str(extra.get("email_dispatch_mode") or "interval").strip().lower() == "count" else "interval"
+        email_dispatch_mode = normalize_dispatch_mode(extra.get("email_dispatch_mode"))
+        email_schedule_times = normalize_schedule_times(
+            extra.get("email_schedule_times")
+            if extra.get("email_schedule_times") is not None
+            else extra.get("email_send_times")
         )
         email_interval_minutes = max(
             1, int(extra.get("email_interval_minutes") or interval_minutes)
@@ -2063,6 +2146,7 @@ class MonitorService:
             "email_dispatch_mode": email_dispatch_mode,
             "email_first_delay_minutes": email_first_delay_minutes,
             "email_interval_minutes": email_interval_minutes,
+            "email_schedule_times": email_schedule_times,
             "ai_eval_batch_size": ai_eval_batch_size,
             "ai_tag_batch_limit": ai_tag_batch_limit,
             "email_real_voice_threshold": email_real_voice_threshold,
@@ -2177,7 +2261,11 @@ class MonitorService:
         now_ts = time.time()
         next_email_str = getattr(latest_task, "next_run_time", "") or ""
         next_email_ts = _parse_dt_str_ts(next_email_str)
-        if next_email_ts > now_ts:
+        if email_dispatch_mode == "scheduled":
+            next_sched_dt = next_scheduled_datetime(email_schedule_times, datetime.now())
+            initial_email_wait = max(5.0, (next_sched_dt - datetime.now()).total_seconds())
+            self.next_run_time = next_sched_dt.strftime("%Y-%m-%d %H:%M:%S")
+        elif next_email_ts > now_ts:
             initial_email_wait = max(5.0, next_email_ts - now_ts)
             self.next_run_time = next_email_str
         elif next_email_ts > 0:
@@ -2698,12 +2786,15 @@ class MonitorService:
                     return {"outcome": "auth_expired", "round_num": self.current_round}
                 elif timed_out_by_deadline:
                     elapsed_sec = round(time.time() - round_start_ts, 1)
-                    dispatch_mode = str(self.current_config.get("email_dispatch_mode") or "interval").strip().lower()
+                    dispatch_mode = normalize_dispatch_mode(self.current_config.get("email_dispatch_mode"))
                     email_iv = int(self.current_config.get("email_interval_minutes") or crawl_interval)
                     first_iv = int(self.current_config.get("email_first_delay_minutes") or email_iv)
                     effective_email_iv = first_iv if (self.total_emails_sent == 0 and self.batch_count == 0) else email_iv
                     if dispatch_mode == "count":
                         self.wake_count_dispatcher()
+                    elif dispatch_mode == "scheduled":
+                        # 指定时刻模式：到点由发信队列统一汇总推送，不因爬虫到时提前发信
+                        pass
                     elif effective_email_iv <= crawl_interval:
                         self._completion_dispatch_is_timeout = True
                         try:
@@ -2740,7 +2831,7 @@ class MonitorService:
                     self.consecutive_risk_count = 0
                     elapsed_sec = round(time.time() - round_start_ts, 1)
                     remaining_sec = max(0.0, effective_deadline_ts - time.time())
-                    dispatch_mode = str(self.current_config.get("email_dispatch_mode") or "interval").strip().lower()
+                    dispatch_mode = normalize_dispatch_mode(self.current_config.get("email_dispatch_mode"))
                     email_iv = int(self.current_config.get("email_interval_minutes") or crawl_interval)
                     first_iv = int(self.current_config.get("email_first_delay_minutes") or email_iv)
                     effective_email_iv = first_iv if (self.total_emails_sent == 0 and self.batch_count == 0) else email_iv
@@ -2767,6 +2858,17 @@ class MonitorService:
                         )
                         await self._update_task_db()
                         self.wake_count_dispatcher()
+                    elif dispatch_mode == "scheduled":
+                        sched_label = ",".join(
+                            normalize_schedule_times(self.current_config.get("email_schedule_times"))
+                        )
+                        await crawler_manager.add_system_log(
+                            f"🏁 [监控后台爬虫] 第 {self.current_round} 轮数据抓取已完成 "
+                            f"(耗时 {elapsed_sec}s, 采集 {collected_cnt} 条, IP={utils.get_current_ip_nonblocking()})，"
+                            f"指定时刻模式({sched_label})：新帖已入库并提前打标，等待下一个定时时刻汇总推送",
+                            "info",
+                        )
+                        await self._update_task_db()
                     elif effective_email_iv > crawl_interval:
                         await crawler_manager.add_system_log(
                             f"🏁 [监控后台爬虫] 第 {self.current_round} 轮数据抓取已完成 "
@@ -3015,9 +3117,12 @@ class MonitorService:
                 await asyncio.sleep(5)
 
     async def _timer_dispatch_loop(self, initial_delay_seconds: Optional[float] = None):
-        """独立发信队列：按发信模式选择定量触发(count)或按时间间隔周期扫描推送(interval)。"""
-        if str((self.current_config or {}).get("email_dispatch_mode") or "interval").strip().lower() == "count":
+        """独立发信队列：按发信模式选择定量触发(count)、周期扫描(interval)或指定时刻(scheduled)推送。"""
+        timer_mode = normalize_dispatch_mode((self.current_config or {}).get("email_dispatch_mode"))
+        if timer_mode == "count":
             return await self._count_dispatch_loop(initial_delay_seconds=initial_delay_seconds)
+        if timer_mode == "scheduled":
+            return await self._scheduled_dispatch_loop(initial_delay_seconds=initial_delay_seconds)
         self.last_email_dispatch_ts = time.time()
         is_first_wait = True
         pending_initial_seconds = initial_delay_seconds
@@ -3072,6 +3177,54 @@ class MonitorService:
                 break
             except Exception as e:
                 utils.logger.error(f"[MonitorService] Unexpected error in timer loop: {e}")
+                self.error_message = str(e)
+                await asyncio.sleep(10)
+
+    async def _scheduled_dispatch_loop(self, initial_delay_seconds: Optional[float] = None):
+        """指定时刻发信队列：每天在配置的多个时刻点汇总推送，其余时间仅抓取入库并提前打标。"""
+        # 指定时刻模式始终对齐下一个配置时刻；保留参数仅兼容统一调度入口签名
+        del initial_delay_seconds
+        self.last_email_dispatch_ts = time.time()
+        while self.is_running:
+            try:
+                if self.status in ("auth_expired", "cooling_down"):
+                    await asyncio.sleep(2)
+                    continue
+
+                schedule_times = normalize_schedule_times(
+                    (self.current_config or {}).get("email_schedule_times")
+                )
+                next_dt = next_scheduled_datetime(schedule_times, datetime.now())
+                self.next_run_time = next_dt.strftime("%Y-%m-%d %H:%M:%S")
+                await self._update_task_db()
+
+                target_ts = next_dt.timestamp()
+                while self.is_running and time.time() < target_ts:
+                    if self.status in ("auth_expired", "cooling_down"):
+                        await asyncio.sleep(2)
+                        continue
+                    step_sleep = min(20.0, max(0.5, target_ts - time.time()))
+                    await self._sleep_interruptible(step_sleep)
+                    if not self.is_running:
+                        break
+                    if self.status in ("auth_expired", "cooling_down"):
+                        continue
+                    await self._evaluate_interval_backlog(force_all=False)
+                if not self.is_running:
+                    break
+                if self.status in ("auth_expired", "cooling_down"):
+                    await asyncio.sleep(2)
+                    continue
+
+                self.last_email_dispatch_ts = time.time()
+                # 独立队列模式下，发信队列严禁越权拉起/重启爬虫（start_next_crawler=False）
+                await self._dispatch_tick(start_next_crawler=False)
+                # 轻量防抖：避免同一分钟内重复命中同一时刻
+                await asyncio.sleep(1.0)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                utils.logger.error(f"[MonitorService] Unexpected error in scheduled dispatch loop: {e}")
                 self.error_message = str(e)
                 await asyncio.sleep(10)
 

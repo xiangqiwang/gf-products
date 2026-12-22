@@ -1325,6 +1325,14 @@ input[type="checkbox"].ai-switch-control.switch-fallback:checked::before {
     box-shadow: 0 0 0 1px rgba(22, 163, 74, 0.25);
 }
 
+.mode-option-scheduled.active,
+.mode-option-scheduled:has(input:checked) {
+    border-color: #d97706;
+    background: #fffbeb;
+    color: #b45309;
+    box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.25);
+}
+
 .mode-option input[type="radio"] {
     width: 16px;
     height: 16px;
@@ -1346,6 +1354,91 @@ input[type="checkbox"].ai-switch-control.switch-fallback:checked::before {
 .mode-count-panel {
     background: #f0fdf4;
     border-color: #bbf7d0;
+}
+
+.mode-scheduled-panel {
+    background: #fffbeb;
+    border-color: #fde68a;
+}
+
+.schedule-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+}
+
+.schedule-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px 5px 11px;
+    border-radius: 999px;
+    border: 1px solid #fcd34d;
+    background: #ffffff;
+    color: #92400e;
+    font-size: 0.86rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.2;
+}
+
+.schedule-chip button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: #b45309;
+    font-size: 0.9rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.schedule-chip button:hover {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+.schedule-empty {
+    color: #a16207;
+    font-size: 0.82rem;
+    font-weight: 600;
+}
+
+.mode-scheduled-panel .mode-row {
+    gap: 8px;
+}
+
+.mode-scheduled-panel input[type="time"] {
+    width: 124px;
+    padding: 6px 8px;
+    border: 1px solid #fcd34d;
+    border-radius: 6px;
+    background: #ffffff;
+    color: #92400e;
+    font-weight: 700;
+    font-size: 0.88rem;
+    text-align: center;
+}
+
+.btn-schedule-add,
+.btn-schedule-reset {
+    padding: 6px 10px;
+    font-size: 0.82rem;
+    white-space: nowrap;
+}
+
+.schedule-hint {
+    color: #92400e;
+    opacity: 0.85;
+    font-size: 0.78rem;
+    line-height: 1.4;
 }
 
 .mode-row {
@@ -1386,6 +1479,14 @@ input[type="checkbox"].ai-switch-control.switch-fallback:checked::before {
     line-height: 1.5;
 }
 
+.schedule-preview.schedule-preview-count {
+    background: #f0fdf4;
+}
+
+.schedule-preview.schedule-preview-scheduled {
+    background: #fffbeb;
+}
+
 .panel-note {
     margin-top: 8px;
     font-size: 0.8rem;
@@ -1407,7 +1508,7 @@ input[type="checkbox"].ai-switch-control.switch-fallback:checked::before {
     }
 
     .dispatch-controls .mode-selector {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: 1fr;
     }
 }
 

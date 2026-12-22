@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Any, Optional, List
 from api.services.monitor_service import (
     DEFAULT_AI_EVAL_BATCH_SIZE,
     DEFAULT_EMAIL_MAX_WAIT_MINUTES,
     DEFAULT_EMAIL_REAL_VOICE_THRESHOLD,
+    DEFAULT_EMAIL_SCHEDULE_TIMES,
     DEFAULT_MONITOR_KEYWORDS,
     monitor_service,
 )
@@ -59,6 +60,9 @@ class MonitorStartRequest(BaseModel):
     email_dispatch_mode: Optional[str] = "count"
     email_first_delay_minutes: Optional[int] = 10
     email_interval_minutes: Optional[int] = 60
+    email_schedule_times: Optional[List[str]] = Field(
+        default_factory=lambda: list(DEFAULT_EMAIL_SCHEDULE_TIMES)
+    )
     ai_eval_batch_size: Optional[int] = DEFAULT_AI_EVAL_BATCH_SIZE
     email_real_voice_threshold: Optional[int] = DEFAULT_EMAIL_REAL_VOICE_THRESHOLD
     email_max_wait_minutes: Optional[int] = DEFAULT_EMAIL_MAX_WAIT_MINUTES
