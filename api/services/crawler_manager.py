@@ -241,7 +241,7 @@ class CrawlerManager:
                         
                         # Create fresh timestamped log file per run to avoid appending onto stale history logs
                         log_dir = self._project_root / "logs"
-                        log_dir.mkdir(exist_ok=True)
+                        log_dir.mkdir(parents=True, exist_ok=True)
                         ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
                         self._current_log_file = log_dir / f"task_{self._current_task_id}_{ts_str}.log"
                         self._current_log_file.write_text("", encoding="utf-8")
