@@ -1238,31 +1238,31 @@ class XiaoHongShuCrawler(AbstractCrawler):
         r = random.random()
         if stage == "detail":
             if r < 0.58:
-                val = random.uniform(4.2, 12.8)
+                val = random.uniform(4.2, 10.8)
             elif r < 0.88:
-                val = random.uniform(12.8, 25.0)
+                val = random.uniform(10.8, 19.0)
             else:
-                val = random.uniform(25.0, 42.0)
+                val = random.uniform(19.0, 28.0)
         elif stage == "batch_pause":
             if r < 0.78:
-                val = random.uniform(15.0, 38.0)
+                val = random.uniform(12.0, 26.0)
             else:
-                val = random.uniform(38.0, 65.0)
+                val = random.uniform(26.0, 40.0)
         elif stage == "page":
             if r < 0.78:
-                val = random.uniform(10.0, 28.0)
+                val = random.uniform(8.0, 20.0)
             else:
-                val = random.uniform(28.0, 48.0)
+                val = random.uniform(20.0, 32.0)
         elif stage == "comment":
             base = float(base_sec or 8.0)
             low = max(3.5, base * 0.55)
-            high = max(low + 6.0, base * 2.35)
+            high = min(14.0, max(low + 4.0, base * 1.75))
             if r < 0.78:
                 val = random.uniform(low, high)
             else:
-                val = random.uniform(high, high * 1.55)
+                val = random.uniform(high, min(20.0, high * 1.35))
         else:
-            val = random.uniform(5.0, 18.0)
+            val = random.uniform(5.0, 14.0)
         return round(val, 2)
 
     async def get_comments(self, note_id: str, xsec_token: str, semaphore: asyncio.Semaphore):

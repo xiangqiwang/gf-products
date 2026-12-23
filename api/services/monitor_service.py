@@ -574,6 +574,7 @@ class MonitorService:
         self.active_task_id: Optional[int] = None
         
         self._timer_task: Optional[asyncio.Task] = None
+        self._last_unfinished_keyword: str = ""
         self._crawler_task: Optional[asyncio.Task] = None
         
         self.current_config: Dict = {}
@@ -2652,8 +2653,32 @@ class MonitorService:
             self._active_derivation_source = "config"
             utils.logger.warning(f"[关键词派生] 生成异常已兜底: {derive_err}")
 
-        crawl_keywords = ",".join(expand_monitor_keywords_from_map(primary_kws, self._active_derivation_map))
-        derived_cnt = len(split_monitor_keywords(crawl_keywords)) - len(primary_kws)
+        all_round_kws = expand_monitor_keywords_from_map(primary_kws, self._active_derivation_map)
+        derived_cnt = len(all_round_kws) - len(primary_kws)
+        resume_mode = str(self.current_config.get("keyword_resume_mode") or "restart").strip().lower()
+        if all_round_kws and resume_mode == "resume" and self._last_unfinished_keyword:
+            try:
+                r_idx = all_round_kws.index(self._last_unfinished_keyword)
+            except ValueError:
+                r_idx = 0
+            if r_idx > 0:
+                resume_kw = all_round_kws[r_idx]
+                all_round_kws = all_round_kws[r_idx:] + all_round_kws[:r_idx]
+                await crawler_manager.add_system_log(
+                    f"▶️ [断点续扫] 上一轮未完成，本轮从第 {r_idx + 1}/{len(all_round_kws)} 个词「{resume_kw}」继续",
+                    "info",
+                )
+            else:
+                await crawler_manager.add_system_log(
+                    f"▶️ [断点续扫] 从第 1/{len(all_round_kws)} 个词「{all_round_kws[0]}」开始",
+                    "info",
+                )
+        elif all_round_kws:
+            await crawler_manager.add_system_log(
+                f"🔄 [断点重来] 本轮从第 1/{len(all_round_kws)} 个词「{all_round_kws[0]}」开始",
+                "info",
+            )
+        crawl_keywords = ",".join(all_round_kws)
         detail = "；".join(
             f"{primary} → {', '.join(terms)}" for primary, terms in self._active_derivation_map.items() if terms
         )
@@ -2793,6 +2818,12 @@ class MonitorService:
                 if timed_out_by_deadline:
                     await crawler_manager.stop()
                     collected_cnt = int(getattr(crawler_manager, "total_collected", collected_cnt) or collected_cnt)
+                    for line in reversed(list(getattr(crawler_manager, "logs", []) or [])):
+                        txt = line.get("message", "") if isinstance(line, dict) else str(line)
+                        m_kw = re.search(r"Current search keyword \(\d+/\d+\):\s*([^\n(]+)", txt)
+                        if m_kw:
+                            self._last_unfinished_keyword = m_kw.group(1).strip()
+                            break
 
                 self.is_crawling = False
                 await self._update_task_db()
