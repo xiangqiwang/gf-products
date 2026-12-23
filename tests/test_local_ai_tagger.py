@@ -470,10 +470,8 @@ def test_webui_contains_nvidia_nim_api_key_input():
     res_html = client.get("/")
     assert res_html.status_code == 200
     assert 'id="monitor_ai_api_key" name="ai_api_key"' in res_html.text
-    # 默认 3 个 NIM key（多 key 轮询池）
-    assert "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" in res_html.text
-    assert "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" in res_html.text
-    assert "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" in res_html.text
+    # 默认 NIM key（多 key 轮询池）
+    assert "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" in res_html.text
     assert "仅用于 NVIDIA NIM 云端模型" in res_html.text
 
     res_js = client.get("/static/app.js")
