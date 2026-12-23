@@ -171,8 +171,12 @@ class CrawlerManager:
         """Add a system-level log entry that will appear in the UI and persist to local log files."""
         entry = self._create_log_entry(f"[SYSTEM] {message}", level)
         await self._push_log(entry)
-        # Also print to terminal
-        print(utils.colorize_console_line(f"SYSTEM: {message}", level=level))
+        # Also print to terminal（发信关键日志用上下空行 + 分割线 + 高亮横幅）
+        terminal_line = f"SYSTEM: {message}"
+        if utils.is_dispatch_log_line(message):
+            print(utils.format_dispatch_banner(terminal_line, level=level))
+        else:
+            print(utils.colorize_console_line(terminal_line, level=level))
         ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         formatted_line = f"[{ts}] [{level.upper()}] SYSTEM: {message}"
         if self._monitor_log_file is not None:

@@ -3817,6 +3817,7 @@ class MonitorService:
         """Build per-inbox dispatch batches, deliver emails with failover, and persist history."""
         from tools.local_ai_tagger import _lookup_db_comments
 
+        now_clock = datetime.now().strftime("%H:%M:%S")
         if crawler_is_busy:
             self.batch_count += 1
             is_ongoing = True
@@ -3824,7 +3825,7 @@ class MonitorService:
             batch_type = custom_batch_type or "chunk_ongoing"
             await crawler_manager.add_system_log(
                 custom_log_msg
-                or f"⏰ [到达{active_email_window}分钟发信窗口] 爬虫仍在执行中，准时提前推送第 {batch_num} 批捕获的 {len(notes_to_push)} 条笔记",
+                or f"⏰ [到达 {now_clock} 发信时间点] 爬虫仍在执行中，准时提前推送第 {batch_num} 批捕获的 {len(notes_to_push)} 条笔记",
                 "success" if custom_log_msg else "warning",
             )
         else:
@@ -3836,17 +3837,17 @@ class MonitorService:
             elif triggered_by_completion:
                 if self._completion_dispatch_is_timeout:
                     await crawler_manager.add_system_log(
-                        f"⏰ [到时收尾·立即发信] 第 {self.current_round} 轮已达周期上限，立即汇总发送 {len(notes_to_push)} 条增量笔记",
+                        f"⏰ [到达 {now_clock} 发信时间点] 到时收尾·立即发信：第 {self.current_round} 轮已达周期上限，立即汇总发送 {len(notes_to_push)} 条增量笔记",
                         "info"
                     )
                 else:
                     await crawler_manager.add_system_log(
-                        f"⚡ [抓取结束·立即发信] 第 {self.current_round} 轮已提前结束，无需等待周期节点，立即汇总发送 {len(notes_to_push)} 条增量笔记",
+                        f"⚡ [到达 {now_clock} 发信时间点] 抓取结束·立即发信：第 {self.current_round} 轮已提前结束，无需等待周期节点，立即汇总发送 {len(notes_to_push)} 条增量笔记",
                         "success"
                     )
             else:
                 await crawler_manager.add_system_log(
-                    f"🎉 [到达{active_email_window}分钟发信窗口] 汇总发送 {len(notes_to_push)} 条未推/待补发增量笔记",
+                    f"🎉 [到达 {now_clock} 发信时间点] 汇总发送 {len(notes_to_push)} 条未推/待补发增量笔记",
                     "success"
                 )
 
@@ -4251,18 +4252,19 @@ class MonitorService:
 
             self.last_run_time = now_str
             self.total_runs += 1
+            now_clock = now_str[11:] if len(now_str) >= 19 else datetime.now().strftime("%H:%M:%S")
             if count_reached:
                 custom_btype = "count_threshold"
                 custom_bdesc = f"定量触发增量速报(满{real_threshold}条)"
                 custom_log = (
-                    f"🎯 [满{real_threshold}条真实信息 · 立即发信] 已累计识别 {len(real_ready)} 条真实用户声音"
+                    f"🎯 [到达 {now_clock} 发信时间点 · 满{real_threshold}条真实信息立即发信] 已累计识别 {len(real_ready)} 条真实用户声音"
                     f"（AI批次阈值 M={eval_batch_size}），立即发出 {len(send_list)} 条增量笔记！"
                 )
             else:
                 custom_btype = "max_wait_fallback"
                 custom_bdesc = f"超时兜底增量速报({max_wait_minutes}分钟)"
                 custom_log = (
-                    f"⏰ [最长等待{max_wait_minutes}分钟到期 · 兜底发信] 当前累计 {len(real_ready)}/{real_threshold} 条真实信息，"
+                    f"⏰ [到达 {now_clock} 发信时间点 · 最长等待{max_wait_minutes}分钟到期兜底发信] 当前累计 {len(real_ready)}/{real_threshold} 条真实信息，"
                     f"强制汇总发出 {len(send_list)} 条增量笔记！"
                 )
 
@@ -4336,6 +4338,7 @@ class MonitorService:
                 )
                 return
 
+            now_clock = now_str[11:] if len(now_str) >= 19 else datetime.now().strftime("%H:%M:%S")
             crawl_interval = int(self.current_config.get("interval_minutes", 60) or 60)
             email_interval = int(self.current_config.get("email_interval_minutes") or crawl_interval)
             first_delay = int(self.current_config.get("email_first_delay_minutes") or email_interval)
@@ -4415,17 +4418,17 @@ class MonitorService:
                     )
 
             else:
-                # 情况 B：到达发信窗口但暂无新数据
+                # 情况 B：到达发信时间点但暂无新数据
                 if crawler_is_busy:
                     await crawler_manager.add_system_log(
-                        f"⏳ [到达{active_email_window}分钟发信窗口] 爬虫正在后台抓取中，暂无本批新增入库笔记，保持静默",
+                        f"⏳ [到达 {now_clock} 巡检点] 爬虫正在后台抓取中，暂无本批新增入库笔记，保持静默",
                         "info"
                     )
                 elif active_email_window != crawl_interval and not crawl_due:
                     self.round_dispatched_early = False
                     rem_min = max(1, math.ceil((crawl_interval * 60 - crawl_elapsed) / 60))
                     await crawler_manager.add_system_log(
-                        f"💤 [到达{active_email_window}分钟发信窗口] 暂无新帖或待补发笔记，保持静默（爬虫按 {crawl_interval} 分钟安全节奏休眠中，约 {rem_min} 分钟后开启下轮）",
+                        f"💤 [到达 {now_clock} 巡检点] 暂无新帖或待补发笔记，保持静默（爬虫按 {crawl_interval} 分钟安全节奏休眠中，约 {rem_min} 分钟后开启下轮）",
                         "info"
                     )
                 elif self.round_dispatched_early:

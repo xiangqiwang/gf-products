@@ -237,6 +237,33 @@ def colorize_console_line(text: str, level: str = "") -> str:
         return f"\033[1;31m{text}{_RESET}"
     return _highlight(text)
 
+
+# ==================== 发信关键日志横幅 ====================
+# 真正触发邮件投递的 SYSTEM 日志用「上下空行 + 分割线 + 整行高亮」突出展示；
+# 静默/无新帖等未发信日志不在此列，避免刷屏。
+_DISPATCH_LOG_RE = re.compile(
+    r"\[[^\]]*(?:发信时间点|立即发信|兜底发信|发信失败|发件箱容灾切换|部分分类发信失败)[^\]]*\]"
+)
+
+
+def is_dispatch_log_line(text: str) -> bool:
+    """判断是否为「实际发信」关键日志（用于终端横幅强调）。"""
+    return bool(_DISPATCH_LOG_RE.search(str(text or "")))
+
+
+def format_dispatch_banner(text: str, level: str = "") -> str:
+    """发信关键日志终端展示：上下空行 + 分割线 + 整行高亮；非 TTY 原样返回。
+
+    文件日志不走此函数，保持纯文本；失败/错误整行标红，其余亮黄加粗。
+    """
+    if not _USE_COLOR:
+        return text
+    sep = "━" * 68
+    lv = str(level or "").strip().lower()
+    if lv in ("error", "critical") or is_failure_log_line(text):
+        return f"\n\033[1;31m{sep}\n{text}\n{sep}{_RESET}\n"
+    return f"\n\033[1;33m{sep}\n{text}\n{sep}{_RESET}\n"
+
 # ==================== 日志分级策略 ====================
 # 终端：只保留关键工作进度（默认 INFO），格式精简
 # 文件：尽可能详细（默认 DEBUG），带模块/行号/函数/线程/异常堆栈，便于 AI 排查
