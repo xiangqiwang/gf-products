@@ -350,15 +350,32 @@ def normalize_receiver_rules(raw_rules: Any) -> List[Dict[str, str]]:
     return normalized
 
 
-def note_matches_keywords(note: Dict[str, Any], target_keywords: List[str]) -> bool:
+def note_matches_keywords(
+    note: Dict[str, Any],
+    target_keywords: List[str],
+    derivation_map: Optional[Dict[str, List[str]]] = None,
+) -> bool:
     """Return True if target_keywords is empty or matches note's source_keyword.
 
     关键词派生开启时，派生搜索词与它的主关键词等价匹配，避免派生词抓到的
     真实线索在邮件过滤环节被当作「其他关键词」漏发。
+
+    derivation_map 为本轮 AI 实时生成的「主词 -> 派生词」映射：A 派生出 B 后，
+    配置了发 A 关键词的邮箱也必须收到 source_keyword=B 的笔记，故展开时取
+    「静态派生 ∪ 本轮动态派生」的并集，保证搜索、过滤、分发口径一致。
     """
     if not target_keywords:
         return True
     effective = expand_monitor_keywords(target_keywords)
+    if derivation_map:
+        lower_map = {str(k or "").strip().lower(): v for k, v in derivation_map.items()}
+        seen = {kw.strip().lower() for kw in effective if kw and kw.strip()}
+        for kw in target_keywords:
+            for term in lower_map.get(str(kw or "").strip().lower(), []) or []:
+                t = str(term or "").strip()
+                if t and t.lower() not in seen:
+                    seen.add(t.lower())
+                    effective.append(t)
     target_set = {kw.strip().lower() for kw in effective if kw and kw.strip()}
     if not target_set:
         return True
@@ -445,6 +462,7 @@ def build_content_dispatch_targets(
     all_keywords: str = "",
     classified_exclude_keywords: Any = "",
     db_comments_by_note_id: Optional[Dict[str, str]] = None,
+    derivation_map: Optional[Dict[str, List[str]]] = None,
 ) -> List[Dict[str, Any]]:
     """Build per-inbox content dispatch batches (Super Inbox never excluded; classified rules apply source_keyword + content exclusion)."""
     targets: List[Dict[str, Any]] = []
@@ -471,7 +489,7 @@ def build_content_dispatch_targets(
             global_excludes + split_exclude_keywords(rule.get("exclude_keywords", ""))
         )
         matched_notes = (
-            [n for n in notes if note_matches_keywords(n, rule_kws)]
+            [n for n in notes if note_matches_keywords(n, rule_kws, derivation_map=derivation_map)]
             if rule_kws
             else list(notes)
         )
@@ -3877,6 +3895,7 @@ class MonitorService:
             all_keywords=keywords,
             classified_exclude_keywords=classified_excl_raw,
             db_comments_by_note_id=db_comments_map,
+            derivation_map=self._active_derivation_map,
         )
 
         titles_summary = "；".join([n.get("title", "") for n in notes_to_push[:5]])

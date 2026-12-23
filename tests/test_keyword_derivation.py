@@ -235,3 +235,35 @@ async def test_generate_derivation_captures_reasoning(monkeypatch):
     assert captured["last_reset"] == ""  # 调用前先清空
     assert "宠物险" in reasoning_out["text"]
     assert "nemotron" in reasoning_out["model"]
+
+
+def test_note_matches_dynamic_ai_derived_keyword():
+    """A 派生出 B（本轮 AI 实时生成，非静态词表）时，配置发 A 的邮箱等价匹配 source_keyword=B。"""
+    # 选一个静态词表不会派生出的词，确保只有动态 map 才能让它匹配
+    dmap = {"宠物险": ["宠物医疗险报销攻略"]}
+    note_b = {"source_keyword": "宠物医疗险报销攻略"}
+    assert note_matches_keywords(note_b, ["宠物险"]) is False  # 静态词表不含该词
+    assert note_matches_keywords(note_b, ["宠物险"], derivation_map=dmap) is True
+    # 大小写/空白不敏感
+    assert note_matches_keywords({"source_keyword": "  宠物医疗险报销攻略 "}, ["宠物险"], derivation_map=dmap) is True
+    # 不放松到无关词
+    assert note_matches_keywords({"source_keyword": "太原二手房"}, ["宠物险"], derivation_map=dmap) is False
+
+
+def test_classified_inbox_receives_dynamic_derived_notes():
+    """分类收件箱配置发 A 关键词，必须收到本轮 AI 派生词 B 抓到的笔记。"""
+    from api.services.monitor_service import build_content_dispatch_targets
+
+    dmap = {"宠物险": ["宠物医疗险报销攻略"]}
+    notes = [
+        {"note_id": "n_b", "source_keyword": "宠物医疗险报销攻略", "title": "宠物看病怎么报销"},
+        {"note_id": "n_other", "source_keyword": "太原二手房", "title": " unrelated"},
+    ]
+    targets = build_content_dispatch_targets(
+        notes=notes,
+        super_receiver_emails="",
+        receiver_rules=[{"name": "宠物险组", "email": "pet@example.com", "keywords": "宠物险"}],
+        derivation_map=dmap,
+    )
+    assert len(targets) == 1
+    assert [n["note_id"] for n in targets[0]["notes"]] == ["n_b"]
