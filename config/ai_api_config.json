@@ -6,7 +6,7 @@
   "api_keys": [
     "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"
   ],
-  "model": "minimaxai/minimax-m3.1-flash",
+  "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
   "reasoning_effort": "none",
   "auto_local_fallback": true
 }

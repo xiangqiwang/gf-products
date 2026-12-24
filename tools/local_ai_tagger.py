@@ -453,6 +453,7 @@ POST_SYSTEM_PROMPT = """请结合【标题 + 正文】整体判断小红书博�
 2. "比较咨询"：拿两款及以上产品问"选哪个/哪个好/区别是什么"，正在认真选型（如"好医保和众安尊享选哪个""赔付型还是报销型"）。
 3. "经验推荐"：**仅限真实消费者本人**已买过/亲历后，以个人体验为主且**明确向他人推荐去购买某保险/经纪服务**（如"推荐大家可以买一个""建议给爸妈也配一份""这款产品真的实用"），且未声明"不是推荐"。→ 算真实线索。
    - 若帖子只是提醒条款坑/等待期/注意看合同，或自述**"只分享我的实际配置，不是产品推荐"**，或仅仅**感谢自己已绑定的个人经纪人**但没有找新购买/也没号召别人去买，**一律判"已购分享"，不得判"经验推荐"**！
+   - 若帖子是**"听同事/朋友讲亲身经历 + 点名具体保险产品"**，或纯粹**"我给家人/自己买了推荐这个很不错"**（缺乏正在寻找/比价/投保的买方诉求），或属于**已购后的理赔吐槽/报销流程/洗牙报销求助**，一律判"已购分享"（疑似软广则判"推广营销"），不得判"经验推荐"或"明确求购"！
    - 若正文带有销售转化动作、产品册结构或从业者理赔教学口吻（"做…理赔这么多年""我经手的孩子理赔""新手宝妈直接抄作业"+产品方案/"留言/私信帮你算"），必须判"推广营销"，不得判"经验推荐"或"已购分享"。
 4. "已购分享"：晒已买保单/配置、科普条款提醒、讲述自己理赔经历或感谢自己已有的经纪人、吐槽拒赔服务，**既不提问找人买，也没有号召他人购买**。→ 不是线索。
 5. "推广营销"：供方接单、明码标价、招兼职/招同行、推销产品、引流让用户发资料/加联系方式；先讲故事后推销也算此项。
@@ -4552,6 +4553,35 @@ async def tag_notes_batch_serially(
 
                     try:
                         res = await tagger.classify_single_note(client, note, db_path=db_path)
+                        used_model = str(res.get("ai_model") or tagger.model or "").lower()
+                        is_small_model = any(tok in used_model for tok in ("0.8b", "2b", "nano", "30b"))
+                        if is_small_model:
+                            large_candidates = [
+                                m for m in (tagger.fallback_models or [])
+                                if m and not any(tok in str(m).lower() for tok in ("0.8b", "2b", "nano", "30b", "550b"))
+                            ]
+                            for preferred in ("nvidia/nemotron-3.5-super-vl-120b-a12b", "qwen/qwen4-35b-a3b"):
+                                if preferred not in large_candidates:
+                                    large_candidates.append(preferred)
+                            for large_model in large_candidates[:1]:
+                                try:
+                                    retry_tagger = LocalAITagger(
+                                        model=large_model,
+                                        fallback_models=[],
+                                        api_key=tagger.api_key,
+                                        api_base_url=tagger.api_base_url,
+                                    )
+                                    res_large = await retry_tagger.classify_single_note(client, note, db_path=db_path)
+                                    res = res_large
+                                    await _emit(
+                                        f"🔁 [大模型复核] {nid} 小模型({used_model})已由大模型({large_model})重试覆盖",
+                                        "info",
+                                    )
+                                except Exception as retry_err:
+                                    await _emit(
+                                        f"⚠️ [大模型复核跳过] {nid} {large_model} 重试失败，保留小模型结果: {retry_err}",
+                                        "warning",
+                                    )
                         consecutive_failures = 0
                         note.update(res)
                         summary["checked_count"] += 1

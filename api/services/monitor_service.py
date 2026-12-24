@@ -3673,17 +3673,8 @@ class MonitorService:
                 utils.logger.error(f"[MonitorService] Failed to mark notes pushed: {e}")
 
     async def _resolve_batch_theme(self, notes: List[Dict[str, Any]], keyword: str) -> str:
-        """归纳整批线索的主题（邮件标题后缀）。同一批只调用一次模型。"""
-        import hashlib
-
-        # 缓存签名只基于批次内容，不含关键词：同一批线索无论被哪个关键词目标发信，
-        # 主题都保持一致（避免同批邮件标题不一致），且全局只调用一次模型。
-        note_ids = ",".join(sorted(str(n.get("note_id") or "") for n in notes if n.get("note_id")))
-        titles = "|".join(sorted(" ".join(str(n.get("title") or "").split())[:40] for n in notes[:8]))
-        signature = hashlib.sha1(f"{note_ids}|{titles}".encode("utf-8")).hexdigest()
-        cached = self._batch_theme_cache.get(signature)
-        if cached is not None:
-            return cached
+        """已按需求关闭邮件标题的全局打标总结，避免不同收件人共用同一个总结后缀。"""
+        return ""
 
         # 主题只能由「真实声音」归纳：被剔除的营销/普通笔记不得参与总结，
         # 否则会出现"个人养老金"被搜索词带偏成"财产险"这类串题。
