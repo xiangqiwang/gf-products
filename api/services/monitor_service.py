@@ -1574,23 +1574,14 @@ class MonitorService:
             ).strip()
             title = str(config_data.get("title") or "").strip() or f"小红书监控: {keywords}"
 
-            # 标记本监控关键词历史既有笔记为已推送，避免启动时旧数据误当增量发出（不干扰其他关键词记录）
+            # 保留上次未推送的存量笔记（is_pushed == 0），到发信点时只要符合时间范围与发信要求会一并发送
             self.monitor_start_ts = int(time.time() * 1000)
             target_keywords = self._effective_keywords(keywords)
             try:
                 from database.db_session import create_tables
                 await create_tables()
-                async with get_session() as session:
-                    if session:
-                        upd_stmt = update(XhsNote).where(
-                            (XhsNote.is_pushed == 0) | (XhsNote.is_pushed == None)
-                        )
-                        if target_keywords:
-                            upd_stmt = upd_stmt.where(XhsNote.source_keyword.in_(target_keywords))
-                        await session.execute(upd_stmt.values(is_pushed=1))
-                        await session.commit()
             except Exception as e:
-                utils.logger.warning(f"[MonitorService] Failed to mark existing notes as pushed: {e}")
+                utils.logger.warning(f"[MonitorService] Failed to ensure tables on start: {e}")
 
             self.last_crawl_started_ts = time.time()
             self.last_email_dispatch_ts = self.last_crawl_started_ts
@@ -3297,8 +3288,7 @@ class MonitorService:
                     if not session:
                         return
                     where_clauses = [
-                        XhsNote.is_pushed == 0,
-                        XhsNote.add_ts >= self.monitor_start_ts - 5000,
+                        (XhsNote.is_pushed == 0) | (XhsNote.is_pushed == None),
                     ]
                     if target_keywords:
                         where_clauses.append(XhsNote.source_keyword.in_(target_keywords))
@@ -4062,7 +4052,6 @@ class MonitorService:
                 if session:
                     where_clauses = [
                         (XhsNote.is_pushed == 0) | (XhsNote.is_pushed == None),
-                        XhsNote.add_ts >= self.monitor_start_ts - 5000,
                         # 只推送监控自己采的数据：采集中心（collection）/ 主题任务（topic）入库的帖子
                         # 不应被监控当成增量发出去；空值兼容历史数据。
                         (XhsNote.collect_source == "monitor")
