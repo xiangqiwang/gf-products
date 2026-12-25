@@ -2786,21 +2786,16 @@ document.addEventListener('DOMContentLoaded', () => {
     const monitorEnableAiTagCb = document.getElementById('monitor_enable_ai_tag');
     const monitorEnableInsuranceCheckCb = document.getElementById('monitor_enable_insurance_sales_check');
     const monitorOnlyRealVoiceCb = document.getElementById('monitor_only_send_real_user_voice');
-    const monitorAiModelSelect = document.getElementById('monitor_ai_model');
     const monitorAiApiKeyInput = document.getElementById('monitor_ai_api_key');
-    const monitorCustomAiModelInput = document.getElementById('monitor_custom_ai_model');
-    const btnRefreshAiModels = document.getElementById('btn-refresh-ai-models');
-    const btnToggleFallback = document.getElementById('btn-toggle-fallback-models');
-    const fallbackBox = document.getElementById('monitor_fallback_models_box');
-    const fallbackList = document.getElementById('monitor_fallback_models_list');
-    const fallbackCountEl = document.getElementById('fallback-count');
-    const fallbackToggleLabel = document.getElementById('fallback-toggle-label');
     const monitorLoadWarningEl = document.getElementById('monitor-load-warning');
-    // 已勾选的备用模型（按勾选顺序），用于失败自动切换
-    let selectedFallbackModels = [];
-    // 用户手动取消勾选的模型：刷新列表时保持取消，不被「默认全选」重新加回
-    const userDeselectedFallbacks = new Set();
-    let allAiModels = [];
+    const aiProbeModal = document.getElementById('modal-ai-model-probe');
+    const aiProbeStatus = document.getElementById('ai-model-probe-status');
+    const aiProbeList = document.getElementById('ai-model-probe-list');
+    const aiProbeOkBtn = document.getElementById('ai-model-probe-ok');
+    const aiProbeCancelBtn = document.getElementById('ai-model-probe-cancel');
+    const aiProbeCloseBtn = document.getElementById('ai-model-probe-close');
+    // 启动任务时实测通过的打标模型（由弹窗勾选，默认全选）
+    let selectedProbedAiModels = [];
 
     function formatMinutesReadable(mins) {
         const m = Math.max(1, parseInt(mins, 10) || 1);
@@ -3022,219 +3017,87 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     function getSelectedAiModel() {
-        const selectedVal = monitorAiModelSelect ? monitorAiModelSelect.value : '';
-        if (!selectedVal) return '';  // 列表未加载/加载失败，不返回硬编码的未安装模型
-        if (selectedVal === 'custom') {
-            return ((monitorCustomAiModelInput || {}).value || '').trim();
-        }
-        return selectedVal.trim();
+        return selectedProbedAiModels[0] || '';
     }
 
-    // 完整候选列表：首选模型 + 勾选的备用模型（去重，首选始终第一）
     function getSelectedAiModels() {
-        const primary = getSelectedAiModel();
-        const out = primary ? [primary] : [];
-        selectedFallbackModels.forEach((m) => {
-            if (m && m !== primary && !out.includes(m)) out.push(m);
+        return selectedProbedAiModels.slice();
+    }
+
+    // 点击启动任务时实测候选模型：只保留「实际完成一条打标并输出合规 JSON」的模型
+    async function probeAiModelsForStart() {
+        const resp = await fetch('/api/monitor/probe_ai_models', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ api_key: getNvidiaNimApiKey() }),
         });
-        return out;
+        if (!resp.ok) throw new Error(`实测请求失败: ${resp.status}`);
+        return await resp.json();
     }
 
-    function updateFallbackCount() {
-        if (fallbackCountEl) fallbackCountEl.textContent = `(${selectedFallbackModels.length})`;
-    }
+    function openAiModelProbeModal() {
+        return new Promise((resolve) => {
+            if (!aiProbeModal) {
+                resolve({ confirmed: true, models: [] });
+                return;
+            }
+            let settled = false;
+            const finish = (confirmed) => {
+                if (settled) return;
+                settled = true;
+                aiProbeModal.style.display = 'none';
+                resolve({ confirmed, models: confirmed ? selectedProbedAiModels.slice() : [] });
+            };
+            aiProbeStatus.textContent = '正在实测本次可用的打标模型（要求实际打标成功并输出合规 JSON），请稍候…';
+            aiProbeList.innerHTML = '';
+            aiProbeOkBtn.disabled = true;
+            aiProbeCancelBtn.disabled = false;
+            aiProbeModal.style.display = 'block';
+            aiProbeCancelBtn.onclick = () => finish(false);
+            aiProbeCloseBtn.onclick = () => finish(false);
+            aiProbeOkBtn.onclick = () => finish(true);
 
-    function renderFallbackCheckboxes() {
-        if (!fallbackList) return;
-        fallbackList.innerHTML = '';
-        const primary = getSelectedAiModel();
-        const candidates = allAiModels.filter((m) => m.name !== primary && m.name !== 'custom');
-        updateFallbackCount();
-        if (!candidates.length) {
-            fallbackList.innerHTML = '<span class="fallback-models-status">暂无其他可用模型</span>';
-            return;
-        }
-        candidates.forEach((m) => {
-            const label = document.createElement('label');
-            label.className = 'fallback-model-option';
-            const cb = document.createElement('input');
-            cb.type = 'checkbox';
-            cb.checked = selectedFallbackModels.includes(m.name);
-            cb.dataset.modelName = m.name;
-            const txt = document.createElement('span');
-            txt.textContent = m.label || m.name;
-            cb.addEventListener('change', () => {
-                if (cb.checked) {
-                    userDeselectedFallbacks.delete(m.name);
-                    if (!selectedFallbackModels.includes(m.name)) selectedFallbackModels.push(m.name);
-                } else {
-                    userDeselectedFallbacks.add(m.name);
-                    selectedFallbackModels = selectedFallbackModels.filter((x) => x !== m.name);
+            probeAiModelsForStart().then((data) => {
+                const models = data.models || [];
+                selectedProbedAiModels = models.map((m) => m.name);
+                aiProbeOkBtn.disabled = false;
+                if (!models.length) {
+                    aiProbeStatus.innerHTML = '⚠️ 本次未实测到可用打标模型，确认后将仅按规则标签启动（不做 AI 打标）。';
+                    aiProbeList.innerHTML = '';
+                    aiProbeOkBtn.textContent = '确认并启动（仅规则）';
+                    return;
                 }
-                updateFallbackCount();
-            });
-            label.appendChild(cb);
-            label.appendChild(txt);
-            fallbackList.appendChild(label);
-        });
-        updateFallbackCount();
-    }
-
-    // 默认全选：把当前候选（除首选）全部设为备选，尊重用户手动取消过的项
-    function selectAllFallbackCandidates() {
-        const primary = getSelectedAiModel();
-        const candidates = allAiModels
-            .map((m) => m.name)
-            .filter((n) => n && n !== 'custom' && n !== primary && !userDeselectedFallbacks.has(n));
-        selectedFallbackModels = candidates.slice();
-        renderFallbackCheckboxes();
-    }
-
-    // 设置备用模型（用于加载已保存配置回显）
-    function setFallbackModels(names) {
-        selectedFallbackModels = (names || []).filter((n) => n && n !== getSelectedAiModel());
-        renderFallbackCheckboxes();
-    }
-
-    if (monitorAiModelSelect && monitorCustomAiModelInput) {
-        monitorAiModelSelect.addEventListener('change', () => {
-            monitorCustomAiModelInput.style.display = monitorAiModelSelect.value === 'custom' ? 'inline-block' : 'none';
-        });
-    }
-
-    async function loadAvailableAiModels(showStatus = false) {
-        if (!monitorAiModelSelect) return;
-        // showStatus=true 表示用户主动点"刷新列表"，保留其当前选择；
-        // 首次自动加载则用后端 default_model（跟随 .env 配置）。
-        const prevValue = showStatus ? (monitorAiModelSelect.value || '') : '';
-        if (btnRefreshAiModels && showStatus) {
-            btnRefreshAiModels.disabled = true;
-            btnRefreshAiModels.textContent = '⏳ 检测中...';
-        }
-        try {
-            const resp = await fetch('/api/monitor/ai_models', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ api_key: getNvidiaNimApiKey() }),
-            });
-            if (!resp.ok) throw new Error(`模型列表请求失败: ${resp.status}`);
-            const data = await resp.json();
-            const models = data.models || [];
-            allAiModels = models.slice();
-            if (models.length > 0) {
-                monitorAiModelSelect.innerHTML = '';
-                // 按 group 分组，组顺序跟随后端返回（主后端组排前面）
-                const groupLabels = {
-                    remote: '☁️ NVIDIA NIM 云端模型 (关闭思考)',
-                    local:  '🖥️ 本地 Ollama 模型 (think=false)',
-                };
-                const seenGroups = [];
+                const unavailable = data.unavailable || {};
+                aiProbeStatus.innerHTML = `✅ 实测打标成功 <strong>${models.length}</strong> 个模型，已默认全选；勾选顺序即失败切换顺序。`
+                    + (Object.keys(unavailable).length ? `<br><span style="color:#64748b;font-size:0.78rem;">不可用：${escapeHtml(Object.keys(unavailable).join('、'))}</span>` : '');
+                aiProbeList.innerHTML = '';
                 models.forEach((m) => {
-                    const g = m.group || 'local';
-                    if (!seenGroups.includes(g)) seenGroups.push(g);
-                });
-                seenGroups.forEach((g) => {
-                    const inGroup = models.filter((m) => (m.group || 'local') === g);
-                    if (!inGroup.length) return;
-                    const og = document.createElement('optgroup');
-                    og.label = groupLabels[g] || g;
-                    inGroup.forEach((m) => {
-                        const opt = document.createElement('option');
-                        opt.value = m.name;
-                        let suffix = '';
-                        if (g === 'local') {
-                            suffix = data.ollama_reachable
-                                ? (m.installed ? ' · 已安装' : ' · 需先 pull')
-                                : ' · Ollama 未运行';
-                        }
-                        opt.textContent = `${m.label || m.name}${suffix}`;
-                        og.appendChild(opt);
+                    const label = document.createElement('label');
+                    label.style.cssText = 'display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid #bae6fd;border-radius:6px;background:#f0f9ff;cursor:pointer;font-size:0.86rem;';
+                    const cb = document.createElement('input');
+                    cb.type = 'checkbox';
+                    cb.checked = true;
+                    cb.dataset.modelName = m.name;
+                    const text = document.createElement('span');
+                    text.textContent = `${m.label || m.name}  (${m.name})`;
+                    cb.addEventListener('change', () => {
+                        selectedProbedAiModels = Array.from(aiProbeList.querySelectorAll('input[type="checkbox"]:checked'))
+                            .map((el) => el.dataset.modelName);
+                        aiProbeOkBtn.textContent = selectedProbedAiModels.length ? `确认并启动 (${selectedProbedAiModels.length})` : '确认并启动（仅规则）';
                     });
-                    monitorAiModelSelect.appendChild(og);
+                    label.appendChild(cb);
+                    label.appendChild(text);
+                    aiProbeList.appendChild(label);
                 });
-                // 兜底：没有 group 字段的模型直接平铺
-                models.filter((m) => !m.group).forEach((m) => {
-                    const opt = document.createElement('option');
-                    opt.value = m.name;
-                    opt.textContent = m.label || m.name;
-                    monitorAiModelSelect.appendChild(opt);
-                });
-                const customOpt = document.createElement('option');
-                customOpt.value = 'custom';
-                customOpt.textContent = '✏️ 自定义模型名...';
-                monitorAiModelSelect.appendChild(customOpt);
-
-                const hasPrev = Array.from(monitorAiModelSelect.options).some(o => o.value === prevValue);
-                const hasDefault = data.default_model && Array.from(monitorAiModelSelect.options).some(o => o.value === data.default_model);
-                // 无历史配置时优先选实测最稳的推荐模型（550B），其次 default_model
-                const recommended = (models.find(m => m.recommended) || {}).name;
-                const fallbackModel = hasDefault ? data.default_model
-                    : (recommended || 'qwen3.5:2b-q4_K_M');
-                monitorAiModelSelect.value = hasPrev ? prevValue : fallbackModel;
-                if (monitorCustomAiModelInput) {
-                    monitorCustomAiModelInput.style.display = monitorAiModelSelect.value === 'custom' ? 'inline-block' : 'none';
-                }
-                // 默认选中所有备选模型：除首选外的全部候选都作为失败自动切换的兜底。
-                // 用户可在列表里手动取消勾选；手动刷新列表(showStatus=true)时保留现有选择。
-                const primaryNow = getSelectedAiModel();
-                const allFallbackNames = models
-                    .map((m) => m.name)
-                    .filter((n) => n && n !== 'custom' && n !== primaryNow);
-                if (showStatus) {
-                    // 刷新列表：补进新出现的模型，但尊重用户手动取消过的勾选
-                    allFallbackNames.forEach((n) => {
-                        if (!userDeselectedFallbacks.has(n) && !selectedFallbackModels.includes(n)) {
-                            selectedFallbackModels.push(n);
-                        }
-                    });
-                } else {
-                    selectedFallbackModels = allFallbackNames.filter((n) => !userDeselectedFallbacks.has(n));
-                }
-                renderFallbackCheckboxes();
-                updateMonitorLoadWarning();
-            } else {
-                monitorAiModelSelect.innerHTML = '<option value="">暂无可用模型，请点刷新</option>';
-                renderFallbackCheckboxes();
-            }
-        } catch (err) {
-            if (fallbackList && !allAiModels.length) {
-                fallbackList.innerHTML = '<span class="fallback-models-status">备选模型加载失败，请点刷新列表重试</span>';
-            }
-            console.warn('Load available AI models failed:', err);
-            if (monitorAiModelSelect && monitorAiModelSelect.options.length === 1) {
-                monitorAiModelSelect.options[0].textContent = '❌ 模型列表加载失败，请点刷新';
-            }
-        } finally {
-            if (btnRefreshAiModels) {
-                btnRefreshAiModels.disabled = false;
-                btnRefreshAiModels.textContent = '🔄 刷新列表';
-            }
-        }
-    }
-
-    if (btnRefreshAiModels) {
-        btnRefreshAiModels.addEventListener('click', () => loadAvailableAiModels(true));
-    }
-    if (btnToggleFallback && fallbackBox) {
-        btnToggleFallback.addEventListener('click', () => {
-            const show = fallbackBox.style.display === 'none';
-            fallbackBox.style.display = show ? 'block' : 'none';
-            btnToggleFallback.setAttribute('aria-expanded', String(show));
-            if (fallbackToggleLabel) fallbackToggleLabel.textContent = show ? '收起备选模型' : '展开备选模型';
-            if (show) renderFallbackCheckboxes();
+                aiProbeOkBtn.textContent = `确认并启动 (${selectedProbedAiModels.length})`;
+            }).catch((err) => {
+                aiProbeStatus.innerHTML = `❌ 模型实测失败：${escapeHtml(String(err.message || err))}。可确认后仅按规则标签启动，或取消重试。`;
+                selectedProbedAiModels = [];
+                aiProbeOkBtn.disabled = false;
+                aiProbeOkBtn.textContent = '确认并启动（仅规则）';
+            });
         });
     }
-    if (monitorAiModelSelect) {
-        monitorAiModelSelect.addEventListener('change', () => {
-            monitorCustomAiModelInput.style.display = monitorAiModelSelect.value === 'custom' ? 'inline-block' : 'none';
-            // 换首选后，其余候选默认全选为备选（尊重手动取消项）
-            selectAllFallbackCandidates();
-        });
-    }
-    if (monitorCustomAiModelInput) {
-        monitorCustomAiModelInput.addEventListener('input', () => renderFallbackCheckboxes());
-    }
-    loadAvailableAiModels(false);
 
     function updateMonitorLoadWarning() {
         if (!monitorLoadWarningEl) return;
@@ -3245,13 +3108,6 @@ document.addEventListener('DOMContentLoaded', () => {
         const insuranceCheckOn = Boolean(monitorEnableInsuranceCheckCb && monitorEnableInsuranceCheckCb.checked);
         const onlyRealVoiceOn = Boolean(monitorOnlyRealVoiceCb && monitorOnlyRealVoiceCb.checked);
         const aiModelName = getSelectedAiModel();
-        // 云端模型（含 / 命名空间）不占本地内存；本地模型按 tag 估算
-        const isCloudModel = aiModelName.includes('/');
-        const memTip = isCloudModel
-            ? '云端模型，不占用本地内存'
-            : (/0\.[68]b|1b/i.test(aiModelName)
-                ? '超低内存模式（约 1GB 左右）'
-                : (/2b|1\.7b|1\.5b/i.test(aiModelName) ? '约 1.5~1.9GB 内存' : '会占用较高本地内存'));
         const warnings = [];
         if (depth > 40) {
             warnings.push(`单轮深度设为 <strong>${depth}</strong>：将严格按您设定的 <strong>${depth} 篇</strong> 上限执行（已自动启用已入库去重、宽幅随机真人停顿防风控；如频触发滑块可适当调小深度）。`);
@@ -3263,7 +3119,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const activeModes = [];
             if (aiTagOn) activeModes.push('帖子真实用户打标');
             if (insuranceCheckOn) activeModes.push('作者保险销售画像');
-            warnings.push(`🤖 已开启本地模型能力（${activeModes.join(' + ')}｜模型: <code>${escapeHtml(aiModelName)}</code>，强制关闭思考 <code>think=false</code>）：线性串行执行，${memTip}，日志会实时输出可用内存与 Swap 交换情况。`);
+            warnings.push(`🤖 已开启模型打标（${activeModes.join(' + ')}）：点击启动任务时会先用当前 Key 实测候选模型，弹窗选择本次打标成功的模型并默认全选，线性串行执行。`);
         }
         if (insuranceCheckOn) {
             warnings.push('🕵️ 作者保险销售打标已启用「作者缓存 + 显性直判 + 非硬广才抓主页约20条列表」防风控机制。');
@@ -3290,7 +3146,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    [monitorMaxNotesInput, monitorEnableCommentsCb, monitorEnableSubCommentsCb, monitorEnableAiTagCb, monitorEnableInsuranceCheckCb, monitorOnlyRealVoiceCb, monitorAiModelSelect, monitorCustomAiModelInput].forEach((el) => {
+    [monitorMaxNotesInput, monitorEnableCommentsCb, monitorEnableSubCommentsCb, monitorEnableAiTagCb, monitorEnableInsuranceCheckCb, monitorOnlyRealVoiceCb].forEach((el) => {
         if (el) el.addEventListener('change', updateMonitorLoadWarning);
         if (el && el.tagName === 'INPUT' && (el.type === 'number' || el.type === 'text')) el.addEventListener('input', updateMonitorLoadWarning);
     });
@@ -3334,12 +3190,6 @@ document.addEventListener('DOMContentLoaded', () => {
             const enableAiTag = Boolean(monitorEnableAiTagCb && monitorEnableAiTagCb.checked);
             const enableInsuranceSalesCheck = Boolean(monitorEnableInsuranceCheckCb && monitorEnableInsuranceCheckCb.checked);
             const onlySendRealUserVoice = monitorOnlyRealVoiceCb ? Boolean(monitorOnlyRealVoiceCb.checked) : true;
-            const aiModel = getSelectedAiModel();
-            if ((enableAiTag || enableInsuranceSalesCheck) && !aiModel) {
-                alert('模型列表尚未加载成功，请点击「🔄 刷新列表」后再启动（或关闭 AI 打标开关）。');
-                return;
-            }
-
             const sender = document.getElementById('monitor_sender_email').value.trim();
             const auth = document.getElementById('monitor_auth_code').value.trim();
             const senderPool = ((document.getElementById('monitor_sender_pool') || {}).value || '').trim();
@@ -3359,6 +3209,21 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!receiver && receiverRules.length === 0) {
                 alert('请至少填写超级收件箱或一个分类收件箱地址！');
                 return;
+            }
+
+            // 勾选大模型打标时：先实测本次可用模型并弹窗勾选，确认后才启动
+            if (enableAiTag || enableInsuranceSalesCheck) {
+                btnStartMonitor.disabled = true;
+                btnStartMonitor.textContent = '⏳ 正在实测可用打标模型...';
+                const probeChoice = await openAiModelProbeModal();
+                if (!probeChoice.confirmed) {
+                    btnStartMonitor.disabled = false;
+                    btnStartMonitor.textContent = '▶ 启动监控';
+                    return;
+                }
+                selectedProbedAiModels = probeChoice.models;
+            } else {
+                selectedProbedAiModels = [];
             }
 
             btnStartMonitor.disabled = true;
@@ -3399,7 +3264,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         enable_ai_tag: enableAiTag,
                         enable_insurance_sales_check: enableInsuranceSalesCheck,
                         only_send_real_user_voice: onlySendRealUserVoice,
-                        ai_model: aiModel,
+                        ai_model: getSelectedAiModel(),
                         ai_models: getSelectedAiModels(),
                         ai_api_key: getNvidiaNimApiKey(),
                         sender_email: sender,

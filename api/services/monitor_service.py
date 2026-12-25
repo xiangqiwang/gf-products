@@ -62,6 +62,7 @@ from tools.local_ai_tagger import (
     NVIDIA_NIM_BASE_URL,
     infer_batch_theme,
     is_real_user_voice_note,
+    probe_available_remote_models,
     resolve_ai_provider,
     score_deal_opportunity,
     sort_notes_by_real_user_voice,
@@ -1572,6 +1573,31 @@ class MonitorService:
             ai_api_key = str(
                 config_data.get("ai_api_key") or DEFAULT_AI_API_KEYS_TEXT or DEFAULT_AI_API_KEY
             ).strip()
+            if parsed_ai_models:
+                # 前端启动弹窗已基于本轮实测结果勾选，直接采用（保持用户勾选顺序）
+                ai_models = parsed_ai_models
+                ai_model = ai_models[0]
+            else:
+                # 非弹窗来源（API 直调/恢复任务）：启动后自动实测选可用模型，免得依赖静态列表。
+                try:
+                    probe_result = await probe_available_remote_models(
+                        api_key=ai_api_key,
+                        log_fn=crawler_manager.add_system_log,
+                    )
+                    usable_remote = probe_result.get("available") or []
+                    if usable_remote:
+                        ai_models = usable_remote
+                        ai_model = ai_models[0]
+                    else:
+                        await crawler_manager.add_system_log(
+                            "⚠️ [AI模型自动探测] 无可用远程模型，沿用配置候选并依赖规则标签兜底",
+                            "warning",
+                        )
+                except Exception as probe_err:
+                    await crawler_manager.add_system_log(
+                        f"⚠️ [AI模型自动探测] 探测异常，沿用配置候选: {probe_err}",
+                        "warning",
+                    )
             title = str(config_data.get("title") or "").strip() or f"小红书监控: {keywords}"
 
             # 保留上次未推送的存量笔记（is_pushed == 0），到发信点时只要符合时间范围与发信要求会一并发送
@@ -3614,6 +3640,13 @@ class MonitorService:
             return sort_notes_by_real_user_voice(notes)
 
         ai_models = _resolve_ai_model_candidates(self.current_config)
+        if not ai_models:
+            # 未配置模型时不静默跌到本地小模型，优先复用启动探测结果
+            probe_result = await probe_available_remote_models(
+                api_key=self.current_ai_api_key,
+                log_fn=crawler_manager.add_system_log,
+            )
+            ai_models = probe_result.get("available") or []
         ai_model = ai_models[0] if ai_models else DEFAULT_AI_MODEL
         ai_keep_alive = (self.current_config.get("ai_keep_alive") or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE
         raw_db = sqlite_db_config.get("db_path")
@@ -3691,6 +3724,13 @@ class MonitorService:
             return ""
 
         ai_models = _resolve_ai_model_candidates(self.current_config)
+        if not ai_models:
+            # 未配置模型时不静默跌到本地小模型，优先复用启动探测结果
+            probe_result = await probe_available_remote_models(
+                api_key=self.current_ai_api_key,
+                log_fn=crawler_manager.add_system_log,
+            )
+            ai_models = probe_result.get("available") or []
         ai_model = ai_models[0] if ai_models else DEFAULT_AI_MODEL
         ai_keep_alive = (self.current_config.get("ai_keep_alive") or DEFAULT_KEEP_ALIVE).strip() or DEFAULT_KEEP_ALIVE
         theme = ""

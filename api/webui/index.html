@@ -949,44 +949,17 @@
                                         <span>🎯 只发含有真实用户声音的帖子（过滤无真实声音的普通/营销帖）</span>
                                     </label>
                                 </div>
-                                <div style="display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                                    <label for="monitor_ai_model" style="font-size: 0.84rem; font-weight: 600; color: #0369a1; margin: 0;">共用打标模型 (云端 / 本地):</label>
-                                    <select id="monitor_ai_model" name="ai_model"
-                                            style="width: auto; min-width: 245px; padding: 5px 10px; border-radius: 6px; border: 1px solid #7dd3fc; font-size: 0.85rem; background: #ffffff;">
-                                        <option value="">⏳ 正在加载可用模型...</option>
-                                    </select>
-                                    <input type="text" id="monitor_custom_ai_model" name="custom_ai_model"
-                                           placeholder="输入模型 tag (如 qwen3:1.7b)"
-                                           autocorrect="off" autocapitalize="none" spellcheck="false"
-                                           style="display: none; width: 195px; padding: 5px 10px; border-radius: 6px; border: 1px solid #7dd3fc; font-size: 0.85rem; background: #ffffff; font-family: monospace;">
-                                    <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-refresh-ai-models"
-                                            style="font-size: 0.78rem; padding: 4px 8px; color: #0369a1; border-color: #7dd3fc;">
-                                        🔄 刷新列表
-                                    </button>
-                                    <button type="button" class="btn btn-secondary-outline btn-sm" id="btn-toggle-fallback-models"
-                                            aria-expanded="true" aria-controls="monitor_fallback_models_box"
-                                            style="font-size: 0.78rem; padding: 4px 8px; color: #0f766e; border-color: #99f6e4;">
-                                        <span id="fallback-toggle-label">收起备选模型</span> <span id="fallback-count" style="color:#64748b;">(0)</span>
-                                    </button>
-                                </div>
                                 <div style="display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; margin-top: 2px;">
                                     <label for="monitor_ai_api_key" style="font-size: 0.84rem; font-weight: 600; color: #0369a1; margin: 4px 0 0;">🔑 NVIDIA NIM API Keys（多 key 轮询）:</label>
                                     <textarea id="monitor_ai_api_key" name="ai_api_key" rows="3"
                                               placeholder="每行一个 NVIDIA NIM API Key（也支持逗号分隔），请求间自动轮询"
                                               autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"
                                               style="flex: 1; min-width: 260px; max-width: 560px; padding: 5px 10px; border-radius: 6px; border: 1px solid #7dd3fc; font-size: 0.82rem; background: #ffffff; font-family: monospace; resize: vertical;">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</textarea>
-                                    <span style="font-size: 0.78rem; color: #64748b; margin-top: 4px;">仅用于 NVIDIA NIM 云端模型；多个 key 自动轮询，401/429 自动切换；本地 Ollama 不使用</span>
-                                </div>
-                                <!-- 备用模型多选：勾选顺序即失败切换顺序 -->
-                                <div id="monitor_fallback_models_box" class="fallback-models-panel">
-                                    <div style="font-size: 0.8rem; color: #0f766e; margin-bottom: 6px;">
-                                        勾选备用模型：首选模型调用失败时，按顺序自动切换（不选则仅用首选模型）
-                                    </div>
-                                    <div id="monitor_fallback_models_list" class="fallback-models-list" aria-live="polite"><span class="fallback-models-status">正在加载备选模型…</span></div>
+                                    <span style="font-size: 0.78rem; color: #64748b; margin-top: 4px;">仅用于 NVIDIA NIM 云端模型；多个 key 自动轮询，401/429 自动切换；点击启动时会自动实测可用模型并弹窗勾选</span>
                                 </div>
                             </div>
                             <div id="monitor-ai-tag-help" style="font-size: 0.82rem; color: #0369a1; margin-top: 10px; line-height: 1.55;">
-                                <strong>两个开关共用所选模型</strong>（可选 NVIDIA NIM 云端模型或本地 Ollama 模型；云端用 <code>reasoning_effort=none</code> / <code>enable_thinking=false</code>、本地用 <code>think=false</code> 关闭思考，线性串行）：<br>
+                                <strong>模型无需手动选择</strong>：点击启动任务时，若开启了大模型打标，系统会先用当前 Key 实测一次候选模型（要求实际完成一条打标并输出合规 JSON），弹窗列出本次可用模型并默认全选，确认后启动。<br>
                                 • <strong>帖子真实用户打标</strong>：逐条校验主帖与评论区是否含真用户需求，将含真实声音置顶后再发邮件并落库。<br>
                                 • <strong>作者保险销售打标</strong>：先查历史作者库缓存与显性昵称规则（0 请求）；对未核查且<strong>非硬广</strong>的新帖，在爬虫内通过列表接口获取作者简介与最近约 20 篇标题交给本地模型一次判定。命中保险销售后仅把<strong>主帖发帖人</strong>视作商业引流，若同时开启上方“帖子真实用户打标”，仍会继续独立识别评论区里是否有真实买家咨询并计入 UGC 声音。<br>
                                 • <strong>只发真实声音开关</strong>：默认开启；开启后本批中未含真实用户声音的普通/营销帖仅入库保存、不发送邮件，若整批都无真实声音则本轮静默跳过发信。
@@ -1263,6 +1236,23 @@
         </div>
     </div>
 
+    <div id="modal-ai-model-probe" class="modal" role="dialog" aria-modal="true" aria-labelledby="ai-model-probe-title">
+        <div class="modal-content" style="max-width: 560px;">
+            <div class="modal-header">
+                <h3 id="ai-model-probe-title">🤖 选择本次打标模型</h3>
+                <span class="close-modal" id="ai-model-probe-close" role="button" aria-label="关闭">&times;</span>
+            </div>
+            <div class="modal-body">
+                <div id="ai-model-probe-status" style="font-size: 0.86rem; color: #0369a1; margin-bottom: 10px;">正在实测本次可用的打标模型，请稍候…</div>
+                <div id="ai-model-probe-list" aria-live="polite" style="max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;"></div>
+                <div class="ui-confirm-actions" style="margin-top: 16px;">
+                    <button type="button" class="btn btn-secondary-outline" id="ai-model-probe-cancel">取消</button>
+                    <button type="button" class="btn btn-primary" id="ai-model-probe-ok" disabled>确认并启动</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <div id="modal-ui-confirm" class="modal ui-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="ui-confirm-title">
         <div class="modal-content ui-confirm-content">
             <div class="modal-header">
@@ -1280,7 +1270,7 @@
     </div>
     <div id="ui-toast-container" class="ui-toast-container" aria-live="polite"></div>
 
-    <script src="/static/app.js?v=20261222_v1"></script>
+    <script src="/static/app.js?v=20261225_v2"></script>
     <script>
         // Use a robust observer to force and LOCK the one-year range
         (function() {

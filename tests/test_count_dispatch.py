@@ -87,20 +87,19 @@ def test_monitor_compact_layout_and_fallback_models_visible_by_default():
                    for p in parser.parents["monitor-email-mode-selector"])
     assert "display: none" not in parser.attrs_by_id["monitor-email-count-panel"].get("style", "")
     assert "display: none" in parser.attrs_by_id["monitor-email-interval-panel"].get("style", "")
-    assert "display: none" not in parser.attrs_by_id["monitor_fallback_models_box"].get("style", "")
-    toggle = parser.attrs_by_id["btn-toggle-fallback-models"]
-    assert toggle["aria-expanded"] == "true"
-    assert toggle["aria-controls"] == "monitor_fallback_models_box"
-    assert "收起备选模型" in html
+    # 静态远程模型列表已移除，改为启动时实测并弹窗勾选
+    assert "monitor_fallback_models_box" not in parser.attrs_by_id
+    assert "monitor_ai_model" not in parser.attrs_by_id
+    assert "modal-ai-model-probe" in parser.attrs_by_id
     assert "调用 1 次 Ollama 判真" not in html
 
     css = client.get("/static/style.css").text
     assert ".monitor-primary-grid" in css
     assert ".dispatch-controls" in css
-    assert ".fallback-models-panel" in css
     js = client.get("/static/app.js").text
-    assert "btnToggleFallback.setAttribute('aria-expanded', String(show))" in js
-    assert "fallback-model-option" in js
+    assert "probeAiModelsForStart" in js
+    assert "openAiModelProbeModal" in js
+    assert "fallback-model-option" not in js
 
 
 def test_monitor_email_and_excel_show_deal_opportunity_max():
@@ -557,3 +556,28 @@ def test_mark_notes_pushed_registers_author_title_key():
         if key:
             svc._seen_author_title_keys.add(key)
     assert author_title_dedup_key("u1", "求推荐宠物保险") in svc._seen_author_title_keys
+
+
+def test_probe_ai_models_endpoint_returns_only_tagged_success():
+    """启动弹窗接口只返回实测打标成功的模型，并强制重新探测（不用缓存）。"""
+    from unittest.mock import AsyncMock, patch
+
+    with patch(
+        "api.routers.monitor_router.probe_available_remote_models",
+        new_callable=AsyncMock,
+    ) as mock_probe:
+        mock_probe.return_value = {
+            "available": ["nvidia/nemotron-3.5-super-vl-120b-a12b"],
+            "unavailable": {"nvidia/nemotron-3-ultra-550b-a55b": "RuntimeError: 404"},
+        }
+        resp = client.post("/api/monitor/probe_ai_models", json={"api_key": "test-key-not-echoed"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert mock_probe.await_args.kwargs["force"] is True
+        assert mock_probe.await_args.kwargs["timeout_seconds"] == 10.0
+        assert data["available"] == ["nvidia/nemotron-3.5-super-vl-120b-a12b"]
+        assert len(data["models"]) == 1
+        assert data["models"][0]["name"] == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+        assert "nemotron-3.5-super-vl" in data["models"][0]["label"]
+        assert "nvidia/nemotron-3-ultra-550b-a55b" in data["unavailable"]
+        assert "test-key-not-echoed" not in resp.text

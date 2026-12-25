@@ -15,7 +15,9 @@ from tools.local_ai_tagger import (
     DEFAULT_AI_API_KEY,
     DEFAULT_AI_API_KEYS_TEXT,
     DEFAULT_AI_MODEL,
+    REMOTE_AI_MODELS,
     list_available_ai_models,
+    probe_available_remote_models,
 )
 from tools.keyword_derivation import build_derivation_map as _build_derivation_map
 
@@ -266,6 +268,22 @@ async def get_supported_ai_models_with_key(request: Optional[AiModelsRequest] = 
     """前端使用 POST 携带 UI 输入的 NIM Key 刷新模型列表，避免 key 出现在 URL。"""
     key = ((request.api_key if request else "") or "").strip() or None
     return await list_available_ai_models(api_key=key)
+
+
+@router.post("/probe_ai_models")
+async def probe_ai_models_for_start(request: Optional[AiModelsRequest] = None):
+    """点击启动任务时实测本轮可成功打标的远程模型，供弹窗勾选（强制重新探测，不用缓存）。"""
+    key = ((request.api_key if request else "") or "").strip() or None
+    result = await probe_available_remote_models(api_key=key, force=True, timeout_seconds=10.0)
+    label_map = {m["name"]: m["label"] for m in REMOTE_AI_MODELS}
+    return {
+        "available": result.get("available") or [],
+        "models": [
+            {"name": name, "label": label_map.get(name, name)}
+            for name in (result.get("available") or [])
+        ],
+        "unavailable": result.get("unavailable") or {},
+    }
 
 
 @router.post("/check_env")

@@ -225,11 +225,11 @@ def _model_health_sort_tuple(cand: Dict[str, Any], idx: int, now: float) -> Tupl
 # 已移除 EOL 模型：moonshotai/kimi-k2.6（2026-11-15 下线）、z-ai/glm-5.3（2026-10-28 下线），
 # 两者调用均返回 410 Gone，留在列表里只会被误选后必定失败。
 # 已验证可用；kimi-k3.1-pro 高峰期限流，故不设为默认。
-# 默认首选顺序按 2026-12-17 实测稳定性排序：550B 成功率 98.6%、接管 68.3% 调用，
-# 放首位可减少每 180s 撞一次 minimax 的 429/超时试探；nano 次之，minimax 降为第三。
+# 默认首选顺序按 2026-12-17 实测稳定性排序：550B 放首位可减少每 180s 撞一次 minimax 的 429/超时试探。
+# 2026-12-25 移除 nano-omni-30b：思考 token 吃满 2048 后 finish_reason=length、content_len=0，
+# 吐不出可解析 JSON，留在候选池只会被误选后必定失败。
 REMOTE_AI_MODELS: List[Dict[str, Any]] = [
     {"name": "nvidia/nemotron-3-ultra-550b-a55b", "label": "nemotron-3-ultra-550b (1M · 可关思考 · 高精度 · 推荐)", "mem_hint": "云端"},
-    {"name": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "label": "nemotron-3-nano-omni-30b (轻量 · 可关思考)", "mem_hint": "云端"},
     {"name": "minimaxai/minimax-m3.1-flash", "label": "minimax-m3.1-flash (262K · 极速直出)", "mem_hint": "云端"},
     {"name": "z-ai/glm-5.3-flash", "label": "glm-5.3-flash (1M · 备用)", "mem_hint": "云端"},
     {"name": "moonshotai/kimi-k3.1-pro", "label": "kimi-k3.1-pro (多模态 · 高峰限流)", "mem_hint": "云端"},
@@ -239,6 +239,7 @@ REMOTE_AI_MODELS: List[Dict[str, Any]] = [
 EOL_MODEL_ALIASES: Dict[str, str] = {
     "z-ai/glm-5.3": "z-ai/glm-5.3-flash",
     "moonshotai/kimi-k2.6": "moonshotai/kimi-k3.1-pro",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": "minimaxai/minimax-m3.1-flash",
 }
 
 
@@ -428,6 +429,119 @@ async def list_available_ai_models(
         "base_url": remote_url,
         "models": merged,
     }
+
+
+# 自动探测候选：按「实测分类质量」排序，而非按延迟排序。
+# 免费 NIM key 每天可用的模型会变，且 /models 列表里出现不代表能调用（如 550b 返回 404），
+# 能返回 JSON 也不代表判得准（如 lightning-30b 会把真实用户误判为营销），故固定白名单优先级。
+AUTO_PROBE_MODEL_PRIORITY: Tuple[str, ...] = (
+    "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "qwen/qwen4-35b-a3b",
+    "z-ai/glm-5.3-flash",
+    "nvidia/nemotron-3-ultra-550b-a55b",
+    "minimaxai/minimax-m3.1-flash",
+    "moonshotai/kimi-k3.1-pro",
+)
+_PROBE_SCHEMA: Dict[str, Any] = {
+    "ai_is_marketing": "int (0=非营销, 1=营销)",
+    "has_real_user_voice": "int (0=否, 1=是)",
+    "ai_tag_reason": "string",
+}
+_PROBE_MESSAGES: List[Dict[str, str]] = [
+    {"role": "system", "content": "你是保险线索分类器，只输出一个 JSON 对象，不要解释文字。"},
+    {
+        "role": "user",
+        "content": "标题：想买百万医疗险，有推荐吗？正文：家里老人身体不太好，想给父母配一份，求指点。请按 schema 分类。",
+    },
+]
+_AUTO_PROBE_CACHE: Dict[str, Tuple[float, List[str], Dict[str, str]]] = {}
+_AUTO_PROBE_CACHE_TTL = 600.0  # 同一 key 池 10 分钟内复用探测结果，避免每轮重复消耗额度
+
+
+def _auto_probe_cache_key(base_url: str, api_key: str) -> str:
+    import hashlib
+    keys = parse_api_keys(api_key) or list(DEFAULT_AI_API_KEYS)
+    raw = f"{base_url.strip().rstrip('/')}|" + ",".join(sorted(keys))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+async def probe_available_remote_models(
+    api_key: str = "",
+    base_url: str = "",
+    candidates: Optional[List[str]] = None,
+    timeout_seconds: float = 10.0,
+    force: bool = False,
+    log_fn: Optional[Callable[[str, str], Awaitable[None]]] = None,
+) -> Dict[str, Any]:
+    """任务启动时实测远程打标模型，返回按质量优先级排序的可用列表。
+
+    每个候选只发一次极简 chat/completions，要求 HTTP 200 且能解析出含必需字段的 JSON。
+    结果按 key 指纹缓存 10 分钟；全部不可用时返回空列表，由调用方决定兜底策略。
+    """
+    url = (base_url or NVIDIA_NIM_BASE_URL).strip().rstrip("/")
+    keys = parse_api_keys(api_key) or list(DEFAULT_AI_API_KEYS)
+    cache_key = _auto_probe_cache_key(url, api_key)
+    now = time.monotonic()
+    cached = _AUTO_PROBE_CACHE.get(cache_key)
+    if not force and cached and now < cached[0]:
+        return {"available": list(cached[1]), "unavailable": dict(cached[2]), "from_cache": True}
+
+    raw_candidates = [str(c or "").strip() for c in (candidates or []) if str(c or "").strip()]
+    ordered: List[str] = []
+    for name in raw_candidates:
+        normalized = normalize_model_name(name)
+        if normalized not in ordered:
+            ordered.append(normalized)
+    # 无论 UI 传了什么，都补上质量优先白名单，保证免费 key 换模型时仍能自动找到可用项
+    for name in AUTO_PROBE_MODEL_PRIORITY:
+        if name not in ordered:
+            ordered.append(name)
+
+    async def _check_one(client: httpx.AsyncClient, name: str) -> Tuple[str, str]:
+        tagger = LocalOllamaTagger(
+            model=name, base_url=url, provider="openai", api_keys=keys
+        )
+        tagger.remote_timeout_seconds = float(timeout_seconds)
+        try:
+            res = await asyncio.wait_for(
+                tagger._chat_json_openai(client, _PROBE_MESSAGES, _PROBE_SCHEMA, max_predict=64),
+                timeout=float(timeout_seconds),
+            )
+            if isinstance(res, dict) and "ai_is_marketing" in res and "has_real_user_voice" in res:
+                return name, ""
+            return name, "返回 JSON 缺少必需字段"
+        except asyncio.TimeoutError:
+            return name, f"超时 >{timeout_seconds:g}s"
+        except Exception as exc:
+            return name, f"{type(exc).__name__}: {str(exc).replace(chr(10), ' ')[:120]}"
+
+    async with httpx.AsyncClient() as client:
+        checked = await asyncio.gather(*(_check_one(client, name) for name in ordered))
+
+    reason_map = {name: reason for name, reason in checked if reason}
+    ok_set = {name for name, reason in checked if not reason}
+    # 按质量优先级排序，而不是按并发返回快慢
+    available = [name for name in ordered if name in ok_set]
+
+    _AUTO_PROBE_CACHE[cache_key] = (now + _AUTO_PROBE_CACHE_TTL, available, reason_map)
+    result = {"available": available, "unavailable": reason_map, "from_cache": False}
+    if log_fn:
+        try:
+            if available:
+                await log_fn(
+                    f"🔎 [AI模型自动探测] 实测可用 {len(available)} 个: {', '.join(available)}"
+                    + (f" | 不可用 {len(reason_map)} 个: {', '.join(reason_map)}" if reason_map else ""),
+                    "info",
+                )
+            else:
+                await log_fn(
+                    f"⚠️ [AI模型自动探测] 全部远程模型不可用: {'; '.join(f'{k}: {v}' for k, v in list(reason_map.items())[:4])}",
+                    "warning",
+                )
+        except Exception:
+            pass
+    return result
+
 
 # Global serialization lock: guarantees strictly linear single-request local LLM execution
 _GLOBAL_AI_LOCK = asyncio.Lock()
