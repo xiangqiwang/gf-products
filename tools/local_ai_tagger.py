@@ -4556,8 +4556,9 @@ async def tag_notes_batch_serially(
                         used_model = str(res.get("ai_model") or tagger.model or "").lower()
                         is_small_model = any(tok in used_model for tok in ("0.8b", "2b", "nano", "30b"))
                         if is_small_model:
+                            raw_pool = list(getattr(tagger, "models", None) or getattr(tagger, "fallback_models", None) or [])
                             large_candidates = [
-                                m for m in (tagger.fallback_models or [])
+                                m for m in raw_pool
                                 if m and not any(tok in str(m).lower() for tok in ("0.8b", "2b", "nano", "30b", "550b"))
                             ]
                             for preferred in ("nvidia/nemotron-3.5-super-vl-120b-a12b", "qwen/qwen4-35b-a3b"):
@@ -4565,11 +4566,10 @@ async def tag_notes_batch_serially(
                                     large_candidates.append(preferred)
                             for large_model in large_candidates[:1]:
                                 try:
-                                    retry_tagger = LocalAITagger(
+                                    retry_tagger = LocalOllamaTagger(
                                         model=large_model,
-                                        fallback_models=[],
-                                        api_key=tagger.api_key,
-                                        api_base_url=tagger.api_base_url,
+                                        base_url=getattr(tagger, "base_url", ""),
+                                        api_key=getattr(tagger, "api_key", ""),
                                     )
                                     res_large = await retry_tagger.classify_single_note(client, note, db_path=db_path)
                                     res = res_large
