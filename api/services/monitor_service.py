@@ -4407,8 +4407,14 @@ class MonitorService:
                 if only_send_real_voice:
                     real_voice_notes = [n for n in notes_to_push if is_real_user_voice_note(n)]
                     filtered_non_voice = [n for n in notes_to_push if not is_real_user_voice_note(n)]
-                    if filtered_non_voice:
-                        await self._mark_notes_pushed(filtered_non_voice)
+                    confirmed_non_voice = [
+                        n for n in filtered_non_voice
+                        if (not enable_ai_tag)
+                        or int(n.get("has_real_user_voice", -1)) == 0
+                        or int(n.get("ai_tagged_ts") or 0) > 0
+                    ]
+                    if confirmed_non_voice:
+                        await self._mark_notes_pushed(confirmed_non_voice)
                     notes_to_push = real_voice_notes
 
                 if not notes_to_push:
