@@ -1,6 +1,49 @@
 {
   "super_receiver_emails": "pagetmore2@126.com",
   "classified_exclude_keywords": "",
-  "receiver_rules": [],
-  "updated_at": "2026-12-15 14:36:10"
+  "receiver_rules": [
+    {
+      "name": "收件箱1",
+      "email": "vickylee518@163.com",
+      "keywords": "宠物险,家财险,百万医疗险,儿童险,意外险,出境险",
+      "exclude_keywords": "车险,交强险"
+    },
+    {
+      "name": "收件箱2",
+      "email": "1243690234@qq.com",
+      "keywords": "装修险,旅游险,劳务用工险",
+      "exclude_keywords": "车险,交强险"
+    },
+    {
+      "name": "收件箱3",
+      "email": "cyzd0321@163.com",
+      "keywords": "",
+      "exclude_keywords": "车险,交强险"
+    },
+    {
+      "name": "收件箱4",
+      "email": "2361359503@qq.com",
+      "keywords": "宠物险",
+      "exclude_keywords": ""
+    },
+    {
+      "name": "收件箱5",
+      "email": "2361359503@qq.com",
+      "keywords": "家财险",
+      "exclude_keywords": ""
+    },
+    {
+      "name": "收件箱6",
+      "email": "2361359503@qq.com",
+      "keywords": "健康险,百万医疗",
+      "exclude_keywords": ""
+    },
+    {
+      "name": "收件箱7",
+      "email": "2361359503@qq.com",
+      "keywords": "母婴险",
+      "exclude_keywords": ""
+    }
+  ],
+  "updated_at": "2026-12-25 16:29:03"
 }
