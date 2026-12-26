@@ -1244,6 +1244,12 @@
             </div>
             <div class="modal-body">
                 <div id="ai-model-probe-status" style="font-size: 0.86rem; color: #0369a1; margin-bottom: 10px;">正在实测本次可用的打标模型，请稍候…</div>
+                <div id="ai-model-probe-progress" style="display: none; margin-bottom: 12px;">
+                    <div style="height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden;">
+                        <div id="ai-model-probe-progress-bar" style="height: 100%; width: 0%; background: linear-gradient(90deg, #38bdf8, #2563eb); border-radius: 999px; transition: width 0.25s ease;"></div>
+                    </div>
+                    <div id="ai-model-probe-progress-text" style="font-size: 0.78rem; color: #64748b; margin-top: 5px;">正在准备候选模型…</div>
+                </div>
                 <div id="ai-model-probe-list" aria-live="polite" style="max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;"></div>
                 <div class="ui-confirm-actions" style="margin-top: 16px;">
                     <button type="button" class="btn btn-secondary-outline" id="ai-model-probe-cancel">取消</button>
@@ -1270,7 +1276,7 @@
     </div>
     <div id="ui-toast-container" class="ui-toast-container" aria-live="polite"></div>
 
-    <script src="/static/app.js?v=20261225_v2"></script>
+    <script src="/static/app.js?v=20261226_v1"></script>
     <script>
         // Use a robust observer to force and LOCK the one-year range
         (function() {

@@ -2790,6 +2790,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const monitorLoadWarningEl = document.getElementById('monitor-load-warning');
     const aiProbeModal = document.getElementById('modal-ai-model-probe');
     const aiProbeStatus = document.getElementById('ai-model-probe-status');
+    const aiProbeProgress = document.getElementById('ai-model-probe-progress');
+    const aiProbeProgressBar = document.getElementById('ai-model-probe-progress-bar');
+    const aiProbeProgressText = document.getElementById('ai-model-probe-progress-text');
     const aiProbeList = document.getElementById('ai-model-probe-list');
     const aiProbeOkBtn = document.getElementById('ai-model-probe-ok');
     const aiProbeCancelBtn = document.getElementById('ai-model-probe-cancel');
@@ -3024,15 +3027,46 @@ document.addEventListener('DOMContentLoaded', () => {
         return selectedProbedAiModels.slice();
     }
 
-    // 点击启动任务时实测候选模型：只保留「实际完成一条打标并输出合规 JSON」的模型
-    async function probeAiModelsForStart() {
-        const resp = await fetch('/api/monitor/probe_ai_models', {
+    // 点击启动任务时实测候选模型（后端每批 6 个并发，SSE 推送进度）：只保留「实际完成一条打标并输出合规 JSON」的模型
+    async function probeAiModelsForStart(onProgress) {
+        const resp = await fetch('/api/monitor/probe_ai_models/stream', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ api_key: getNvidiaNimApiKey() }),
         });
         if (!resp.ok) throw new Error(`实测请求失败: ${resp.status}`);
-        return await resp.json();
+        if (!resp.body) throw new Error('浏览器不支持流式进度读取');
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let finalResult = null;
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let sepIdx;
+            while ((sepIdx = buffer.indexOf('\n\n')) >= 0) {
+                const rawEvent = buffer.slice(0, sepIdx);
+                buffer = buffer.slice(sepIdx + 2);
+                const dataLine = rawEvent.split('\n').find((line) => line.startsWith('data:'));
+                if (!dataLine) continue;
+                let evt;
+                try {
+                    evt = JSON.parse(dataLine.slice(5).trim());
+                } catch (parseErr) {
+                    continue;
+                }
+                if (evt.type === 'progress') {
+                    if (typeof onProgress === 'function') onProgress(evt);
+                } else if (evt.type === 'done') {
+                    finalResult = evt.result;
+                } else if (evt.type === 'error') {
+                    throw new Error(evt.message || '实测失败');
+                }
+            }
+        }
+        if (!finalResult) throw new Error('实测未返回结果');
+        return finalResult;
     }
 
     function openAiModelProbeModal() {
@@ -3053,13 +3087,32 @@ document.addEventListener('DOMContentLoaded', () => {
             aiProbeOkBtn.disabled = true;
             aiProbeCancelBtn.disabled = false;
             aiProbeModal.style.display = 'block';
+            if (aiProbeProgress) {
+                aiProbeProgress.style.display = 'block';
+                if (aiProbeProgressBar) aiProbeProgressBar.style.width = '0%';
+                if (aiProbeProgressText) aiProbeProgressText.textContent = '正在拉取候选模型列表…';
+            }
             aiProbeCancelBtn.onclick = () => finish(false);
             aiProbeCloseBtn.onclick = () => finish(false);
             aiProbeOkBtn.onclick = () => finish(true);
 
-            probeAiModelsForStart().then((data) => {
+            const updateProbeProgress = (evt) => {
+                const total = Number(evt.total || 0);
+                const done = Number(evt.done || 0);
+                const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
+                if (aiProbeProgressBar) aiProbeProgressBar.style.width = `${pct}%`;
+                if (aiProbeProgressText) {
+                    aiProbeProgressText.textContent = done <= 0
+                        ? `共 ${total} 个候选模型，正在分批实测（每批并发 6 个）…`
+                        : `已完成 ${done} / ${total} 个模型（${pct}%），每批并发 6 个…`;
+                }
+            };
+
+            probeAiModelsForStart(updateProbeProgress).then((data) => {
                 const models = data.models || [];
                 selectedProbedAiModels = models.map((m) => m.name);
+                if (aiProbeProgressBar) aiProbeProgressBar.style.width = '100%';
+                if (aiProbeProgressText) aiProbeProgressText.textContent = `实测完成：${models.length} 个可用模型`;
                 aiProbeOkBtn.disabled = false;
                 if (!models.length) {
                     aiProbeStatus.innerHTML = '⚠️ 本次未实测到可用打标模型，确认后将仅按规则标签启动（不做 AI 打标）。';
@@ -3091,6 +3144,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 });
                 aiProbeOkBtn.textContent = `确认并启动 (${selectedProbedAiModels.length})`;
             }).catch((err) => {
+                if (aiProbeProgressText) aiProbeProgressText.textContent = '实测中断，可取消后重试';
                 aiProbeStatus.innerHTML = `❌ 模型实测失败：${escapeHtml(String(err.message || err))}。可确认后仅按规则标签启动，或取消重试。`;
                 selectedProbedAiModels = [];
                 aiProbeOkBtn.disabled = false;

@@ -581,3 +581,76 @@ def test_probe_ai_models_endpoint_returns_only_tagged_success():
         assert "nemotron-3.5-super-vl" in data["models"][0]["label"]
         assert "nvidia/nemotron-3-ultra-550b-a55b" in data["unavailable"]
         assert "test-key-not-echoed" not in resp.text
+
+
+def test_probe_ai_models_stream_emits_progress_and_done():
+    """SSE 流式探测接口按批推送进度事件，最后推送实测结果。"""
+    from unittest.mock import patch
+
+    async def fake_probe(*args, **kwargs):
+        progress_cb = kwargs.get("progress_cb")
+        if progress_cb:
+            await progress_cb(0, 18)
+            await progress_cb(6, 18)
+            await progress_cb(18, 18)
+        return {
+            "available": ["nvidia/nemotron-3.5-super-vl-120b-a12b"],
+            "unavailable": {"z-ai/glm-5.3-flash": "超时 >10s"},
+        }
+
+    with patch("api.routers.monitor_router.probe_available_remote_models", new=fake_probe):
+        resp = client.post("/api/monitor/probe_ai_models/stream", json={"api_key": "test-key-not-echoed"})
+
+    assert resp.status_code == 200
+    assert "text/event-stream" in resp.headers["content-type"]
+    events = [
+        json.loads(line[len("data:"):].strip())
+        for line in resp.text.splitlines()
+        if line.startswith("data:")
+    ]
+    progress = [e for e in events if e["type"] == "progress"]
+    assert [(e["done"], e["total"]) for e in progress] == [(0, 18), (6, 18), (18, 18)]
+    done_events = [e for e in events if e["type"] == "done"]
+    assert len(done_events) == 1
+    result = done_events[0]["result"]
+    assert result["available"] == ["nvidia/nemotron-3.5-super-vl-120b-a12b"]
+    assert result["models"][0]["name"] == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    assert "z-ai/glm-5.3-flash" in result["unavailable"]
+    assert "test-key-not-echoed" not in resp.text
+
+
+@pytest.mark.asyncio
+async def test_probe_available_remote_models_batches_and_progress(monkeypatch):
+    """探测候选按 batch_size 分批执行，并每批回调 progress_cb(done, total)。"""
+    from tools import local_ai_tagger as tagger_mod
+
+    async def fake_list(client, url, keys):
+        return [f"test/model-{i}" for i in range(10)]
+
+    async def fake_chat(self, client, messages, schema, max_predict):
+        return {"ai_is_marketing": 0, "has_real_user_voice": 1}
+
+    monkeypatch.setattr(tagger_mod, "_list_remote_chat_model_ids", fake_list)
+    monkeypatch.setattr(tagger_mod.LocalOllamaTagger, "_chat_json_openai", fake_chat)
+    monkeypatch.setattr(tagger_mod, "AUTO_PROBE_MODEL_PRIORITY", ("test/model-0",))
+
+    progress = []
+
+    async def progress_cb(done, total):
+        progress.append((done, total))
+
+    try:
+        res = await tagger_mod.probe_available_remote_models(
+            api_key="test-key-batch",
+            candidates=["test/model-0"],
+            force=True,
+            batch_size=4,
+            progress_cb=progress_cb,
+        )
+    finally:
+        tagger_mod._AUTO_PROBE_CACHE.clear()
+
+    # 10 个候选、每批 4 个 -> 4 + 4 + 2 三批
+    assert progress[0] == (0, 10)
+    assert progress[1:] == [(4, 10), (8, 10), (10, 10)]
+    assert len(res["available"]) == 10

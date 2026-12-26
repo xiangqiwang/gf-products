@@ -465,6 +465,41 @@ def _auto_probe_cache_key(base_url: str, api_key: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
+_NON_CHAT_MODEL_RE = re.compile(
+    r"embed|rerank|clip|pii|detector|calibration|guard|translate|decider|topic-control|arctic",
+    re.IGNORECASE,
+)
+
+
+async def _list_remote_chat_model_ids(
+    client: httpx.AsyncClient, url: str, keys: List[str]
+) -> List[str]:
+    """动态拉取 ``/models`` 返回的全部对话类模型 ID（过滤 embedding/rerank 等非 chat 模型）。
+
+    任一 key 请求成功即返回；网络异常或全部 key 失败时返回空列表，由调用方回落到白名单候选。
+    """
+    for key in (keys or [""]):
+        try:
+            resp = await client.get(
+                f"{url}/models",
+                headers={"Authorization": f"Bearer {key}"} if key else {},
+                timeout=5.0,
+            )
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+            ids: List[str] = []
+            for item in (data.get("data") or []):
+                mid = str((item or {}).get("id") or "").strip()
+                if mid and not _NON_CHAT_MODEL_RE.search(mid):
+                    ids.append(mid)
+            if ids:
+                return ids
+        except Exception:
+            continue
+    return []
+
+
 async def probe_available_remote_models(
     api_key: str = "",
     base_url: str = "",
@@ -472,10 +507,15 @@ async def probe_available_remote_models(
     timeout_seconds: float = 10.0,
     force: bool = False,
     log_fn: Optional[Callable[[str, str], Awaitable[None]]] = None,
+    batch_size: int = 6,
+    progress_cb: Optional[Callable[[int, int], Awaitable[None]]] = None,
 ) -> Dict[str, Any]:
     """任务启动时实测远程打标模型，返回按质量优先级排序的可用列表。
 
+    候选 = 传入候选 + 质量白名单 + ``/models`` 动态拉取的全部对话模型（去重，白名单排在前面）。
     每个候选只发一次极简 chat/completions，要求 HTTP 200 且能解析出含必需字段的 JSON。
+    候选按 ``batch_size``（默认 6）分批并发，避免一次打满触发限流；每批结束回调
+    ``progress_cb(done, total)`` 供前端进度条展示。
     结果按 key 指纹缓存 10 分钟；全部不可用时返回空列表，由调用方决定兜底策略。
     """
     url = (base_url or NVIDIA_NIM_BASE_URL).strip().rstrip("/")
@@ -516,7 +556,29 @@ async def probe_available_remote_models(
             return name, f"{type(exc).__name__}: {str(exc).replace(chr(10), ' ')[:120]}"
 
     async with httpx.AsyncClient() as client:
-        checked = await asyncio.gather(*(_check_one(client, name) for name in ordered))
+        # 动态拉取 /models 返回的全部对话模型，补齐白名单之外的候选（白名单仍排在前面作质量优先）
+        for name in await _list_remote_chat_model_ids(client, url, keys):
+            normalized = normalize_model_name(name)
+            if normalized not in ordered:
+                ordered.append(normalized)
+
+        total = len(ordered)
+        step = max(1, int(batch_size or 6))
+
+        async def _notify_progress(done: int) -> None:
+            if not progress_cb:
+                return
+            try:
+                await progress_cb(done, total)
+            except Exception:
+                pass
+
+        await _notify_progress(0)
+        checked: List[Tuple[str, str]] = []
+        for start in range(0, total, step):
+            batch = ordered[start:start + step]
+            checked.extend(await asyncio.gather(*(_check_one(client, name) for name in batch)))
+            await _notify_progress(len(checked))
 
     reason_map = {name: reason for name, reason in checked if reason}
     ok_set = {name for name, reason in checked if not reason}

@@ -1,7 +1,11 @@
 # -*- coding: utf-8 -*-
+import asyncio
+import json
+
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from typing import Any, Optional, List
+from typing import Any, Optional, List, Dict
 from api.services.monitor_service import (
     DEFAULT_AI_EVAL_BATCH_SIZE,
     DEFAULT_EMAIL_MAX_WAIT_MINUTES,
@@ -270,20 +274,72 @@ async def get_supported_ai_models_with_key(request: Optional[AiModelsRequest] = 
     return await list_available_ai_models(api_key=key)
 
 
+def _format_probe_result(result: Dict[str, Any]) -> Dict[str, Any]:
+    """把探测结果整理成弹窗/接口统一格式（补上模型中文标签）。"""
+    label_map = {m["name"]: m["label"] for m in REMOTE_AI_MODELS}
+    available = result.get("available") or []
+    return {
+        "available": available,
+        "models": [
+            {"name": name, "label": label_map.get(name, name)}
+            for name in available
+        ],
+        "unavailable": result.get("unavailable") or {},
+    }
+
+
 @router.post("/probe_ai_models")
 async def probe_ai_models_for_start(request: Optional[AiModelsRequest] = None):
     """点击启动任务时实测本轮可成功打标的远程模型，供弹窗勾选（强制重新探测，不用缓存）。"""
     key = ((request.api_key if request else "") or "").strip() or None
     result = await probe_available_remote_models(api_key=key, force=True, timeout_seconds=10.0)
-    label_map = {m["name"]: m["label"] for m in REMOTE_AI_MODELS}
-    return {
-        "available": result.get("available") or [],
-        "models": [
-            {"name": name, "label": label_map.get(name, name)}
-            for name in (result.get("available") or [])
-        ],
-        "unavailable": result.get("unavailable") or {},
-    }
+    return _format_probe_result(result)
+
+
+@router.post("/probe_ai_models/stream")
+async def probe_ai_models_stream(request: Optional[AiModelsRequest] = None):
+    """弹窗用 SSE 流式接口：每批（6 个）测完即推送进度，最后推送实测结果。
+
+    事件格式（``data: {json}``）：
+    - ``{"type": "progress", "done": 6, "total": 18}``
+    - ``{"type": "done", "result": {"available": [...], "models": [...], "unavailable": {...}}}``
+    - ``{"type": "error", "message": "..."}``
+    """
+    key = ((request.api_key if request else "") or "").strip() or None
+    queue: "asyncio.Queue[Dict[str, Any]]" = asyncio.Queue()
+
+    async def _progress(done: int, total: int) -> None:
+        await queue.put({"type": "progress", "done": done, "total": total})
+
+    async def _runner() -> None:
+        try:
+            result = await probe_available_remote_models(
+                api_key=key,
+                force=True,
+                timeout_seconds=10.0,
+                progress_cb=_progress,
+            )
+            await queue.put({"type": "done", "result": _format_probe_result(result)})
+        except Exception as exc:
+            await queue.put({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+
+    async def _event_stream():
+        task = asyncio.create_task(_runner())
+        try:
+            while True:
+                item = await queue.get()
+                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+                if item.get("type") in ("done", "error"):
+                    break
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(
+        _event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/check_env")
