@@ -112,20 +112,18 @@ def test_email_sender_verify_auth_decodes_550_gbk():
 
 def test_build_monitor_email_subject_and_preview_variants():
     from tools.email_sender import (
-        _format_ordinal,
+        _format_mmdd,
         build_monitor_email_subject_and_preview,
         render_monitor_new_notes_html,
     )
 
-    # 序数格式化检查 (含 11/12/13 特例)
-    assert _format_ordinal(1) == "1st"
-    assert _format_ordinal(2) == "2nd"
-    assert _format_ordinal(3) == "3rd"
-    assert _format_ordinal(4) == "4th"
-    assert _format_ordinal(11) == "11th"
-    assert _format_ordinal(12) == "12th"
-    assert _format_ordinal(13) == "13th"
-    assert _format_ordinal(21) == "21st"
+    # 标题日期标签：MMDD（发信当日），各种来源格式都能解析
+    assert _format_mmdd("2026-12-28 10:30:31") == "1228"
+    assert _format_mmdd("2026-1-5 08:00:00") == "0105"
+    assert _format_mmdd("20261228_103031") == "1228"
+    assert _format_mmdd("2026年12月28日") == "1228"
+    assert _format_mmdd("") == ""
+    assert _format_mmdd("本次巡检") == ""
 
     # 1. AI 校验存在多条真实声音 -> 精炼格式：{count}条UGC声音-{ordinal}-{keyword}
     notes_mixed = [
@@ -163,7 +161,7 @@ def test_build_monitor_email_subject_and_preview_variants():
         check_time="2026-11-30 10:00:00",
         send_seq=1,
     )
-    assert meta_real["subject"] == "3条线索-1st-上海 上门喂猫"
+    assert meta_real["subject"] == "3条线索-第1批-1130"
     assert "2 条真实发声" in meta_real["preheader"]
     assert "3 条线索" in meta_real["preheader"]
     assert "徐汇喂猫服务分享" in meta_real["content_text"]
@@ -206,7 +204,7 @@ def test_build_monitor_email_subject_and_preview_variants():
         check_time="2026-11-30 10:05:00",
         send_seq=2,
     )
-    assert meta_zero["subject"] == "2条线索-2nd-上海 上门喂猫"
+    assert meta_zero["subject"] == "2条线索-第2批-1130"
     assert "2 条线索" in meta_zero["preheader"]
     assert "暂未识别出真实客户发声" in meta_zero["content_text"]
 
@@ -230,7 +228,7 @@ def test_build_monitor_email_subject_and_preview_variants():
         enable_ai_tag=False,
         send_seq=3,
     )
-    assert meta_rule_real["subject"] == "1条线索-3rd-上门喂猫"
+    assert meta_rule_real["subject"] == "1条线索-第3批"
 
     meta_normal = build_monitor_email_subject_and_preview(
         new_notes=[{"title": "静安猫咪日常记录", "quality_tag": "normal"}],
@@ -239,7 +237,7 @@ def test_build_monitor_email_subject_and_preview_variants():
         enable_ai_tag=False,
         send_seq=11,
     )
-    assert meta_normal["subject"] == "1条线索-11th-上门喂猫"
+    assert meta_normal["subject"] == "1条线索-第11批"
 
 
 def test_email_sender_pool_rotation_and_rate_limit_failover():
@@ -364,7 +362,7 @@ def test_render_monitor_email_includes_insurance_type_column():
 
 
 def test_subject_uses_batch_theme():
-    """邮件标题后缀用整批归纳出的主题，没给主题时回退第一个关键词。"""
+    """标题固定为「{N}条线索-第{发信序号}批-{MMDD}」：不再带主题/关键词后缀（已关闭不准确的打标）。"""
     from tools.email_sender import build_monitor_email_subject_and_preview
 
     notes = [
@@ -381,10 +379,19 @@ def test_subject_uses_batch_theme():
         enable_ai_tag=True, check_time="2026-12-12 15:00", send_seq=1,
         batch_theme="宠物险",
     )
-    assert meta["subject"] == "3条线索-1st-宠物险"
+    assert meta["subject"] == "3条线索-第1批-1212"
 
-    meta_fallback = build_monitor_email_subject_and_preview(
+    # 即使传了主题/关键词也不进标题，标题只由条数 + 发信序号 + 日期构成
+    meta_no_theme = build_monitor_email_subject_and_preview(
         new_notes=notes, keyword="猫看病贵", is_ongoing=True, batch_num=1,
         enable_ai_tag=True, check_time="2026-12-12 15:00", send_seq=1,
     )
-    assert meta_fallback["subject"] == "3条线索-1st-猫看病贵"
+    assert meta_no_theme["subject"] == "3条线索-第1批-1212"
+    assert "宠物险" not in meta["subject"] and "猫看病贵" not in meta["subject"]
+
+    # 「第 N 批」用发信序号（send_seq），优先于任务轮数 batch_num
+    meta_seq = build_monitor_email_subject_and_preview(
+        new_notes=notes, keyword="猫看病贵", is_ongoing=True, batch_num=3,
+        enable_ai_tag=True, check_time="2026-12-28 10:30:31", send_seq=7,
+    )
+    assert meta_seq["subject"] == "3条线索-第7批-1228"

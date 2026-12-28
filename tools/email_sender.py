@@ -778,14 +778,18 @@ def _summarize_monitor_notes(
     }
 
 
-def _format_ordinal(n: int) -> str:
-    """将正整数格式化为英文序数后缀（1 -> 1st, 2 -> 2nd, 3 -> 3rd, 11 -> 11th）。"""
-    num = max(1, int(n or 1))
-    if 11 <= (num % 100) <= 13:
-        suffix = "th"
-    else:
-        suffix = {1: "st", 2: "nd", 3: "rd"}.get(num % 10, "th")
-    return f"{num}{suffix}"
+def _format_mmdd(check_time: str = "") -> str:
+    """从检查时间（如 '2026-12-28 10:30:31'）提取 MMDD 日期标签，解析失败返回空串。"""
+    raw = str(check_time or "").strip()
+    m = re.search(r"(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})", raw)
+    if m:
+        return f"{int(m.group(2)):02d}{int(m.group(3)):02d}"
+    m = re.search(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)", raw)
+    if m:
+        month, day = int(m.group(2)), int(m.group(3))
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            return f"{month:02d}{day:02d}"
+    return ""
 
 
 def build_monitor_email_subject_and_preview(
@@ -800,7 +804,7 @@ def build_monitor_email_subject_and_preview(
 ) -> Dict[str, str]:
     """
     生成适合手机邮箱客户端阅读的精炼邮件标题 (Subject)、隐藏首行摘要 (Preheader) 与纯文本正文。
-    标题统一格式：{real_cnt}条UGC声音-{ordinal}-{keyword}（无真实声音时填 0）。
+    标题统一格式：{total}条线索-第{seq}批-{MMDD}（MMDD 为发信当日日期）。
     """
     stats = _summarize_monitor_notes(new_notes, keyword, enable_ai_tag=enable_ai_tag)
     notes = stats["notes"]
@@ -812,11 +816,10 @@ def build_monitor_email_subject_and_preview(
     loc_summary = stats["loc_summary"]
     kw_short = stats["kw_short"]
 
+    # 第 N 批 = 累计发信序号（跨周期/重启延续），不是单次监控任务的轮数
     seq_num = max(1, int(send_seq if send_seq is not None else batch_num or 1))
-    ordinal_str = _format_ordinal(seq_num)
-    # 主题后缀优先用整批归纳出的主题；为空时回退到第一个关键词
-    theme_label = " ".join(str(batch_theme or "").split())[:16] or kw_short
-    subject = f"{total}条线索-{ordinal_str}-{theme_label}"
+    date_tag = _format_mmdd(check_time)
+    subject = f"{total}条线索-第{seq_num}批" + (f"-{date_tag}" if date_tag else "")
     time_label = check_time or "本次巡检"
 
     if real_cnt > 0:

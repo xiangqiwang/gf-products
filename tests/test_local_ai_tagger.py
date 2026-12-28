@@ -342,7 +342,7 @@ async def test_monitor_dispatch_with_ai_tag_enabled_and_disabled(tmp_path):
         call_kwargs_on = mock_send.call_args[1]
         subject_on = call_kwargs_on["subject"]
         content_text_on = call_kwargs_on["content_text"]
-        assert subject_on == "3条线索-2nd-上海 上门喂猫"
+        assert subject_on.startswith("3条线索-第2批")
         assert "求上海靠谱上门喂猫" in content_text_on
         assert "闵行宠物上门喂养接单啦" in content_text_on
 
