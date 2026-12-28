@@ -1641,6 +1641,14 @@ async def test_timeout_alert_email_includes_keyword_progress():
     }
     monitor_service._last_unfinished_keyword = "意外险"
     monitor_service.total_emails_sent = 0
+    # 本用例直接模拟"已派生出 9 个搜索词"的快照，这里同步本轮关键词顺序（第 3 个为当前词「意外险」）
+    monitor_service._last_kw_order = [
+        "宠物险", "旅游险", "意外险", "家财险", "百万医疗",
+        "猫看病贵", "狗看病贵", "猫粮", "狗粮",
+    ]
+    # 固定本轮派生结果为主词本身（不派生），保证断言稳定且不触发外部模型调用
+    monitor_service._active_derivation_map = {"宠物险": [], "旅游险": [], "意外险": []}
+    monitor_service._active_derivation_source = "config"
 
     sent_emails = []
 
@@ -1659,6 +1667,8 @@ async def test_timeout_alert_email_includes_keyword_progress():
         "current_collected": 7,
         "done_names": ["宠物险", "旅游险"],
         "done_count": 2,
+        "pending_names": ["意外险", "家财险", "百万医疗", "猫看病贵", "狗看病贵", "猫粮", "狗粮"],
+        "pending_count": 7,
         "remaining_count": 7,
         "collected_map": {},
         "collected_total": 110,
@@ -1666,6 +1676,7 @@ async def test_timeout_alert_email_includes_keyword_progress():
     try:
         with patch("api.services.monitor_service.get_session") as mock_session_ctx, \
              patch("api.services.monitor_service.crawler_manager") as mock_cm, \
+             patch("api.services.monitor_service.generate_monitor_derivation_async", new=AsyncMock(return_value=({}, "config"))), \
              patch("api.services.monitor_service.EmailSender.send", autospec=True, side_effect=fake_send):
             mock_cm.start = AsyncMock(return_value=True)
             mock_cm.stop = AsyncMock()
@@ -1694,13 +1705,18 @@ async def test_timeout_alert_email_includes_keyword_progress():
             assert len(sent_emails) == 1
             html = sent_emails[0]["html"]
             text = sent_emails[0]["text"]
+            # 邮件要写清：已爬了哪些、还有哪些没爬
             assert "第 3/9 个" in html
             assert "意外险" in html
             assert "还剩 7 个关键词未爬完" in html or "剩余未爬关键词数" in html
-            assert "已完成关键词" in html
+            assert "已爬关键词" in html
             assert "宠物险、旅游险" in html
+            assert "未爬关键词" in html
+            assert "家财险、百万医疗" in html
+            assert "已爬完 2/9 个关键词" in html
             assert "第 3/9 个" in text
             assert "还有 7 个关键词未爬完" in text
+            assert "未爬" in text and "家财险" in text
             # 超时后当前词记为未完成：下一轮应优先补它（不写入 keyword_last_round）
             cur_round = monitor_service.current_round
             assert monitor_service._keyword_last_round.get("宠物险") == cur_round
@@ -2579,6 +2595,37 @@ async def test_crawler_manager_extract_collected_count_and_timeout_log():
         monitor_service.recent_notes = []
         monitor_service.seen_note_ids.clear()
         monitor_service.current_config = {}
+
+
+@pytest.mark.asyncio
+async def test_crawler_manager_tracks_done_and_pending_keyword_names():
+    """CrawlerManager 应从日志增量累积本轮全部关键词，并给出「已爬完 / 未爬完」名单。"""
+    from api.services.crawler_manager import CrawlerManager
+
+    cm = CrawlerManager()
+    cm._push_log = AsyncMock()
+    await cm._process_log_line("[XiaoHongShuCrawler.search] Current search keyword (1/3): 宠物险 (quota: 20)")
+    await cm._process_log_line(
+        "[PROGRESS] Xiaohongshu [宠物险] item 5/20 (round total: 5) collected: x | note=1 q=tag kw=1/3"
+    )
+    # 第 1 个词跑完
+    await cm._process_log_line("[XiaoHongShuCrawler.search] 关键词「宠物险」本轮完成: 采集 20/20 条")
+    await cm._process_log_line("[XiaoHongShuCrawler.search] Current search keyword (2/3): 旅游险 (quota: 20)")
+    await cm._process_log_line(
+        "[PROGRESS] Xiaohongshu [旅游险] item 8/20 (round total: 28) collected: y | note=2 q=tag kw=2/3"
+    )
+
+    snap = cm.get_keyword_progress()
+    assert snap["total"] == 3
+    assert snap["current_index"] == 2
+    assert snap["current_name"] == "旅游险"
+    assert snap["done_names"] == ["宠物险"]
+    assert snap["done_count"] == 1
+    # 当前正在爬的词计入「没爬完」
+    assert snap["pending_names"] == ["旅游险"]
+    assert snap["remaining_count"] == 2
+    assert snap["collected_map"] == {"宠物险": 5, "旅游险": 8}
+    assert snap["collected_total"] == 28
 
 
 def test_recent_notes_cross_batch_sorting_and_json_tag_exclude():

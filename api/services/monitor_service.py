@@ -2435,6 +2435,150 @@ class MonitorService:
         )
         return bool(res and res.get("success"))
 
+    def _complete_progress_names(self, prog: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """用本轮实际关键词顺序补全进度快照，明确给出「已爬」与「未爬」的完整名单。
+
+        关键点：crawler_manager 的进度里只有「当前词 + 序号 + 已跑完词」，而本轮完整关键词
+        顺序在 monitor_service 里。告警必须写清「已爬了哪些 / 还有哪些没爬」，因此这里按
+        「当前词在本轮顺序中的位置」对齐，而不是用序号硬切（序号与名单来源可能不一致）。
+        """
+        out = dict(prog or {})
+        order = [str(k) for k in (self._last_kw_order or []) if k]
+        snap_done = [str(x) for x in (out.get("done_names") or []) if x]
+        snap_pending = [str(x) for x in (out.get("pending_names") or []) if x]
+        cur_name = str(out.get("current_name") or "").strip()
+        cur_idx = int(out.get("current_index") or 0)
+        snap_total = int(out.get("total") or 0)
+
+        # 情形 1：快照自带的（已爬 + 未爬）名单已覆盖全部关键词 → 直接信任（最完整，含派生词）
+        snapshot_full = bool(snap_total and (len(snap_done) + len(snap_pending)) >= snap_total
+                             and (snap_done or snap_pending))
+        if snapshot_full:
+            done = list(dict.fromkeys(snap_done))
+            done_set = set(done)
+            pending = [k for k in dict.fromkeys(snap_pending) if k not in done_set]
+            if cur_name and cur_name in pending:
+                pending = [cur_name] + [k for k in pending if k != cur_name]
+            out["all_names"] = list(dict.fromkeys(done + pending))
+            out["done_names"] = done
+            out["done_count"] = len(done)
+            out["pending_names"] = pending
+            out["pending_count"] = len(pending)
+            out["total"] = max(snap_total, len(done) + len(pending))
+            out["remaining_count"] = len(pending)
+            return out
+
+        # 情形 1.5：日志里已看到全部关键词（all_names 齐全）→ 按「当前词位置」精确切分
+        snap_all = [str(x) for x in (out.get("all_names") or []) if x]
+        if not snapshot_full and snap_total and len(snap_all) >= snap_total and cur_name in snap_all:
+            pos_a = snap_all.index(cur_name)
+            done_a = [k for k in snap_all[:pos_a] if k]
+            for k in snap_done:
+                if k not in done_a and k not in snap_all[pos_a:]:
+                    done_a.append(k)
+            done_set_a = set(done_a)
+            pend_a = [k for k in snap_all if k not in done_set_a]
+            pend_a = [cur_name] + [k for k in pend_a if k != cur_name]
+            out["all_names"] = list(snap_all)
+            out["done_names"] = done_a
+            out["done_count"] = len(done_a)
+            out["pending_names"] = pend_a
+            out["pending_count"] = len(pend_a)
+            out["total"] = len(snap_all)
+            out["remaining_count"] = len(pend_a)
+            return out
+
+        # 情形 1.8：日志名单（all_names）里的词与当前词位置一致 → 以日志为准，
+        #          再用本轮顺序（若存在）在「当前词之后」补充日志里还没打印出来的词
+        snap_all0 = [str(x) for x in (out.get("all_names") or []) if x]
+        if not snapshot_full and snap_all0 and cur_name in snap_all0 and cur_idx and cur_idx == snap_all0.index(cur_name) + 1:
+            pos_l = snap_all0.index(cur_name)
+            done_l = [k for k in snap_all0[:pos_l] if k]
+            for k in snap_done:
+                if k not in done_l and k not in snap_all0[pos_l:]:
+                    done_l.append(k)
+            done_set_l = set(done_l)
+            tail = [k for k in order if k not in snap_all0]
+            pend_l = [k for k in snap_all0 if k not in done_set_l] + [k for k in tail if k not in done_set_l]
+            pend_l = [cur_name] + [k for k in pend_l if k != cur_name]
+            out["all_names"] = list(dict.fromkeys(snap_all0 + tail))
+            out["done_names"] = done_l
+            out["done_count"] = len(done_l)
+            out["pending_names"] = pend_l
+            out["pending_count"] = len(pend_l)
+            out["total"] = max(snap_total, len(done_l) + len(pend_l))
+            out["remaining_count"] = len(pend_l)
+            return out
+
+        # 情形 2：按本轮顺序补全；若顺序缺失或与当前词对不上，则按当前配置只读重建
+        need_rebuild = bool(
+            not order or (cur_name and order and cur_name not in order)
+            or (order and not cur_name and cur_idx and cur_idx > len(order))
+        )
+        if need_rebuild:
+            try:
+                rebuilt = self._build_round_keyword_order(split_monitor_keywords(self.current_config.get("keywords", "")))
+            except Exception:
+                rebuilt = []
+            if rebuilt and (not cur_name or cur_name in rebuilt):
+                order = rebuilt
+        if not order:
+            # 没有顺序信息：优先用日志里累积到的词（按出现顺序），不足再用已爬/未爬/当前词补齐
+            order = list(dict.fromkeys(snap_all))
+            for k in snap_done + snap_pending + ([cur_name] if cur_name else []):
+                if k not in order:
+                    order.append(k)
+        if not order:
+            return out
+
+        done = list(dict.fromkeys(snap_done))
+        done_set = set(done)
+        pos = (order.index(cur_name) + 1) if (cur_name and cur_name in order) else 0
+        if pos > 1:
+            # 当前词之前的词都已跑完
+            for k in order[: pos - 1]:
+                if k and k not in done_set:
+                    done.append(k)
+                    done_set.add(k)
+        if pos and pos < len(order):
+            # 当前词之后且没有证据表明已跑完的词，统一归入未爬
+            for k in order[pos:]:
+                if k and k not in done_set and k not in snap_pending:
+                    snap_pending.append(k)
+            tail_done = order[pos:]
+            done = [x for x in done if x not in tail_done]
+            done_set = set(done)
+        pending = [k for k in dict.fromkeys(snap_pending + order) if k and k not in done_set]
+        if cur_name and cur_name not in done_set:
+            pending = [cur_name] + [k for k in pending if k != cur_name]
+        out["all_names"] = list(order)
+        out["done_names"] = done
+        out["done_count"] = len(done)
+        out["pending_names"] = pending
+        out["pending_count"] = len(pending)
+        out["total"] = max(snap_total, len(done) + len(pending))
+        out["remaining_count"] = len(pending)
+        return out
+
+    def _build_round_keyword_order(self, primary_kws: List[str]) -> List[str]:
+        """计算本轮实际搜索词顺序（派生词展开 + 轮间均衡 + 断点续扫），不触碰任何状态。
+
+        注意：`_run_crawler_worker` 里会重新计算一次顺序；告警渲染前需要知道「本轮完整
+        关键词名单」，这里提供只读版本，避免依赖会被覆盖的 `_last_kw_order`。
+        """
+        try:
+            all_round_kws = expand_monitor_keywords_from_map(primary_kws, self._active_derivation_map)
+        except Exception:
+            all_round_kws = list(primary_kws)
+        if all_round_kws:
+            never_crawled = [kw for kw in all_round_kws if int(self._keyword_last_round.get(kw, -1)) < 0]
+            crawled = [kw for kw in all_round_kws if kw not in never_crawled]
+            random.shuffle(never_crawled)
+            random.shuffle(crawled)
+            crawled.sort(key=lambda kw: int(self._keyword_last_round.get(kw, -1)))
+            all_round_kws = never_crawled + crawled
+        return list(all_round_kws)
+
     def _mark_keywords_round_done(self, crawl_progress: Optional[Dict[str, Any]], all_completed: bool = False) -> None:
         """登记本轮关键词的爬取情况，供下一轮乱序均衡排序使用。
 
@@ -2504,14 +2648,15 @@ class MonitorService:
             eprog = round_res.get("crawl_progress") or {}
             e_total = int(eprog.get("total") or 0)
             if e_total:
-                e_done = list(eprog.get("done_names") or [])
+                e_done = [str(x) for x in (eprog.get("done_names") or []) if x]
                 e_done_cnt = int(eprog.get("done_count") or len(e_done) or 0)
+                e_done_preview = "、".join(e_done[:20]) if e_done else "-"
+                if len(e_done) > 20:
+                    e_done_preview += f" 等共 {len(e_done)} 个"
                 early_metrics.append(("本轮关键词进度", f"已完成 {e_done_cnt}/{e_total} 个"))
-                if e_done:
-                    done_preview = "、".join(e_done[:10])
-                    if len(e_done) > 10:
-                        done_preview += f" 等 {len(e_done)} 个"
-                    early_metrics.append(("已跑完关键词", done_preview))
+                early_metrics.append(("已爬完关键词", e_done_preview))
+                early_metrics.append(("未爬关键词", "无（本轮已全部跑完）"))
+                summary_txt += f"本轮已爬完关键词：{e_done_preview}。"
             early_metrics.append(("下轮预计启动时间", next_start_dt))
             sent = await self._send_status_notice_email(
                 subject=f"【状态提醒】第 {round_num} 轮任务已提前结束，将自动开启下一轮",
@@ -2536,13 +2681,23 @@ class MonitorService:
             prog_cur_idx = int(prog.get("current_index") or 0)
             prog_cur_name = str(prog.get("current_name") or "").strip() or self._last_unfinished_keyword or ""
             prog_cur_collected = int(prog.get("current_collected") or 0)
-            prog_done_names = list(prog.get("done_names") or [])
+            prog_done_names = [str(x) for x in (prog.get("done_names") or []) if x]
             prog_done_cnt = int(prog.get("done_count") or len(prog_done_names) or 0)
+            prog_pending_names = [str(x) for x in (prog.get("pending_names") or []) if x]
             prog_remaining = int(
                 prog.get("remaining_count")
                 if prog.get("remaining_count") is not None
                 else max(0, prog_total - prog_cur_idx + 1)
             )
+
+            def _join_names(names: List[str], limit: int = 20) -> str:
+                if not names:
+                    return "-"
+                txt = "、".join(names[:limit])
+                if len(names) > limit:
+                    txt += f" 等共 {len(names)} 个"
+                return txt
+
             if prog_total:
                 cur_label = f"第 {prog_cur_idx or prog_done_cnt + 1}/{prog_total} 个"
                 if prog_cur_name:
@@ -2550,18 +2705,32 @@ class MonitorService:
                 if prog_cur_collected:
                     cur_label += f"（该词已采 {prog_cur_collected} 篇）"
                 progress_line = cur_label
-                remain_line = f"还有 {prog_remaining} 个关键词未爬完"
+                # 口径统一：未爬完 = 当前正在爬的词 + 其后的词（与「已爬完」互补，相加等于总数）
+                pend_cnt = len(prog_pending_names) or prog_remaining
+                if prog_done_cnt + pend_cnt == prog_total:
+                    remain_line = f"还有 {pend_cnt} 个关键词未爬完"
+                else:
+                    remain_line = f"当前词及之后还有 {prog_remaining} 个关键词未跑完"
             else:
                 progress_line = "关键词进度未采集到（日志缺失）"
                 remain_line = ""
-            done_line = "、".join(prog_done_names[:10]) if prog_done_names else "-"
-            if len(prog_done_names) > 10:
-                done_line += f" 等 {len(prog_done_names)} 个"
+            # 把「已爬」和「未爬」都写全：已爬完的词 + 没爬完的词（当前正在爬的词计入未爬完）
+            done_line = _join_names(prog_done_names)
+            pending_line = _join_names(prog_pending_names)
+            if prog_total:
+                crawl_detail = (
+                    f"已爬完 {prog_done_cnt}/{prog_total} 个关键词：{done_line}；"
+                    f"还有 {len(prog_pending_names) or prog_remaining} 个没爬完：{pending_line}"
+                    + (f"（当前正在爬第 {prog_cur_idx}/{prog_total} 个「{prog_cur_name}」）" if prog_cur_name else "")
+                )
+            else:
+                crawl_detail = ""
             msg = (
                 f"⏰ [到时强制结束] 第 {round_num} 轮已跑满时间间隔 {crawl_label} 但任务尚未跑完"
                 f"（已采 {collected_cnt} 条，每词上限 {max_notes} 篇）。"
-                f"停在{progress_line}，{remain_line}，下轮将提前结束。"
-                f"任务因为到时而提前结束，您可以增加时间间隔 或者 缩短任务个数。"
+                f"停在{progress_line}，{remain_line}。"
+                + (f"{crawl_detail}。" if crawl_detail else "")
+                + "任务因为到时而提前结束，您可以增加时间间隔 或者 缩短任务个数。"
             )
             await crawler_manager.add_system_log(msg, "warning")
 
@@ -2570,9 +2739,10 @@ class MonitorService:
                 f"第 {round_num} 轮爬虫已到达设定时间间隔上限（{crawl_label}），"
                 f"此时仍未抓取完毕（截止时已采集 {collected_cnt} 条，单轮每词目标 {max_notes} 篇）。"
                 + (
-                    f"当前进度：{progress_line}，{remain_line}（已完成 {prog_done_cnt}/{prog_total} 个关键词）。"
+                    f"当前进度：{progress_line}，{remain_line}。"
                     if prog_total else ""
                 )
+                + (f"{crawl_detail}。" if crawl_detail else "")
                 + "为保障后续轮次节奏准时且与发信队列完全解耦，系统已自动结束本轮爬虫并准备开启下一轮。"
             )
             suggestion_txt = (
@@ -2587,11 +2757,14 @@ class MonitorService:
                 ("设定每词个数 / 截止已采", f"{max_notes} 篇/词 · 已采 {collected_cnt} 条"),
             ]
             if prog_total:
-                timeout_metrics.append(("本轮关键词进度", f"第 {prog_cur_idx or prog_done_cnt + 1}/{prog_total} 个" + (f"「{prog_cur_name}」" if prog_cur_name else "")))
+                timeout_metrics.append(
+                    ("本轮关键词进度", f"第 {prog_cur_idx or prog_done_cnt + 1}/{prog_total} 个" + (f"「{prog_cur_name}」" if prog_cur_name else ""))
+                )
                 timeout_metrics.append(("当前词已采", f"{prog_cur_collected} 篇" if prog_cur_collected else "-"))
                 timeout_metrics.append(("已完成关键词数", f"{prog_done_cnt}/{prog_total} 个"))
-                timeout_metrics.append(("剩余未爬关键词数", f"{prog_remaining} 个"))
-                timeout_metrics.append(("已完成关键词", done_line))
+                timeout_metrics.append(("已爬关键词", done_line))
+                timeout_metrics.append(("剩余未爬关键词数", f"{len(prog_pending_names) or prog_remaining} 个"))
+                timeout_metrics.append(("未爬关键词", pending_line))
             timeout_metrics.append(("下轮启动安排", f"立即接续开启第 {round_num + 1} 轮 ({next_start_dt})"))
             sent = await self._send_status_notice_email(
                 subject=f"【状态提醒】第 {round_num} 轮任务因为到时而提前结束，可增加间隔或缩短个数",
@@ -2608,8 +2781,9 @@ class MonitorService:
                 batch_type="round_timeout",
                 status="warning",
                 message=(
-                    f"第 {round_num} 轮到时截断({crawl_label})：{progress_line}，{remain_line}，"
-                    "任务因为到时而提前结束，您可以增加时间间隔 或者 缩短任务个数"
+                    f"第 {round_num} 轮到时截断({crawl_label})：{progress_line}，{remain_line}。"
+                    + (f"已爬：{done_line}；未爬：{pending_line}。" if prog_total else "")
+                    + "任务因为到时而提前结束，您可以增加时间间隔 或者 缩短任务个数"
                 ),
             )
 
@@ -2937,6 +3111,7 @@ class MonitorService:
                             crawl_progress = dict(get_progress() or {})
                     except Exception as prog_err:
                         utils.logger.warning(f"[MonitorService] 读取关键词进度失败: {prog_err}")
+                    crawl_progress = self._complete_progress_names(crawl_progress)
                     self._mark_keywords_round_done(crawl_progress)
 
                 self.is_crawling = False
@@ -3054,6 +3229,12 @@ class MonitorService:
                             early_progress = dict(get_progress() or {})
                     except Exception as prog_err:
                         utils.logger.warning(f"[MonitorService] 读取关键词进度失败: {prog_err}")
+                    early_progress = self._complete_progress_names(early_progress)
+                    # 正常结束：本轮词全部视为已爬，用于下一轮排序均衡
+                    early_progress["done_names"] = list(self._last_kw_order or early_progress.get("done_names") or [])
+                    early_progress["done_count"] = len(early_progress["done_names"])
+                    early_progress["pending_names"] = []
+                    early_progress["pending_count"] = 0
                     self._mark_keywords_round_done(early_progress, all_completed=True)
                     return {
                         "outcome": "early_finished" if remaining_sec >= 30 else "completed",

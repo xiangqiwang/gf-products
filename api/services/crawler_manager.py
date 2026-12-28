@@ -79,6 +79,7 @@ class CrawlerManager:
         self.kw_current_collected: int = 0
         self.kw_done_names: List[str] = []
         self.kw_collected_map: Dict[str, int] = {}
+        self.kw_all_names: List[str] = []  # 本轮全部关键词（按实际爬取顺序）
         # Project root directory
         self._project_root = Path(__file__).parent.parent.parent
         # Log queue - for pushing to WebSocket
@@ -229,6 +230,7 @@ class CrawlerManager:
             self.kw_current_collected = 0
             self.kw_done_names = []
             self.kw_collected_map = {}
+            self.kw_all_names = []
 
             # Clear pending queue (don't replace object to avoid WebSocket broadcast coroutine holding old queue reference)
             if self._log_queue is None:
@@ -584,6 +586,10 @@ class CrawlerManager:
                 self.kw_total = int(m_cur.group(2))
                 self.kw_current_name = m_cur.group(3).strip()
                 self.kw_current_collected = 0
+                if self.kw_current_name:
+                    # 按「首次出现顺序」累积本轮关键词全名单，供告警列出已爬/未爬
+                    if self.kw_current_name not in self.kw_all_names:
+                        self.kw_all_names.append(self.kw_current_name)
                 return
 
             m_prog = re.search(
@@ -596,6 +602,9 @@ class CrawlerManager:
                 m_kwseq = re.search(r"\bkw=(\d+)/(\d+)\s*$", clean_line)
                 if kw and not kw.startswith("融合"):
                     self.kw_collected_map[kw] = max(self.kw_collected_map.get(kw, 0), cnt)
+                    # 按首次出现顺序累积本轮关键词全名单（兼容没打出 Current search keyword 的情况）
+                    if kw not in self.kw_all_names:
+                        self.kw_all_names.append(kw)
                     self.kw_current_name = kw
                     self.kw_current_collected = cnt
                 if m_kwseq:
@@ -608,8 +617,11 @@ class CrawlerManager:
                 kw = m_done.group(1).strip()
                 if kw and kw not in self.kw_done_names:
                     self.kw_done_names.append(kw)
-                if kw:
-                    self.kw_current_name = kw
+                if kw and kw not in self.kw_all_names:
+                    self.kw_all_names.append(kw)
+                # 该词已跑完：不再算「当前正在爬的词」（否则告警会把它列进未爬）
+                if kw and self.kw_current_name == kw:
+                    self.kw_current_name = ""
                 return
         except Exception:
             # 进度解析永远不能影响爬虫主流程
@@ -619,20 +631,38 @@ class CrawlerManager:
         """Return a snapshot of keyword crawl progress for alerts / logs."""
         total = int(self.kw_total or 0)
         cur_idx = int(self.kw_current_index or 0)
-        # 已完成词数：优先用日志中明确的「本轮完成」，其次按进度推断
+        # 已完成词数：优先用日志中明确的「本轮完成」，其次按进度推断（当前词之前的都已跑完）
         done_names = list(self.kw_done_names or [])
+        if total and cur_idx and cur_idx > 1 and not done_names:
+            # 尚未看到「本轮完成」日志时，按前序关键词补齐，避免误报 0 个已爬
+            done_names = [k for k in self.kw_all_names[: cur_idx - 1] if k]
         done_cnt = len(done_names)
-        if total and not done_cnt and cur_idx:
-            done_cnt = max(0, cur_idx - 1)
+
+        # 已爬 = 已跑完的词；未爬 = 未跑完的词（含当前正在爬、还没结束的那个词）
+        done_set = set(done_names)
+        pending_names: List[str] = []
+        if self.kw_all_names:
+            for k in self.kw_all_names:
+                if k and k not in done_set and k not in pending_names:
+                    pending_names.append(k)
+        # 当前词若尚未出现在名单（例如日志还没打出 Current search keyword），补进去
+        cur_name = (self.kw_current_name or "").strip()
+        if cur_name and cur_name not in done_set and cur_name not in pending_names:
+            pending_names.insert(0, cur_name)
+
         return {
             "total": total,
             "current_index": cur_idx,
-            "current_name": self.kw_current_name or "",
+            "current_name": cur_name,
             "current_collected": int(self.kw_current_collected or 0),
             "done_names": done_names,
             "done_count": done_cnt,
+            "done_names_all": list(done_names),
+            "pending_names": pending_names,
+            "pending_count": len(pending_names),
             # 含当前词（当前词尚未跑完），如 3/9 时剩余 7 个（第 3 个未完成 + 后面 6 个）
-            "remaining_count": max(0, total - cur_idx + 1) if (total and cur_idx) else max(0, total - done_cnt),
+            "remaining_count": max(0, total - cur_idx + 1) if (total and cur_idx) else len(pending_names),
+            "all_names": list(self.kw_all_names or []),
             "collected_map": dict(self.kw_collected_map or {}),
             "collected_total": int(self.total_collected or 0),
         }
