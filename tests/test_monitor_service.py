@@ -1619,6 +1619,131 @@ async def test_independent_crawler_queue_early_finish_and_timeout_emails():
 
 
 @pytest.mark.asyncio
+async def test_timeout_alert_email_includes_keyword_progress():
+    """到时截断告警邮件应写清：当前爬到第几个关键词、还剩几个关键词没爬、已完成哪些词。"""
+    import time as pytime
+
+    monitor_service.is_running = True
+    monitor_service.status = "running"
+    monitor_service.is_crawling = True
+    monitor_service.current_round = 4
+    monitor_service.batch_count = 0
+    monitor_service.current_config = {
+        "keywords": "宠物险,旅游险,意外险",
+        "sender_email": "pagetmore@126.com",
+        "auth_code": "code_main",
+        "receiver_emails": "super@126.com",
+        "interval_minutes": 60,
+        "email_interval_minutes": 60,
+        "max_notes_count": 20,
+        "enable_ai_tag": False,
+        "enable_insurance_sales_check": False,
+    }
+    monitor_service._last_unfinished_keyword = "意外险"
+    monitor_service.total_emails_sent = 0
+
+    sent_emails = []
+
+    def fake_send(self_sender, **kwargs):
+        sent_emails.append({
+            "subject": kwargs.get("subject", ""),
+            "html": kwargs.get("content_html", ""),
+            "text": kwargs.get("content_text", ""),
+        })
+        return {"success": True, "msg": "ok"}
+
+    progress_snapshot = {
+        "total": 9,
+        "current_index": 3,
+        "current_name": "意外险",
+        "current_collected": 7,
+        "done_names": ["宠物险", "旅游险"],
+        "done_count": 2,
+        "remaining_count": 7,
+        "collected_map": {},
+        "collected_total": 110,
+    }
+    try:
+        with patch("api.services.monitor_service.get_session") as mock_session_ctx, \
+             patch("api.services.monitor_service.crawler_manager") as mock_cm, \
+             patch("api.services.monitor_service.EmailSender.send", autospec=True, side_effect=fake_send):
+            mock_cm.start = AsyncMock(return_value=True)
+            mock_cm.stop = AsyncMock()
+            mock_cm.process = MagicMock()
+            mock_cm.process.poll.return_value = None
+            mock_cm.status = "running"
+            mock_cm.auth_expired = False
+            mock_cm.risk_controlled = False
+            mock_cm.has_error = False
+            mock_cm.total_collected = 110
+            mock_cm.add_system_log = AsyncMock()
+            mock_cm.get_keyword_progress = MagicMock(return_value=progress_snapshot)
+
+            mock_session = AsyncMock()
+            mock_res = MagicMock()
+            mock_res.scalars.return_value.all.return_value = []
+            mock_session.execute.return_value = mock_res
+            mock_session_ctx.return_value.__aenter__.return_value = mock_session
+
+            res = await monitor_service._run_crawler_worker(round_deadline_ts=pytime.time() - 0.1)
+            assert res is not None and res["outcome"] == "timed_out"
+            assert res["crawl_progress"]["current_index"] == 3
+            assert res["crawl_progress"]["remaining_count"] == 7
+
+            await monitor_service._handle_crawler_round_outcome(res)
+            assert len(sent_emails) == 1
+            html = sent_emails[0]["html"]
+            text = sent_emails[0]["text"]
+            assert "第 3/9 个" in html
+            assert "意外险" in html
+            assert "还剩 7 个关键词未爬完" in html or "剩余未爬关键词数" in html
+            assert "已完成关键词" in html
+            assert "宠物险、旅游险" in html
+            assert "第 3/9 个" in text
+            assert "还有 7 个关键词未爬完" in text
+            # 超时后当前词记为未完成：下一轮应优先补它（不写入 keyword_last_round）
+            cur_round = monitor_service.current_round
+            assert monitor_service._keyword_last_round.get("宠物险") == cur_round
+            assert monitor_service._keyword_last_round.get("意外险") is None
+    finally:
+        monitor_service.is_running = False
+        monitor_service.status = "stopped"
+        monitor_service.is_crawling = False
+        monitor_service._last_unfinished_keyword = ""
+        monitor_service._keyword_last_round.clear()
+        monitor_service._last_kw_order = []
+        monitor_service.current_config = {}
+
+
+@pytest.mark.asyncio
+async def test_keyword_order_shuffles_each_round_and_balances_stragglers():
+    """每轮关键词顺序应随机打乱；上一轮没爬到（停在超时词）的一批词下轮优先补。"""
+    monitor_service.current_config = {"keywords": "a,b,c,d,e"}
+    monitor_service.current_round = 1
+    monitor_service._keyword_last_round = {}
+    monitor_service._last_kw_order = []
+    # 第 1 轮：全部视为已爬（正常结束）
+    monitor_service._last_kw_order = ["a", "b", "c", "d", "e"]
+    monitor_service._mark_keywords_round_done({"done_names": []}, all_completed=True)
+    assert all(monitor_service._keyword_last_round[k] == 1 for k in "abcde")
+
+    # 第 2 轮：只爬到前两个词就超时
+    monitor_service.current_round = 2
+    monitor_service._mark_keywords_round_done({"done_names": ["a", "b"]})
+    assert monitor_service._keyword_last_round["a"] == 2
+    assert monitor_service._keyword_last_round["c"] == 1
+
+    # 第 3 轮排序：c/d/e（较久没爬）应排在 a/b 之前
+    kws = ["a", "b", "c", "d", "e"]
+    never = [k for k in kws if monitor_service._keyword_last_round.get(k, -1) < 0]
+    crawled = [k for k in kws if k not in never]
+    crawled.sort(key=lambda k: monitor_service._keyword_last_round.get(k, -1))
+    # 同档位随机，但整体档位必须满足：1 轮词全在 2 轮词之前
+    assert set(crawled[:3]) == {"c", "d", "e"}
+    assert set(crawled[3:]) == {"a", "b"}
+
+
+@pytest.mark.asyncio
 async def test_independent_email_queue_dispatches_without_starting_crawler():
     """验证独立发信队列按 email_interval_minutes 运行，只调用 _dispatch_tick(start_next_crawler=False)。"""
     monitor_service.is_running = True

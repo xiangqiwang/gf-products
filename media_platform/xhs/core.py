@@ -584,7 +584,7 @@ class XiaoHongShuCrawler(AbstractCrawler):
                             utils.logger.info(
                                 f"[PROGRESS] Xiaohongshu [{keyword}] item \033[32m{kw_valid_count}/{target_count}\033[0m "
                                 f"(round total: {total_valid_count}) collected: {note_detail.get('title') or note_detail.get('desc', '')[:20]}... "
-                                f"| note={note_detail.get('note_id')} q={_q_tag}"
+                                f"| note={note_detail.get('note_id')} q={_q_tag} kw={kw_idx + 1}/{total_keywords}"
                             )
                             
                             if kw_valid_count >= target_count:

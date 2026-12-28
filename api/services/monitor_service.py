@@ -16,6 +16,7 @@ import asyncio
 import json
 import math
 import os
+import random
 import re
 import sqlite3
 import tempfile
@@ -576,6 +577,9 @@ class MonitorService:
         
         self._timer_task: Optional[asyncio.Task] = None
         self._last_unfinished_keyword: str = ""
+        # 每个关键词上次被爬到的轮次号（轮间均衡：优先爬最久没爬的词）
+        self._keyword_last_round: Dict[str, int] = {}
+        self._last_kw_order: List[str] = []
         self._crawler_task: Optional[asyncio.Task] = None
         
         self.current_config: Dict = {}
@@ -2431,6 +2435,25 @@ class MonitorService:
         )
         return bool(res and res.get("success"))
 
+    def _mark_keywords_round_done(self, crawl_progress: Optional[Dict[str, Any]], all_completed: bool = False) -> None:
+        """登记本轮关键词的爬取情况，供下一轮乱序均衡排序使用。
+
+        - 已跑完的关键词：记录为当前轮次（下次排后）
+        - 未跑完（超时截断停在当前词）：只记录已跑完的词，当前词保留旧轮次 → 下一轮优先补它
+        """
+        prog = crawl_progress or {}
+        done_names = [str(x) for x in (prog.get("done_names") or []) if x]
+        cur_round = int(self.current_round or 0)
+        if all_completed:
+            # 正常结束：按本轮顺序全部视为已爬
+            for kw in (self._last_kw_order or []):
+                self._keyword_last_round[str(kw)] = cur_round
+            for kw in done_names:
+                self._keyword_last_round[kw] = cur_round
+            return
+        for kw in done_names:
+            self._keyword_last_round[kw] = cur_round
+
     async def _handle_crawler_round_outcome(self, round_res: Dict[str, Any]) -> None:
         """处理单轮爬虫结束后的状态日志、提示邮件与流水归档。"""
         outcome = str(round_res.get("outcome") or "")
@@ -2471,19 +2494,31 @@ class MonitorService:
                 f"本轮提前结束后不再空等剩余 {remaining_str}：有新增时短冷却约 {next_delay_str} 后自动开启第 {round_num + 1} 轮；"
                 f"连续 0 新增会自动拉长等待，避免频繁请求触发风控。"
             )
+            early_metrics = [
+                ("监控关键词", keywords or "-"),
+                ("当前轮次", f"第 {round_num} 轮"),
+                ("预设爬虫时间间隔", crawl_label),
+                ("本轮实际耗时", elapsed_str),
+                ("设定每词个数 / 已采总数", f"{max_notes} 篇/词 · 已采 {collected_cnt} 条"),
+            ]
+            eprog = round_res.get("crawl_progress") or {}
+            e_total = int(eprog.get("total") or 0)
+            if e_total:
+                e_done = list(eprog.get("done_names") or [])
+                e_done_cnt = int(eprog.get("done_count") or len(e_done) or 0)
+                early_metrics.append(("本轮关键词进度", f"已完成 {e_done_cnt}/{e_total} 个"))
+                if e_done:
+                    done_preview = "、".join(e_done[:10])
+                    if len(e_done) > 10:
+                        done_preview += f" 等 {len(e_done)} 个"
+                    early_metrics.append(("已跑完关键词", done_preview))
+            early_metrics.append(("下轮预计启动时间", next_start_dt))
             sent = await self._send_status_notice_email(
                 subject=f"【状态提醒】第 {round_num} 轮任务已提前结束，将自动开启下一轮",
                 status_title=title_txt,
                 status_summary=summary_txt,
                 suggestion_text=suggestion_txt,
-                metrics=[
-                    ("监控关键词", keywords or "-"),
-                    ("当前轮次", f"第 {round_num} 轮"),
-                    ("预设爬虫时间间隔", crawl_label),
-                    ("本轮实际耗时", elapsed_str),
-                    ("设定每词个数 / 已采总数", f"{max_notes} 篇/词 · 已采 {collected_cnt} 条"),
-                    ("下轮预计启动时间", next_start_dt),
-                ],
+                metrics=early_metrics,
                 tone="info",
                 check_time=now_str,
             )
@@ -2496,9 +2531,36 @@ class MonitorService:
             )
         elif outcome == "timed_out":
             next_start_dt = (datetime.now() + timedelta(seconds=3)).strftime("%Y-%m-%d %H:%M:%S")
+            prog = round_res.get("crawl_progress") or {}
+            prog_total = int(prog.get("total") or 0)
+            prog_cur_idx = int(prog.get("current_index") or 0)
+            prog_cur_name = str(prog.get("current_name") or "").strip() or self._last_unfinished_keyword or ""
+            prog_cur_collected = int(prog.get("current_collected") or 0)
+            prog_done_names = list(prog.get("done_names") or [])
+            prog_done_cnt = int(prog.get("done_count") or len(prog_done_names) or 0)
+            prog_remaining = int(
+                prog.get("remaining_count")
+                if prog.get("remaining_count") is not None
+                else max(0, prog_total - prog_cur_idx + 1)
+            )
+            if prog_total:
+                cur_label = f"第 {prog_cur_idx or prog_done_cnt + 1}/{prog_total} 个"
+                if prog_cur_name:
+                    cur_label += f"「{prog_cur_name}」"
+                if prog_cur_collected:
+                    cur_label += f"（该词已采 {prog_cur_collected} 篇）"
+                progress_line = cur_label
+                remain_line = f"还有 {prog_remaining} 个关键词未爬完"
+            else:
+                progress_line = "关键词进度未采集到（日志缺失）"
+                remain_line = ""
+            done_line = "、".join(prog_done_names[:10]) if prog_done_names else "-"
+            if len(prog_done_names) > 10:
+                done_line += f" 等 {len(prog_done_names)} 个"
             msg = (
                 f"⏰ [到时强制结束] 第 {round_num} 轮已跑满时间间隔 {crawl_label} 但任务尚未跑完"
                 f"（已采 {collected_cnt} 条，每词上限 {max_notes} 篇）。"
+                f"停在{progress_line}，{remain_line}，下轮将提前结束。"
                 f"任务因为到时而提前结束，您可以增加时间间隔 或者 缩短任务个数。"
             )
             await crawler_manager.add_system_log(msg, "warning")
@@ -2507,25 +2569,36 @@ class MonitorService:
             summary_txt = (
                 f"第 {round_num} 轮爬虫已到达设定时间间隔上限（{crawl_label}），"
                 f"此时仍未抓取完毕（截止时已采集 {collected_cnt} 条，单轮每词目标 {max_notes} 篇）。"
-                "为保障后续轮次节奏准时且与发信队列完全解耦，系统已自动结束本轮爬虫并准备开启下一轮。"
+                + (
+                    f"当前进度：{progress_line}，{remain_line}（已完成 {prog_done_cnt}/{prog_total} 个关键词）。"
+                    if prog_total else ""
+                )
+                + "为保障后续轮次节奏准时且与发信队列完全解耦，系统已自动结束本轮爬虫并准备开启下一轮。"
             )
             suggestion_txt = (
                 f"任务因为到时而提前结束，您可以增加时间间隔（将当前 {crawl_label} 调大），"
                 f"或者 缩短任务个数（降低每词最大采集数量，当前 {max_notes} 篇）。"
             )
+            timeout_metrics = [
+                ("监控关键词", keywords or "-"),
+                ("当前轮次", f"第 {round_num} 轮"),
+                ("预设爬虫时间间隔", crawl_label),
+                ("本轮运行耗时", f"{elapsed_str} (已到时截断)"),
+                ("设定每词个数 / 截止已采", f"{max_notes} 篇/词 · 已采 {collected_cnt} 条"),
+            ]
+            if prog_total:
+                timeout_metrics.append(("本轮关键词进度", f"第 {prog_cur_idx or prog_done_cnt + 1}/{prog_total} 个" + (f"「{prog_cur_name}」" if prog_cur_name else "")))
+                timeout_metrics.append(("当前词已采", f"{prog_cur_collected} 篇" if prog_cur_collected else "-"))
+                timeout_metrics.append(("已完成关键词数", f"{prog_done_cnt}/{prog_total} 个"))
+                timeout_metrics.append(("剩余未爬关键词数", f"{prog_remaining} 个"))
+                timeout_metrics.append(("已完成关键词", done_line))
+            timeout_metrics.append(("下轮启动安排", f"立即接续开启第 {round_num + 1} 轮 ({next_start_dt})"))
             sent = await self._send_status_notice_email(
                 subject=f"【状态提醒】第 {round_num} 轮任务因为到时而提前结束，可增加间隔或缩短个数",
                 status_title=title_txt,
                 status_summary=summary_txt,
                 suggestion_text=suggestion_txt,
-                metrics=[
-                    ("监控关键词", keywords or "-"),
-                    ("当前轮次", f"第 {round_num} 轮"),
-                    ("预设爬虫时间间隔", crawl_label),
-                    ("本轮运行耗时", f"{elapsed_str} (已到时截断)"),
-                    ("设定每词个数 / 截止已采", f"{max_notes} 篇/词 · 已采 {collected_cnt} 条"),
-                    ("下轮启动安排", f"立即接续开启第 {round_num + 1} 轮 ({next_start_dt})"),
-                ],
+                metrics=timeout_metrics,
                 tone="warning",
                 check_time=now_str,
             )
@@ -2534,7 +2607,10 @@ class MonitorService:
                 email_sent=1 if sent else 0,
                 batch_type="round_timeout",
                 status="warning",
-                message=f"第 {round_num} 轮到时截断({crawl_label})：任务因为到时而提前结束，您可以增加时间间隔 或者 缩短任务个数",
+                message=(
+                    f"第 {round_num} 轮到时截断({crawl_label})：{progress_line}，{remain_line}，"
+                    "任务因为到时而提前结束，您可以增加时间间隔 或者 缩短任务个数"
+                ),
             )
 
     async def _sleep_interruptible(self, seconds: float) -> None:
@@ -2673,6 +2749,17 @@ class MonitorService:
         all_round_kws = expand_monitor_keywords_from_map(primary_kws, self._active_derivation_map)
         derived_cnt = len(all_round_kws) - len(primary_kws)
         resume_mode = str(self.current_config.get("keyword_resume_mode") or "restart").strip().lower()
+        # 每轮关键词顺序随机打乱（避免每轮都从同一个词开始、反复爬同一批内容）；
+        # 同时轮间均衡：上一轮完全没爬到的词优先排前面，久未爬到的词优先，避免尾部词长期挨饿。
+        if all_round_kws:
+            # 两档排序：从未爬过的词优先（随机），其余按「距上次爬到的轮次越久越优先」，
+            # 同档内随机打乱保证每轮顺序都不同。
+            never_crawled = [kw for kw in all_round_kws if int(self._keyword_last_round.get(kw, -1)) < 0]
+            crawled = [kw for kw in all_round_kws if kw not in never_crawled]
+            random.shuffle(never_crawled)
+            random.shuffle(crawled)
+            crawled.sort(key=lambda kw: int(self._keyword_last_round.get(kw, -1)))
+            all_round_kws = never_crawled + crawled
         if all_round_kws and resume_mode == "resume" and self._last_unfinished_keyword:
             try:
                 r_idx = all_round_kws.index(self._last_unfinished_keyword)
@@ -2692,9 +2779,11 @@ class MonitorService:
                 )
         elif all_round_kws:
             await crawler_manager.add_system_log(
-                f"🔄 [断点重来] 本轮从第 1/{len(all_round_kws)} 个词「{all_round_kws[0]}」开始",
+                f"🔄 [乱序爬取] 本轮关键词随机排序，从第 1/{len(all_round_kws)} 个词「{all_round_kws[0]}」开始",
                 "info",
             )
+        # 记录本轮开始时间戳对应的轮次，用于轮间均衡（单词开始时登记）
+        self._last_kw_order = list(all_round_kws)
         crawl_keywords = ",".join(all_round_kws)
         detail = "；".join(
             f"{primary} → {', '.join(terms)}" for primary, terms in self._active_derivation_map.items() if terms
@@ -2832,6 +2921,7 @@ class MonitorService:
                             await asyncio.sleep(0.1)
 
                 collected_cnt = int(getattr(crawler_manager, "total_collected", 0) or 0)
+                crawl_progress: Dict[str, Any] = {}
                 if timed_out_by_deadline:
                     await crawler_manager.stop()
                     collected_cnt = int(getattr(crawler_manager, "total_collected", collected_cnt) or collected_cnt)
@@ -2841,6 +2931,13 @@ class MonitorService:
                         if m_kw:
                             self._last_unfinished_keyword = m_kw.group(1).strip()
                             break
+                    try:
+                        get_progress = getattr(crawler_manager, "get_keyword_progress", None)
+                        if callable(get_progress):
+                            crawl_progress = dict(get_progress() or {})
+                    except Exception as prog_err:
+                        utils.logger.warning(f"[MonitorService] 读取关键词进度失败: {prog_err}")
+                    self._mark_keywords_round_done(crawl_progress)
 
                 self.is_crawling = False
                 await self._update_task_db()
@@ -2876,6 +2973,7 @@ class MonitorService:
                         "crawl_interval": crawl_interval,
                         "max_notes": max_notes,
                         "round_start_ts": round_start_ts,
+                        "crawl_progress": crawl_progress,
                     }
                 elif crawler_manager.has_error or crawler_manager.status == "error":
                     err_msg = crawler_manager.last_error or "底层爬虫进程异常退出"
@@ -2949,6 +3047,14 @@ class MonitorService:
                             "info"
                         )
                         await self._dispatch_tick(start_next_crawler=False, triggered_by_completion=True)
+                    early_progress: Dict[str, Any] = {}
+                    try:
+                        get_progress = getattr(crawler_manager, "get_keyword_progress", None)
+                        if callable(get_progress):
+                            early_progress = dict(get_progress() or {})
+                    except Exception as prog_err:
+                        utils.logger.warning(f"[MonitorService] 读取关键词进度失败: {prog_err}")
+                    self._mark_keywords_round_done(early_progress, all_completed=True)
                     return {
                         "outcome": "early_finished" if remaining_sec >= 30 else "completed",
                         "round_num": self.current_round,
@@ -2958,6 +3064,7 @@ class MonitorService:
                         "crawl_interval": crawl_interval,
                         "max_notes": max_notes,
                         "round_start_ts": round_start_ts,
+                        "crawl_progress": early_progress,
                     }
 
         except asyncio.CancelledError:

@@ -21,7 +21,7 @@ import os
 import re
 import signal
 import subprocess
-from typing import Optional, List
+from typing import Dict, Optional, List
 from datetime import datetime
 from pathlib import Path
 
@@ -72,6 +72,13 @@ class CrawlerManager:
         self.verify_type: str = ""
         self.has_error: bool = False
         self.last_error: str = ""
+        # 关键词爬取进度（从 [PROGRESS] / Current search keyword 日志增量解析）
+        self.kw_total: int = 0
+        self.kw_current_index: int = 0  # 1-based，0 表示尚未开始
+        self.kw_current_name: str = ""
+        self.kw_current_collected: int = 0
+        self.kw_done_names: List[str] = []
+        self.kw_collected_map: Dict[str, int] = {}
         # Project root directory
         self._project_root = Path(__file__).parent.parent.parent
         # Log queue - for pushing to WebSocket
@@ -216,6 +223,12 @@ class CrawlerManager:
             self.duplicate_count = 0
             self.has_error = False
             self.last_error = ""
+            self.kw_total = 0
+            self.kw_current_index = 0
+            self.kw_current_name = ""
+            self.kw_current_collected = 0
+            self.kw_done_names = []
+            self.kw_collected_map = {}
 
             # Clear pending queue (don't replace object to avoid WebSocket broadcast coroutine holding old queue reference)
             if self._log_queue is None:
@@ -554,6 +567,76 @@ class CrawlerManager:
         )
         return any(marker in clean_line for marker in payload_markers)
 
+    def _update_keyword_progress(self, clean_line: str) -> None:
+        """Incrementally parse keyword progress from crawler stdout.
+
+        Handles three line shapes:
+        - `Current search keyword (3/9): 宠物险 (quota: 20)`  -> current index/name/total
+        - `[PROGRESS] ... [宠物险] item 5/20 (round total: 17) collected: ...` -> per-keyword count
+        - `关键词「宠物险」本轮完成: 采集 20/20 条` -> mark keyword done
+        """
+        if not clean_line:
+            return
+        try:
+            m_cur = re.search(r"Current search keyword\s*\((\d+)/(\d+)\)\s*:\s*([^\n(]+)", clean_line)
+            if m_cur:
+                self.kw_current_index = int(m_cur.group(1))
+                self.kw_total = int(m_cur.group(2))
+                self.kw_current_name = m_cur.group(3).strip()
+                self.kw_current_collected = 0
+                return
+
+            m_prog = re.search(
+                r"\[PROGRESS\][^\n]*?\[([^\]]+)\]\s+item\s+(\d+)/(\d+)\s*\(round total:\s*(\d+)\)",
+                clean_line,
+            )
+            if m_prog:
+                kw = m_prog.group(1).strip()
+                cnt = int(m_prog.group(2))
+                m_kwseq = re.search(r"\bkw=(\d+)/(\d+)\s*$", clean_line)
+                if kw and not kw.startswith("融合"):
+                    self.kw_collected_map[kw] = max(self.kw_collected_map.get(kw, 0), cnt)
+                    self.kw_current_name = kw
+                    self.kw_current_collected = cnt
+                if m_kwseq:
+                    self.kw_current_index = int(m_kwseq.group(1))
+                    self.kw_total = int(m_kwseq.group(2))
+                return
+
+            m_done = re.search(r"关键词「(.+?)」本轮完成", clean_line)
+            if m_done:
+                kw = m_done.group(1).strip()
+                if kw and kw not in self.kw_done_names:
+                    self.kw_done_names.append(kw)
+                if kw:
+                    self.kw_current_name = kw
+                return
+        except Exception:
+            # 进度解析永远不能影响爬虫主流程
+            pass
+
+    def get_keyword_progress(self) -> Dict:
+        """Return a snapshot of keyword crawl progress for alerts / logs."""
+        total = int(self.kw_total or 0)
+        cur_idx = int(self.kw_current_index or 0)
+        # 已完成词数：优先用日志中明确的「本轮完成」，其次按进度推断
+        done_names = list(self.kw_done_names or [])
+        done_cnt = len(done_names)
+        if total and not done_cnt and cur_idx:
+            done_cnt = max(0, cur_idx - 1)
+        return {
+            "total": total,
+            "current_index": cur_idx,
+            "current_name": self.kw_current_name or "",
+            "current_collected": int(self.kw_current_collected or 0),
+            "done_names": done_names,
+            "done_count": done_cnt,
+            # 含当前词（当前词尚未跑完），如 3/9 时剩余 7 个（第 3 个未完成 + 后面 6 个）
+            "remaining_count": max(0, total - cur_idx + 1) if (total and cur_idx) else max(0, total - done_cnt),
+            "collected_map": dict(self.kw_collected_map or {}),
+            "collected_total": int(self.total_collected or 0),
+        }
+
     async def _process_log_line(self, line: str, is_remaining: bool = False):
         """Parse and dispatch a single crawler stdout line uniformly."""
         clean_line = re.sub(r"\x1b\[[0-9;]*m", "", line or "")
@@ -567,6 +650,8 @@ class CrawlerManager:
                 self.total_collected = parsed_count
             else:
                 self.total_collected = max(self.total_collected, parsed_count)
+
+        self._update_keyword_progress(clean_line)
 
         if "[Storage]" in clean_line and "Status:" in clean_line:
             if "Status: New" in clean_line:
